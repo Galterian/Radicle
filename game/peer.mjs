@@ -94,7 +94,7 @@ import { mergeLedger, ledgerUnits, ledgerFor } from './js/world-ledger.js';
 const awakeLast = new Map();   // caster → the Awake plan of its last real (non-quiet) resolution (∀ lend)
 import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallArc, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
 import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/autosave.mjs';
-import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf } from './profile.mjs';
+import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef } from './profile.mjs';
 import { pvHandle, pvHello } from './proposal-votes.mjs';   // PV: proposal votes on foreign defs (profile side store, never the state hash)
 import { definitionsCollectionText, catalogSourceOf } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { phylacteryConfig, possessArchivePick, phylacteryPick, releasedCompanions } from './possess.mjs';   // Possess / Phylactery (user ruling 2026-11-17)
@@ -1388,8 +1388,18 @@ const classPassive = (classId) => PASSIVE_TURN_CLASSES.has(classId) || !!(classD
 const classKindOf = (classId) => classHook('kind', classId, CL_BASE);   // C1 kind (= classPassive ? 'passive' : ability_kind || 'static')
 // CH: a foreign (player-branch) class — FORCE_FOREIGN_CLASS=<def.json> (dev / test), a hero shadow's
 // FOREIGN_CLASS_REF_JSON, or my profile character's class_ref (cache first, then git / httpd). null = built-in path.
+// 2026-11-28: my character's class follows its branch to the newest version my profile knows (followClassRef); a version
+// that needs rework is still booted (the character has no other class) — the log and the HUD flag say so.
+const profileClassRef = (() => {
+  if (!(profileChar?.class_ref && profileChar.class_ref.id === profileChar.class_id)) return null;
+  let ref = profileChar.class_ref;
+  try { const f = followClassRef(PROFILE_FILE, PROFILE_CHAR_ID); if (f?.ref) { ref = f.ref; if (f.moved) console.log(`[${PEER_LABEL}] class ${ref.id}: newer version on ${ref.branch} (${String(ref.sha256).slice(0, 12)}) — my character takes it`); } } catch (e) { console.warn(`[${PEER_LABEL}] class follow: ${e.message}`); }
+  const rw = reworkOf('class', ref, PROFILE_FILE);
+  if (rw) console.warn(`[${PEER_LABEL}] class ${ref.id} needs rework (${rw.n} test votes, mean ${rw.mean}) — played until its author pushes a new version`);
+  return ref;
+})();
 const foreignBootClass = await clPeer.boot(process.env.FORCE_FOREIGN_CLASS ? { file: process.env.FORCE_FOREIGN_CLASS }
-  : { ref: process.env.FOREIGN_CLASS_REF_JSON || (profileChar?.class_ref && profileChar.class_ref.id === profileChar.class_id ? profileChar.class_ref : null) });
+  : { ref: process.env.FOREIGN_CLASS_REF_JSON || profileClassRef });
 {
   // FORCE_CLASS may list several (test runs): a peer named in FORCE_CLASS_LABELS (swarm-run.sh: every hero
   // label in order) takes the list round-robin by its position there, so each listed class is held; any other
@@ -1772,6 +1782,18 @@ const cardRefOf = (c) => c.kind === 'skill' ? { kind: 'skill', id: c.skill_id, .
 // FXG: a foreign {kind, id, ref} → { status, card } through the effects / skills handshake (held → at once; else cache
 // first, then a fetch from `from` / holders, validator gate). Private deck state: never the resolver, never the hash.
 const foreignCardFromRef = (x, o = {}) => (x?.kind === 'skill' ? skPeer : x?.kind === 'effect' ? fxPeer : x?.kind === 'class' ? clPeer /* CH */ : null)?.cardFromRef(x, o) ?? Promise.resolve({ status: 'bad', reason: `kind ${x?.kind}` });
+// Rework gate in play: a foreign card (card.fx / card.sk ref) whose collected votes say needs rework is not queued.
+// Cached 15 s per ref (the collected file changes only after a vote publish / collect).
+const _rwCache = new Map();
+const reworkedCard = (c) => {
+  const ref = c && (c.kind === 'effect' ? c.fx : c.kind === 'skill' ? c.sk : null);
+  if (!ref?.branch) return false;
+  const k = `${c.kind}:${ref.branch}:${ref.sha256 || ref.commit || ''}`, hit = _rwCache.get(k);
+  if (hit && Date.now() - hit.at < 15e3) return hit.v;
+  const v = !!reworkOf(c.kind, ref, PROFILE_FILE);
+  _rwCache.set(k, { v, at: Date.now() });
+  return v;
+};
 const profileForeignPending = [];   // FXG: foreign profile cards not in the cache at boot — retried once the transports are up
 // Profile deck (user ruling 2026-11-13): the character's action cards + the cards it keeps in the deck;
 // its archive cards start in the in-game archive. Topped up with Postures to DECK_MIN if short.
@@ -9819,7 +9841,7 @@ wss.on('connection', (ws) => {
         queued = picks;
         const isAct = c => c && c.kind === 'action';
         const primary = typeof picks[0] === 'number' ? picks[0] : null;
-        const skillIdx = [...new Set((m.skills || []).filter(i => typeof i === 'number' && hand[i]?.kind === 'skill'))];
+        const skillIdx = [...new Set((m.skills || []).filter(i => typeof i === 'number' && hand[i]?.kind === 'skill' && !reworkedCard(hand[i])))];   // + rework gate
         const tranceOn = skillIdx.some(i => hand[i].is_trance) && hand.some(isAct);
         queuedExtra = tranceOn && typeof m.extra === 'number' && m.extra !== primary && isAct(hand[m.extra]) ? m.extra : null;
         const codes = new Set();
@@ -9839,9 +9861,9 @@ wss.on('connection', (ws) => {
         // on any action. Trance stays out of this pass — the resolver would
         // need per-trance-option emit tracking we don't yet have.
         const effectIdx = typeof m.effect === 'number' ? m.effect : -1;
-        const eCard = hand[effectIdx];
+        const eCard = reworkedCard(hand[effectIdx]) ? undefined : hand[effectIdx];   // rework gate
         const effect2Idx = typeof m.effect2 === 'number' ? m.effect2 : -1;
-        const e2 = hand[effect2Idx];
+        const e2 = reworkedCard(hand[effect2Idx]) ? undefined : hand[effect2Idx];
         const pair = !!(eCard && e2 && effect2Idx !== effectIdx && e2.kind === 'effect' && e2.effect_id === eCard.effect_id && e2.card_id !== eCard.card_id);
         const emitting = codes.has('P') || codes.has('EP') || [...codes].some(x => clEmits(x));   // C1 ruling 2026-11-16
         const allowed = (every) => eCard && eCard.kind === 'effect' && !tranceOn && (castInstant(eCard, every) || emitting);
@@ -9854,7 +9876,7 @@ wss.on('connection', (ws) => {
           let tail = eCard;
           for (const i of m.chain) {
             const c = typeof i === 'number' ? hand[i] : null;
-            if (!c || c.kind !== 'effect' || i === effectIdx || i === queuedEffect2 || queuedChain.includes(i) || !chainsOnto(tail, c)) break;
+            if (!c || c.kind !== 'effect' || reworkedCard(c) || i === effectIdx || i === queuedEffect2 || queuedChain.includes(i) || !chainsOnto(tail, c)) break;
             queuedChain.push(i); tail = c;
           }
         }

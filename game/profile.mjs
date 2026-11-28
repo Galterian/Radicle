@@ -386,6 +386,23 @@ export function addMetCard(file, charId, card, from = '') {
     return x;
   }, file);
 }
+/** The newest known version of character charId's foreign class on the same branch → { ref, moved } (moved: class_ref
+ *  updated in the file), or null (built-in class / no branch / nothing newer). */
+export function followClassRef(file, charId) {
+  let out = null;
+  updateProfile(p => {
+    const c = characterOf(p, charId), cur = c?.class_ref;
+    if (!cur?.branch || cur.id !== c.class_id) return null;
+    const cand = [...customClassesOf(p), ...metClassesOf(p)].find(x => x.id === c.class_id && x.ref?.branch === cur.branch && verOf(x.ref) && verOf(x.ref) !== verOf(cur));
+    const ref = cand && foreignRefOf({ id: c.class_id, ref: cand.ref });
+    if (!ref || (c.class_seen || []).includes(verOf(ref))) { out = { ref: cur, moved: false }; return null; }
+    c.class_seen = [...(c.class_seen || []), verOf(cur)].slice(-20);
+    c.class_ref = ref;
+    out = { ref, moved: true };
+    return p;
+  }, file);
+  return out;
+}
 export function metClassesOf(p) {
   return (Array.isArray(p?.met_classes) ? p.met_classes : []).filter(x => x && /^class_[a-z0-9_]+$/.test(String(x.id)) && foreignRefOf({ id: x.id, ref: x.ref }));
 }

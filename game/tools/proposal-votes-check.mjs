@@ -403,6 +403,79 @@ ok(UI.handleSlug('Ána Ström') === V.handleSlug('Ána Ström') && V.handleSlug(
   ok(!/still playable/.test(fs.readFileSync(new URL('../js/effect_source.js', import.meta.url), 'utf8')), 'no "still playable" left in effect_source.js');
 }
 
+// ==== phone collection (2026-11-28): engine 'iso' (isomorphic-git, no git binary) = the git CLI path ==================
+if (haveGit) {
+  let iso = null; try { iso = (await import('isomorphic-git')).default; } catch {}
+  ok(!!iso, 'isomorphic-git is installed (the phone collects with it)');
+  const sd = fs.mkdtempSync(path.join(os.tmpdir(), 'chaosd6-pv-iso-')), gd = path.join(sd, 'storage.git');
+  execFileSync('git', ['init', '-q', '--bare', gd]);
+  const g = (args, input) => execFileSync('git', ['--git-dir', gd, '-c', 'user.name=x', '-c', 'user.email=x@x', ...args], { input, encoding: 'utf8' }).trim();
+  const vA = generateIdentity(), vB = generateIdentity(), vC = generateIdentity(), auth = generateIdentity();
+  const tagsOf = (i) => [['fun'], ['weak', 'buggy'], [], ['creative']][i % 4];
+  const mk = (idn, o) => V.signVote(idn.privateKeyPem, base({ tags: tagsOf(o.value + 6), ...o }));
+  const vAs = [mk(vA, { value: 5 }), mk(vA, { sha256: SHA2, value: -2, comment: 'too cheap' }), mk(vA, { id: 'effect_frost', branch: 'players/bo/frost', value: 3 })];
+  const vBs = [mk(vB, { value: -6, comment: 'breaks the game' })];
+  const vCs = [mk(vC, { value: 1 })];
+  const vAuth = [mk(auth, { value: 6 })];                                  // the author's own vote: dropped
+  // Radicle storage layout: each voter's branch in its own namespace (publishVotesCommit on refs/heads, then moved)
+  const place = (idn, list) => {
+    const c = V.publishVotesCommit({ gitdir: gd, votes: list, voter: idn.id });
+    g(['update-ref', `refs/namespaces/${idn.id}/refs/heads/votes/${idn.id}`, c]); g(['update-ref', '-d', `refs/heads/votes/${idn.id}`]);
+  };
+  place(vA, vAs); place(vB, vBs); place(auth, vAuth);
+  // vC: a working-clone style remote ref; the author owns players/ana/fire-whip in its namespace
+  const cC = V.publishVotesCommit({ gitdir: gd, votes: vCs, voter: vC.id });
+  g(['update-ref', `refs/remotes/rad/votes/${vC.id}`, cC]); g(['update-ref', '-d', `refs/heads/votes/${vC.id}`]);
+  const dblob = g(['hash-object', '-w', '--stdin'], '{"id":"effect_fire_whip"}');
+  const dtree = g(['mktree'], `040000 tree ${g(['mktree'], `100644 blob ${dblob}\teffect_fire_whip.json\n`)}\teffects\n`);
+  g(['update-ref', `refs/namespaces/${auth.id}/refs/heads/players/ana/fire-whip`, g(['commit-tree', dtree, '-m', 'def'])]);
+  // a junk votes/<vC> branch in vB's namespace: a forged file (vA's vote), a garbage file, a mis-named file (vC's own vote), a non-votes file
+  const forged = { ...vAs[0], value: 6 };
+  const leaf = [[V.votePath(forged).split('/')[2], JSON.stringify(forged)], ['wrong-name.json', JSON.stringify(vCs[0])], ['zz-garbage.json', 'not json {']]
+    .sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([n, t]) => `100644 blob ${g(['hash-object', '-w', '--stdin'], t)}\t${n}`).join('\n') + '\n';
+  const idDir = g(['mktree'], `040000 tree ${g(['mktree'], leaf)}\teffect_fire_whip\n`);
+  const root = g(['mktree'], `100644 blob ${dblob}\tREADME\n040000 tree ${idDir}\tvotes\n`);
+  g(['update-ref', `refs/namespaces/${vB.id}/refs/heads/votes/${vC.id}`, g(['commit-tree', root, '-m', 'junk'])]);
+  const show = (c) => JSON.stringify({ votes: c.votes.map(v => `${v.voter.slice(0, 10)}:${v.id}:${v.value}`), rejected: c.rejected });
+  for (const packed of [false, true]) {
+    if (packed) g(['pack-refs', '--all']);   // the phone's storage may hold packed refs: iso reads both
+    const cg = V.collectVotesFromGit({ gitdir: gd });
+    const pi = V.collectVotesFromGit({ gitdir: gd, engine: 'iso' });
+    ok(pi && typeof pi.then === 'function', `iso engine returns a Promise${packed ? ' (packed refs)' : ''}`);
+    const ci = await pi;
+    ok(JSON.stringify(ci) === JSON.stringify(cg), `iso = git collection${packed ? ' (packed refs)' : ''}\n git ${show(cg)}\n iso ${show(ci)}`);
+    ok(cg.votes.length === 5 && cg.votes.every(v => v.voter !== auth.id), `git: 5 genuine votes, author dropped (got ${show(cg)})`);
+    ok(cg.rejected.some(r => /author vote/.test(r.why)) && cg.rejected.some(r => /^voter .* on /.test(r.why)) && cg.rejected.some(r => /file name/.test(r.why)) && cg.rejected.some(r => r.path.endsWith('zz-garbage.json')),
+      `rejections: author, forged voter, file name, garbage ${JSON.stringify(cg.rejected.map(r => r.why))}`);
+    const ca = V.collectVotesFromGit({ gitdir: gd, authors: { 'players/bo/frost': [vA.id] } });
+    const cia = await V.collectVotesFromGit({ gitdir: gd, authors: { 'players/bo/frost': [vA.id] }, engine: 'iso' });
+    ok(JSON.stringify(ca) === JSON.stringify(cia) && ca.votes.length === 4, `authors map: iso = git (${ca.votes.length})`);
+  }
+  // collectAll: the phone's collected file = the desktop's (a profile with one local vote; storage via phoneStorageDir)
+  const pd = fs.mkdtempSync(path.join(os.tmpdir(), 'chaosd6-pv-isop-')), ppf = path.join(pd, 'profile.json');
+  fs.writeFileSync(ppf, '{"version":1,"characters":[]}');
+  ok(V.pvHandle({ kind: 'proposal_vote', ref: { ...ref, id: 'effect_frost', branch: 'players/bo/frost' }, value: -1, comment: 'meh', tags: ['weak'] }, { profileFile: ppf }).ok, 'local vote for the collectAll comparison');
+  const rid = V.DEFAULT_RIDS.effect, bare = rid.replace(/^rad:/, '');
+  const bridge = path.join(pd, 'rad', 'bridge.json');
+  fs.mkdirSync(path.join(pd, 'rad', 'storage'), { recursive: true });
+  fs.cpSync(gd, path.join(pd, 'rad', 'storage', bare), { recursive: true });
+  ok(P.phoneStorageDir(rid, bridge) === path.join(pd, 'rad', 'storage', bare), 'phoneStorageDir = <dirname bridge.json>/storage/<rid>');
+  const at = new Date('2026-11-28T12:00:00.000Z');
+  const sdf = (r) => P.phoneStorageDir(r, bridge);
+  const cgA = P.collectAll({ profileFile: ppf, rids: [rid], storageDirFor: sdf, now: at });
+  const fileGit = fs.readFileSync(V.collectedFile(ppf), 'utf8');
+  fs.rmSync(V.collectedFile(ppf));
+  const ciA = await P.collectAll({ profileFile: ppf, rids: [rid], storageDirFor: sdf, now: at, engine: 'iso' });
+  const fileIso = fs.readFileSync(V.collectedFile(ppf), 'utf8');
+  ok(fileIso === fileGit, 'collectAll engine iso writes the same proposal_votes.collected.json as git');
+  ok(JSON.stringify(ciA) === JSON.stringify(cgA) && cgA.votes.length === 6 && cgA.repos.length === 1, `collectAll iso = git (${cgA.votes.length} votes)`);
+  ok(V.collectionsForUI(ppf)[key]?.n === 3, `collections for the phone HUD from the iso run ${JSON.stringify(V.collectionsForUI(ppf)[key])}`);
+  ok(P.collectAll({ profileFile: ppf, rids: [rid], storageDirFor: () => path.join(pd, 'nope') }).repos.length === 0, 'no storage → nothing collected (git)');
+  ok((await P.collectAll({ profileFile: ppf, rids: [rid], storageDirFor: () => path.join(pd, 'nope'), engine: 'iso' })).repos.length === 0, 'no storage → nothing collected (iso)');
+  fs.rmSync(pd, { recursive: true, force: true });
+  fs.rmSync(sd, { recursive: true, force: true });
+}
+
 fs.rmSync(dir, { recursive: true, force: true });
 fs.rmSync(RAD_TMP, { recursive: true, force: true });
 console.log(fails ? `${fails} of ${n} proposal-votes check(s) FAILED` : `all proposal-votes checks passed (${n})`);

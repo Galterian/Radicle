@@ -201,6 +201,10 @@ func _ready() -> void:
 	net.evt_received.connect(_on_net_evt)
 	net.peek_received.connect(_on_net_peek)
 	net.radicle_received.connect(_on_net_radicle)
+	# Proposal votes (Hud ProposalVotes): the peer's proposal_votes / proposal_vote_saved / *_source messages in,
+	# proposal_vote / gm_met out — the browser's WS messages.
+	net.message_received.connect(func(m: Dictionary): hud.pv.on_message(m))
+	hud.pv.send_requested.connect(func(kind: String, payload: Dictionary): net.send_cmd(kind, payload))
 	net.connected.connect(func(): hud.log_line("peer: connected", Color(0.6, 0.9, 0.6)))
 	net.disconnected.connect(func(): hud.log_line("peer: disconnected", Color(0.9, 0.6, 0.6)))
 
@@ -1090,6 +1094,8 @@ func _on_hex_clicked(h: Vector2i, button: int) -> void:
 			_update_reach()
 			_refresh_hand()
 		return
+	# A click on a proposed NPC's hex = the browser's talk: its first-time vote popup (Hud ProposalVotes).
+	hud.pv.met_at(h)
 	if not gen.has(h):
 		hud.hide_object_card()
 		return

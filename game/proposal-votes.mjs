@@ -406,7 +406,12 @@ function _runPublish(ctx, mode) {
   let done = false;
   const finish = () => { if (!done) { done = true; _afterPublish(ctx); } };
   if (mode === 'phone') {
-    import('./proposal-votes-publish.mjs').then(m => m.publishAll({ profileFile: ctx.profileFile || '', via: 'bridge' })).catch(() => {}).finally(finish);
+    // …then everyone's votes from the phone node's storage (isomorphic-git: no git binary there) → proposal_votes.collected.json
+    import('./proposal-votes-publish.mjs').then(async m => {
+      try { await m.publishAll({ profileFile: ctx.profileFile || '', via: 'bridge' }); } catch {}
+      _col.done = true;
+      await m.collectAll({ profileFile: ctx.profileFile || '', engine: 'iso', storageDirFor: m.phoneStorageDir });
+    }).catch(() => {}).finally(finish);
     return;
   }
   let child;
@@ -450,6 +455,18 @@ export function validatorWithVotes(validate, { profileFile = '' } = {}) {
 // peer.mjs glue (UI WebSocket). ctx = { profileFile, name, team, nid, dimension, door, peerId, notify }.
 //   { kind: 'proposal_vote', ref, value, comment } → { kind: 'proposal_vote_saved', ok, key, error?, code?, mine, publish }
 //   hello add-on: { kind: 'proposal_votes', mine, me, collections, limits, publish }. No game state is touched.
+// Phone only: one background collect (isomorphic-git) per peer run when no publish is due (a publish run collects
+// anyway); its end re-sends the hello so the HUD gets the fresh collections. Desktop: nothing (collectAll runs in the
+// publisher child process, git CLI).
+const _col = { started: false, done: false };
+function _phoneCollectOnce(ctx) {
+  if (_col.started || _col.done || publishMode() !== 'phone') return;
+  _col.started = true;
+  import('./proposal-votes-publish.mjs')
+    .then(m => m.collectAll({ profileFile: ctx.profileFile || '', engine: 'iso', storageDirFor: m.phoneStorageDir }))
+    .then(() => { _col.done = true; try { ctx.notify?.(pvHello(ctx, { retry: false })); } catch {} })
+    .catch(() => { _col.done = true; });
+}
 export function pvHandle(m, ctx = {}) {
   try {
     const { vote, votes } = recordVote({ ref: m.ref, value: Number(m.value), comment: m.comment, tags: m.tags, ...ctx });
@@ -465,6 +482,7 @@ export function pvHello(ctx = {}, { retry = true } = {}) {
   const status = loadPublishStatus(publishFile(ctx.profileFile));
   const mine = myVotesForUI(votes, status);
   if (retry && votes.some(v => needsPublish(v, status)) && !_pub.timer && !_pub.running) schedulePublish(ctx, 10e3);   // owed from an earlier run
+  else if (retry) _phoneCollectOnce(ctx);   // phone: collect once per run even without a publish (the HUD shows the collections)
   const me = whoAmI({ ...ctx, create: false });
   return { kind: 'proposal_votes', mine, me: { voter: me.voter, nid: me.nid, handles: me.handles }, publish: publishMode(),
     collections: collectionsForUI(ctx.profileFile),
@@ -508,30 +526,74 @@ export function publishVotesCommit({ gitdir, votes, repo = null, voter, message 
  *  branch's <voter>, and drops AUTHOR votes (ruling 1): self-declared (validateVote), or the vote branch's Radicle
  *  namespace — or the voter / voter_nid — owns the def's branch players/<who>/<slug> in this storage, or is the
  *  ref's `ns`. `authors`: optional { <def branch>: [nid…] } known from elsewhere (handshake refs).
+ *  `engine`: 'git' (default: the git CLI, synchronous) | 'iso' (isomorphic-git — the phone has no git binary; returns a
+ *  Promise of the same result, same order).
  *  → { votes (deduped), rejected: [{ ref, path, why }] }. */
-export function collectVotesFromGit({ gitdir, authors = {} }) {
+export function collectVotesFromGit({ gitdir, authors = {}, engine = 'git' }) {
+  if (engine === 'iso') return _collectVotesIso({ gitdir, authors });
   const all = git(['for-each-ref', '--format=%(refname)', 'refs/namespaces/', 'refs/heads/', 'refs/remotes/'], gitdir).split('\n').filter(Boolean);
-  const owners = new Map();   // def branch → Set(nid) owning it
+  const owners = _voteOwners(all, authors);
+  const votes = [], rejected = [];
+  for (const ref of all.filter(_isVoteRef)) {
+    const files = git(['ls-tree', '-r', '--name-only', ref, '--', 'votes/'], gitdir).split('\n').filter(Boolean);
+    for (const f of files) _takeVoteFile({ ref, f, read: () => git(['show', `${ref}:${f}`], gitdir), owners, votes, rejected });
+  }
+  return { votes: dedupeVotes(votes), rejected };
+}
+
+// shared by both engines: def branch → Set(nid) owning it; which refs are vote branches; the checks of one vote file
+function _voteOwners(all, authors) {
+  const owners = new Map();
   const own = (b, nid) => { if (!owners.has(b)) owners.set(b, new Set()); owners.get(b).add(nid); };
   for (const r of all) { const m = /^refs\/namespaces\/([^/]+)\/refs\/heads\/(players\/.+)$/.exec(r); if (m) own(m[2], m[1]); }
   for (const [b, nids] of Object.entries(authors || {})) for (const n of nids || []) own(b, n);
-  const refs = all.filter(r => /(^|\/)refs\/heads\/votes\/[^/]+$/.test(r) || /^refs\/remotes\/[^/]+\/votes\/[^/]+$/.test(r));
+  return owners;
+}
+const _isVoteRef = (r) => /(^|\/)refs\/heads\/votes\/[^/]+$/.test(r) || /^refs\/remotes\/[^/]+\/votes\/[^/]+$/.test(r);
+function _takeVoteFile({ ref, f, read, owners, votes, rejected }) {
+  const voter = ref.split('/').pop();
+  const ns = /^refs\/namespaces\/([^/]+)\//.exec(ref)?.[1] || null;
+  let v;
+  try { v = parseVote(read()); } catch (e) { rejected.push({ ref, path: f, why: e.message }); return; }
+  if (v.voter !== voter) { rejected.push({ ref, path: f, why: `voter ${v.voter} on ${voter}'s branch` }); return; }
+  if (!verifyVote(v)) { rejected.push({ ref, path: f, why: 'bad signature' }); return; }
+  if (votePath(v) !== f) { rejected.push({ ref, path: f, why: 'file name does not match the vote' }); return; }
+  const o = owners.get(v.branch) || new Set();
+  if (v.ns) o.add(v.ns);
+  if ([ns, v.voter, v.voter_nid].some(x => x && o.has(x))) { rejected.push({ ref, path: f, why: `author vote (${v.branch} belongs to this voter)` }); return; }
+  votes.push(v);
+}
+
+// The isomorphic-git twin of the git CLI path above (read-only: refs, trees, blobs; loose + packed refs). The phone's
+// storage is <dirname of CHAOSD6_RADICLE_BRIDGE>/storage/<rid> (gm-proposals.mjs isoReader reads it the same way).
+async function _collectVotesIso({ gitdir, authors = {} }) {
+  const iso = (await import('isomorphic-git')).default;
+  const o = { fs, gitdir };
+  const list = async (pre) => (await iso.listRefs({ ...o, filepath: pre }).catch(() => [])).map(r => `${pre}/${r}`);
+  // = git for-each-ref refs/namespaces/ refs/heads/ refs/remotes/ (sorted by refname, symbolic HEADs skipped like git lists them by name)
+  const all = [...new Set([...(await list('refs/namespaces')), ...(await list('refs/heads')), ...(await list('refs/remotes'))])].sort();
+  const owners = _voteOwners(all, authors);
   const votes = [], rejected = [];
-  for (const ref of refs) {
-    const voter = ref.split('/').pop();
-    const ns = /^refs\/namespaces\/([^/]+)\//.exec(ref)?.[1] || null;
-    const files = git(['ls-tree', '-r', '--name-only', ref, '--', 'votes/'], gitdir).split('\n').filter(Boolean);
-    for (const f of files) {
-      let v;
-      try { v = parseVote(git(['show', `${ref}:${f}`], gitdir)); } catch (e) { rejected.push({ ref, path: f, why: e.message }); continue; }
-      if (v.voter !== voter) { rejected.push({ ref, path: f, why: `voter ${v.voter} on ${voter}'s branch` }); continue; }
-      if (!verifyVote(v)) { rejected.push({ ref, path: f, why: 'bad signature' }); continue; }
-      if (votePath(v) !== f) { rejected.push({ ref, path: f, why: 'file name does not match the vote' }); continue; }
-      const o = owners.get(v.branch) || new Set();
-      if (v.ns) o.add(v.ns);
-      if ([ns, v.voter, v.voter_nid].some(x => x && o.has(x))) { rejected.push({ ref, path: f, why: `author vote (${v.branch} belongs to this voter)` }); continue; }
-      votes.push(v);
+  // = git ls-tree -r --name-only <ref> -- votes/ (tree order, depth first)
+  const walk = async (commitOid, dir, out) => {
+    let entries;
+    try { entries = (await iso.readTree({ ...o, oid: commitOid, filepath: dir })).tree; } catch { return out; }
+    for (const e of entries) {
+      if (e.type === 'tree') await walk(commitOid, `${dir}/${e.path}`, out);
+      else if (e.type === 'blob') out.push(`${dir}/${e.path}`);
     }
+    return out;
+  };
+  for (const ref of all.filter(_isVoteRef)) {
+    let tip;
+    try { tip = await iso.resolveRef({ ...o, ref }); } catch (e) { rejected.push({ ref, path: '', why: e.message }); continue; }
+    const files = await walk(tip, 'votes', []);
+    const texts = new Map();
+    for (const f of files) {
+      try { texts.set(f, Buffer.from((await iso.readBlob({ ...o, oid: tip, filepath: f })).blob).toString('utf8').trim()); }
+      catch (e) { texts.set(f, e); }
+    }
+    for (const f of files) _takeVoteFile({ ref, f, read: () => { const t = texts.get(f); if (t instanceof Error) throw t; return t; }, owners, votes, rejected });
   }
   return { votes: dedupeVotes(votes), rejected };
 }

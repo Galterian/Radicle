@@ -16,7 +16,7 @@
 // Success → status.repos[rid] = { state: 'published', upto: <latest vote at>, count, voter, commit, at }.
 // Failure (no ssh-agent, node down, repo not seeded locally, …) → { state: 'pending', error, tries, at }: the votes
 // stay local (HUD "pending"); the scheduler retries later.
-// Afterwards (desktop) collectAll(): every votes/* branch in the local Radicle storage of the three def repos
+// Afterwards collectAll() (desktop: git CLI here; phone: engine 'iso' from proposal-votes.mjs after the bridge publish): every votes/* branch in the local Radicle storage of the three def repos
 // (author votes dropped) + my local votes → <profile dir>/proposal_votes.collected.json (ruling 4 review flag).
 // Test hooks: remoteUrlFor(rid, nid) (e.g. a bare repo path), radSync: false, bridgeFile, storageDirFor(rid).
 import fs from 'node:fs';
@@ -33,6 +33,9 @@ const ridBare = (rid) => String(rid).replace(/^rad:/, '');
 export const defaultRemoteUrl = (rid, nid) => `rad://${ridBare(rid)}${nid ? `/${nid}` : ''}`;
 const radHome = () => process.env.RAD_HOME || path.join(os.homedir(), '.radicle');
 export const defaultStorageDir = (rid) => path.join(radHome(), 'storage', ridBare(rid));
+// The phone's in-app node keeps its storage next to its bridge.json (RadicleBoot.gd; gm-proposals.mjs gmStorageDir).
+export const phoneStorageDir = (rid, bridgeFile = process.env.CHAOSD6_RADICLE_BRIDGE || '') =>
+  (bridgeFile ? path.join(path.dirname(bridgeFile), 'storage', ridBare(rid)) : defaultStorageDir(rid));
 
 function toolEnv() {
   const env = { ...process.env };
@@ -130,14 +133,30 @@ export async function publishAll({ profileFile = '', nid = null, via = process.e
 }
 
 /** Everyone's votes from the local Radicle storage of the def repos (author votes dropped) + my local votes →
- *  <profile dir>/proposal_votes.collected.json. → { votes, rejected, repos }. */
-export function collectAll({ profileFile = '', rids = Object.values(DEFAULT_RIDS), storageDirFor = defaultStorageDir, now = new Date() } = {}) {
+ *  <profile dir>/proposal_votes.collected.json. → { votes, rejected, repos }.
+ *  engine 'git' (default, desktop: git CLI, synchronous) | 'iso' (the phone: isomorphic-git, no git binary — returns a
+ *  Promise of the same result; use storageDirFor: phoneStorageDir there). */
+export function collectAll({ profileFile = '', rids = Object.values(DEFAULT_RIDS), storageDirFor = defaultStorageDir, now = new Date(), engine = 'git' } = {}) {
+  if (engine === 'iso') return _collectAllIso({ profileFile, rids, storageDirFor, now });
   const votes = [...loadVotes(votesFile(profileFile)).filter(verifyVote)];
   const rejected = [], repos = [];
   for (const rid of [...new Set(rids)]) {
     const gitdir = storageDirFor(rid);
     if (!gitdir || !fs.existsSync(gitdir)) continue;
     try { const c = collectVotesFromGit({ gitdir }); votes.push(...c.votes); rejected.push(...c.rejected); repos.push(rid); }
+    catch (e) { rejected.push({ ref: rid, path: '', why: errText(e) }); }
+  }
+  const all = dedupeVotes(votes);
+  saveCollections(all, collectedFile(profileFile), now);
+  return { votes: all, rejected, repos };
+}
+async function _collectAllIso({ profileFile, rids, storageDirFor, now }) {
+  const votes = [...loadVotes(votesFile(profileFile)).filter(verifyVote)];
+  const rejected = [], repos = [];
+  for (const rid of [...new Set(rids)]) {
+    const gitdir = storageDirFor(rid);
+    if (!gitdir || !fs.existsSync(gitdir)) continue;
+    try { const c = await collectVotesFromGit({ gitdir, engine: 'iso' }); votes.push(...c.votes); rejected.push(...c.rejected); repos.push(rid); }
     catch (e) { rejected.push({ ref: rid, path: '', why: errText(e) }); }
   }
   const all = dedupeVotes(votes);

@@ -171,6 +171,10 @@ var _mobile_commit_btn: Button = null
 # rect and lands off-screen top-left (visible symptom: only the top-left
 # portrait panel renders; hand bar, log, END TURN, roster all missing).
 var _root: Control = null
+## Proposal votes (game/js/proposal_vote_ui.js parity): Test votes button + panel + first-time popup. Game.gd feeds it
+## the peer's messages (on_message) and sends what it asks for (send_requested).
+const ProposalVotesScript := preload("res://scripts/ProposalVotes.gd")   # preload: no class-cache dependency
+var pv: ProposalVotesScript = null
 # How many pixels of extra bottom padding to add on Android so the hand bar
 # clears the system gesture/nav area. Measured on a Pixel-class phone — the
 # bar's lower edge was ~40 px below the usable rect without this lift.
@@ -569,6 +573,14 @@ func _ready() -> void:
 	_roster_toggle.pressed.connect(_toggle_roster)
 	root.add_child(_roster_toggle)
 
+	# Proposal votes: reads the same hello / hand / peers payloads this HUD keeps.
+	pv = ProposalVotesScript.new()
+	pv.name = "ProposalVotes"
+	pv.hand_provider = func() -> Dictionary: return _server_hand
+	pv.peers_provider = func() -> Array: return _server_peers
+	pv.my_peer_id_provider = func() -> String: return _my_peer_id
+	root.add_child(pv)
+
 	# Reflow when the window resizes OR the device rotates. Called once here
 	# to apply the initial layout for whatever orientation we start in.
 	# Android caveat: get_viewport().size_changed fires on surface recreate
@@ -822,6 +834,8 @@ func _apply_layout() -> void:
 	if _mobile_commit_btn != null:
 		_mobile_commit_btn.visible = portrait or mobile
 		_anchored(_mobile_commit_btn, Vector2(-(96 + 56 + 12), -(SLOT_SIZE.y + 20) - safe_bottom - 76))
+	if pv != null:
+		pv.relayout(vp, portrait or mobile, safe_bottom)
 	# Mobile log font bump — the 12-pt default is unreadable on a phone and
 	# collides visually with the roster. Keep desktop at 12.
 	if _log != null:
@@ -1713,6 +1727,17 @@ func _make_perm_card(card_id: String, full_desc: bool, owner_peer_id: String = "
 	ds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ds.custom_minimum_size = Vector2(260, 0)
 	col.add_child(ds)
+	# Proposal votes: a foreign (player-branch) card reopens its vote from here.
+	if pv != null and pv.can_vote(card_id):
+		var mv: Variant = pv.my_vote(card_id)
+		var vb := Button.new()
+		vb.name = "PvVote"
+		vb.text = ("your vote %s" % ProposalVotesScript.fmt_val(int((mv as Dictionary).get("value", 0)))) if typeof(mv) == TYPE_DICTIONARY else "Vote"
+		vb.tooltip_text = "player-made card in testing — vote −6 … +6"
+		vb.add_theme_font_size_override("font_size", 10)
+		vb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		vb.pressed.connect(func(): pv.open_for(card_id, entry_name))
+		col.add_child(vb)
 	return card
 
 

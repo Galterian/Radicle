@@ -68,12 +68,14 @@ func _ready() -> void:
 
 func _start_on_thread(alias: String) -> void:
     var rid_list := PackedStringArray([PROFILES_RID])
-    for extra in [DIMENSIONS_RID, EFFECTS_RID, SKILLS_RID, CLASSES_RID]:
+    if not DIMENSIONS_RID.is_empty():
+        rid_list.append(DIMENSIONS_RID)
+    # every player's namespace of the definition repos (user 2026-11-28): the other players' proposal branches
+    # players/<who>/<slug> AND their votes/<voter> branches live there — the phone collects the votes from them
+    # (proposal-votes.mjs, iso engine) for the "needs rework" / "publishable" flags. The profiles / dimensions stay followed.
+    for extra in [EFFECTS_RID, SKILLS_RID, CLASSES_RID, GAMEMODELS_RID]:
         if not extra.is_empty():
-            rid_list.append(extra)
-    # every player's namespace of chaosD6-GameModels (the other teams' proposals), the rest followed only
-    if not GAMEMODELS_RID.is_empty():
-        rid_list.append(GAMEMODELS_RID + "@all")
+            rid_list.append(extra + "@all")
     var rids := ",".join(rid_list)
     var nid: String = _plugin.call("start", alias, rids, ProjectSettings.globalize_path(IDENTITY_PEM))
     call_deferred("_emit_result", nid)
