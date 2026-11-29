@@ -40,7 +40,8 @@ ok(!b?.npc?.unit?.deck_effects.includes('effect_nope'), 'unknown deck effect dro
 const res = b?.touches?.village?.residents?.find(x => x.npc === 'npc_empire_bard');
 ok(res?.post === 'outside' && b.touches.race?.npcs.includes('npc_empire_bard'), `placed outside the wall of vil_empire at ${res?.at} and listed in the race`);
 ok(checkGameModels(overlay(m, b), {}).length <= checkGameModels(m, {}).length, 'the overlaid repo has no new problem');
-ok(b?.touches?.village?.residents?.length === 20 && b.touches.village.residents.filter(x => m.npc[x.npc]?.role === 'fighter').length === m.village.vil_empire.residents.filter(x => m.npc[x.npc]?.role === 'fighter').length - 1, 'the full village: the newcomer takes a fighter\'s place (still 20)');
+// the 11-unit village (2026-11-29) has room under its cap of 20: the newcomer joins, nobody leaves
+ok(b?.touches?.village?.residents?.length === m.village.vil_empire.residents.length + 1 && b.touches.village.residents.length <= b.touches.village.cap, 'the village: the newcomer joins under the cap');
 
 // ---- a quest giver whose first answer is broken: the loop asks again with the validator's report ------------------------
 let calls = 0;
@@ -66,7 +67,7 @@ const edited = (b2) => { const p = JSON.parse(b2.messages.find(x => x.role === '
 const seen2 = {};
 r = await generateDef(gmSpec('npc', { dir }), { idea: 'add two questions about the Old War and the Void', cfg, prior, changes: 'add two questions about the Old War and the Void', fetchImpl: fake(edited, seen2) });
 ok(r.ok && r.def.id === 'npc_empire_chronicler' && r.def.npc.talk.length === 3, `edit keeps the id and adds the topics (${r.def?.npc?.talk?.length} topics)`);
-ok(r.def.npc.version === '1.2.0' && r.def.npc.card.resources.sprites.idle.path.includes('Black Mage'), `version bumped (${r.def?.npc?.version}), own art kept`);
+ok(r.def.npc.version === ((v) => { const [a, b] = v.split('.').map(Number); return `${a}.${b + 1}.0`; })(m.npc.npc_empire_chronicler.version) && r.def.npc.card.resources.sprites.idle.path.includes('Black Mage'), `version bumped (${r.def?.npc?.version}), own art kept`);
 ok(!r.def.touches.village && !r.def.touches.race, 'an edit in place changes no village / race');
 ok(/^Here is an existing npc/.test(seen2.messages[1].content), 'the first message says "existing", not "new"');
 ok(JSON.stringify(stripBundle(prior)).length < 3000 && !JSON.stringify(stripBundle(prior)).includes('Sprites'), 'the prior shown to the model has no art');

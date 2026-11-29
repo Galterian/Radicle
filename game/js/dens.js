@@ -1,0 +1,66 @@
+// Dens, lairs and hives (user 2026-11-29, village redesign R5). A den is a map dungeon (js/building-bonus.js
+// dungeonAt) whose name says a beast lives there — "Lair (Goblin)", "Lair (Harpy nest)", a den, a hive, a burrow.
+// PURE (seed, q, r) + the world-edit ledger, so the resolver, every peer and every browser agree:
+//   guardians  2–3 monsters (hash of the seed + hex), labels den_<q>_<r>_<i> (a minus as 'm') — the den's own; a hero
+//              who uncovers the den (or the spawner of a raid marching on it) starts them asleep beside it, home = the den
+//   fallen     a guardian seen dead: `dgone:<label>` { den: 'q,r', turn } (the hero who sees it first records it)
+//   broken     every guardian fallen AND a raider (a village raid party member, or a hero who joined that raid)
+//              stood on the den hex for one action: `dden:q,r` { q, r, turn, by_raid } — for good: the den spawns
+//              no lurkers and no guardians again, its card says so.
+import { hash32 } from './map.js';
+import { dungeonAt } from './building-bonus.js';
+
+export const DEN = /\bden\b|lair|hive|\bnest\b|burrow|warren/i;
+export const DEN_GUARDS_MIN = 2, DEN_GUARDS_MAX = 3;
+const mix = (h) => { h ^= h >>> 16; h = Math.imul(h, 0x7feb352d) >>> 0; h ^= h >>> 15; h = Math.imul(h, 0x846ca68b) >>> 0; h ^= h >>> 16; return h >>> 0; };
+const roll = (seed, salt) => mix(hash32(`${seed}:den:${salt}`));
+// The den on (q, r) — { id: 'den:q,r', q, r, source } — or null (a plain dungeon / cave is no den).
+export function denAt(seed, q, r) {
+  const dg = dungeonAt(seed, q, r);
+  return dg && DEN.test(dg.source || '') ? { id: `den:${q},${r}`, q, r, source: dg.source } : null;
+}
+export const denLabel = (q, r, i) => `den_${q}_${r}_${i}`.replace(/-/g, 'm');
+// The den's guardians: [{ label, creature_id, i }] — `creatures` the sorted wild-monster ids (peer.mjs WILD_MONSTERS);
+// without them (a browser) only the labels and the count.
+export function denGuardians(seed, den, creatures = []) {
+  if (!den) return [];
+  const n = DEN_GUARDS_MIN + (roll(seed, `n:${den.q},${den.r}`) % (DEN_GUARDS_MAX - DEN_GUARDS_MIN + 1));
+  return Array.from({ length: n }, (_, i) => ({ i, label: denLabel(den.q, den.r, i), creature_id: creatures.length ? creatures[roll(seed, `c:${den.q},${den.r}:${i}`) % creatures.length] : null }));
+}
+// The den's state from world edits (any iterable of edit objects): { broken: the `dden:` edit | null, fallen: Set of
+// guardian labels, cleared: every guardian fallen }.
+export function denState(seed, den, edits) {
+  const gs = denGuardians(seed, den), labels = new Set(gs.map(g => g.label));
+  let broken = null;
+  const fallen = new Set();
+  for (const e of edits || []) {
+    const id = typeof e?.id === 'string' ? e.id : '';
+    if (id === `dden:${den.q},${den.r}`) { if (!broken || (e.turn ?? 0) < (broken.turn ?? 0)) broken = e; }
+    else if (id.startsWith('dgone:') && labels.has(id.slice(6))) fallen.add(id.slice(6));
+  }
+  return { broken, fallen, cleared: gs.length > 0 && gs.every(g => fallen.has(g.label)), guardians: gs };
+}
+// Dens within `radius` of (q, r), nearest first (a disc scan; memoised per seed + centre + radius — the map is pure).
+const _near = new Map();
+export function densNear(seed, q, r, radius = 50) {
+  const k = `${seed}|${q},${r}|${radius}`;
+  if (_near.has(k)) return _near.get(k);
+  const out = [];
+  for (let dq = -radius; dq <= radius; dq++) for (let dr = Math.max(-radius, -dq - radius); dr <= Math.min(radius, -dq + radius); dr++) {
+    const d = denAt(seed, q + dq, r + dr);
+    if (d) out.push({ ...d, dist: Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)) });
+  }
+  out.sort((a, b) => a.dist - b.dist || a.q - b.q || a.r - b.r);
+  if (_near.size > 64) _near.clear();
+  _near.set(k, out);
+  return out;
+}
+export const clearDenMemo = () => _near.clear();
+// The card line of a den (browser + peer): who guards it, who fell, broken or not.
+export function denCardText(seed, den, edits, nameOf = () => '') {
+  const st = denState(seed, den, edits);
+  if (st.broken) return `Den — BROKEN on turn ${st.broken.turn ?? '?'}${st.broken.by_raid ? ` by the raid of ${st.broken.by_raid}` : ''}. Nothing lairs here any more: no guardians, no lurkers.`;
+  const names = st.guardians.map(g => nameOf(g) || 'a beast');
+  return `Den — ${st.guardians.length} guardians lair here (${names.join(', ')}); ${st.fallen.size ? `${st.fallen.size} fallen` : 'none fallen yet'}. `
+    + `Break it: kill every guardian, then a raider (a village raid party, or a hero who joined the raid) stands on it for one action — it never spawns again.`;
+}

@@ -69,11 +69,13 @@ import { createKnownMap, initialBlock, discBlock, isBlock, blockTiles, hash32, s
 import { stepToward as hexStepToward, neighbours as hexNeighbours } from './js/hex.js';
 import { isLabyrinthWallAt, setFeatureCatalog, featureAt as buildingFeatureAt, isBuildingFeature, placedBuildingsFrom, setPlacedBuildings, catalogSpriteFor, LAB_WALL_PATHS, placedBuildingAt } from './js/features.js';
 import { setBigFeatureCatalog } from './js/bigfeature.js';
-import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageRep, questsDone, isVillageWallAt, compass, villageAround, testCatalogOverrides, gameModelsCatalogTries, brokenHexes, diplomacyLedger, villageRelation, villageRelations, atWar, pairKey, villageHexAt, WAR_BELOW, DIPLOMACY_STEP, heroAlignment, raceAlignment, alignmentWords, ALIGN_STEP, ALIGN_HOSTILE_GAP } from './js/villages.js';
+import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageRep, questsDone, isVillageWallAt, compass, villageAround, testCatalogOverrides, gameModelsCatalogTries, brokenHexes, diplomacyLedger, villageRelation, villageRelations, atWar, pairKey, villageHexAt, WAR_BELOW, DIPLOMACY_STEP, heroAlignment, raceAlignment, alignmentWords, ALIGN_STEP, ALIGN_HOSTILE_GAP, npcHasRole, npcRolesOf, startRelation, START_RELATION_TOP, relationGap, villageResidents, towerHp, towerTarget, TOWER_RANGE, TOWER_HP } from './js/villages.js';
+import { denAt, denGuardians, denState, denCardText } from './js/dens.js';   // dens / lairs / hives (R5, 2026-11-29)
+import { raidCfg, raidsOf, openRaid, raidOfUnit, raidSlotFree, villageFull, pickRaidTarget, raidParty, allyVillage, raidPhase, nextRaidNo } from './village-raid.mjs';   // the GateKeeper's raids (R6 / R7)
 import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet } from './agenda.mjs';
-import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords } from './village-life.mjs';
+import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap } from './village-life.mjs';
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
 import { tileInRing, hexWalkableAt } from './join-plan.mjs';
 import { rollDice, placeStatBonusToken, rule24Order, TILE_TOKEN_CHOICE, tokenRetryOwed } from './effects.mjs';
@@ -1134,7 +1136,7 @@ async function spawnPhantom(permId) {
 const COMPANION_SEMI_MB = Number(process.env.COMPANION_SEMI_MB ?? 2), COMPANION_OLD_MB = Number(process.env.COMPANION_OLD_MB ?? 384);
 const COMPANION_NODE_ARGS = [...(COMPANION_SEMI_MB > 0 ? [`--max-semi-space-size=${COMPANION_SEMI_MB}`] : []), ...(COMPANION_OLD_MB > 0 ? [`--max-old-space-size=${COMPANION_OLD_MB}`] : [])];
 const COMPANION_LIMITS = { ...(COMPANION_SEMI_MB > 0 ? { maxYoungGenerationSizeMb: COMPANION_SEMI_MB * 3 } : {}), ...(COMPANION_OLD_MB > 0 ? { maxOldGenerationSizeMb: COMPANION_OLD_MB } : {}) };
-async function spawnCompanion(permId, { creature_id, name, env: extraEnv, at = null, ringOnly = false, wild = false, label = null, ignore = null }) {
+async function spawnCompanion(permId, { creature_id, name, env: extraEnv, at = null, ringOnly = false, wild = false, label = null, ignore = null, anyTile = false }) {
   const occ = new Set(livePeers().filter(p => p && p.life > 0 && p.peer_id !== ignore).map(p => `${p.tile_q},${p.tile_r}`)); occ.add(`${entity.tile.q},${entity.tile.r}`);
   // A companion that is still booting has no snapshot yet: its entry tile counts as taken (two summons
   // cast close together used to land on the same hex).
@@ -1142,7 +1144,7 @@ async function spawnCompanion(permId, { creature_id, name, env: extraEnv, at = n
   const base = at || entity.tile;
   const ring1 = hexNeighbours(base.q, base.r);
   const ring2 = [...new Set(ring1.flatMap(t => hexNeighbours(t.q, t.r)).map(t => `${t.q},${t.r}`))].map(k => k.split(',').map(Number)).map(([q, r]) => ({ q, r }));
-  const tile = [...(at && !ringOnly ? [at] : []), ...ring1, ...ring2].find(t => dimMap.has(t.q, t.r) && !occ.has(`${t.q},${t.r}`) && !isLabyrinthWallAt(MAP_SEED, t.q, t.r));
+  const tile = [...(at && !ringOnly ? [at] : []), ...ring1, ...ring2].find(t => (anyTile ? hexWalkableAt(MAP_SEED, t.q, t.r) && !buildingFeatureAt(MAP_SEED, t.q, t.r) : dimMap.has(t.q, t.r)) && !occ.has(`${t.q},${t.r}`) && !isLabyrinthWallAt(MAP_SEED, t.q, t.r));
   if (!tile) { console.log(`[${PEER_LABEL}] ${permId || 'spawn'}: no free tile around (${base.q},${base.r}) — ${name} cannot enter`); return null; }
   const tag = label || `${PEER_LABEL}-sum${++summonSeq}`;
   const [pL, pH, pG] = await Promise.all([freePort(), freePort(), freePort()]);
@@ -1159,6 +1161,7 @@ async function spawnCompanion(permId, { creature_id, name, env: extraEnv, at = n
     RAISED_BY: String(permId || '').startsWith('class_') ? permId : '',   // C1 ruling 2026-11-16: a class-raised companion (Necromancer)
     FORCE_FOREIGN_CLASS: '', FOREIGN_CLASS_REF_JSON: '',   // CH: a companion does not inherit my foreign class (the phantom passes it below)
     ...(process.env.TEST_PRIORITY === '1' ? { FORCE_FOREIGN_SKILL: '', FORCE_FOREIGN_EFFECT: '', FOREIGN_CARD_REFS_JSON: '', TEST_PRIORITY: '' } : {}),   // nor my Test Random drafts (test-priority.mjs)
+    LOCAL_UNITS_JSON: '',   // the launcher's roster is mine to poll for the RAM drop-down, not my companion's (pollUnitMem)
     POSSESSED_BY: '',   // Possess 2026-11-17: only the creature my Possess brings in gets it (extraEnv)
     ...extraEnv,
   };
@@ -1621,7 +1624,7 @@ function siegePlan() {
     // never my own side's Barricades, nor the wall of a village that opens its gate to my hero (it would only cost
     // the hero −5 % there): a village wall only where the hero is not welcome
     const ours = (by) => !!by && (by === ownerPeerId || peersPublic.get(by)?.owner_peer_id === ownerPeerId);
-    const vwallOk = (q, r) => { const v = villageAround(MAP_SEED, q, r); return !v || villageRep(MAP_SEED, v, ownerPeerId, villageLedger(), '') < (v.reputation?.enter ?? 70); };
+    const vwallOk = (q, r) => { const v = villageAround(MAP_SEED, q, r); return !v || villageRep(MAP_SEED, v, ownerPeerId, villageLedger(), heroRaceOf(owner)) < (v.reputation?.enter ?? 70); };
     const breakable = (q, r) => (isLabyrinthWallAt(MAP_SEED, q, r) && !ours(placedBuildingAt(q, r)?.by) && (!isVillageWallAt(MAP_SEED, q, r) || vwallOk(q, r))) || !!fortressAt(MAP_SEED, q, r, gone);
     const cur = entity.ram && breakable(entity.ram.q, entity.ram.r) && _hd(ot, entity.ram) <= 3 ? { q: entity.ram.q, r: entity.ram.r } : null;
     const wall = cur || discAround(ot, 3).filter(h => breakable(h.q, h.r)).sort((a, b) => _hd(a, ot) - _hd(b, ot) || _hd(a, me) - _hd(b, me) || a.q - b.q || a.r - b.r)[0];
@@ -1856,7 +1859,10 @@ const AI_ROLE = aiRoleFor({ role: process.env.AI_ROLE || '', isHuman: IS_HUMAN }
 const NPC_ID = process.env.NPC_ID || '';
 const NPC_DEF = NPC_ID ? GAMEMODELS?.npcs?.[NPC_ID] || null : null;
 const VILLAGE_ID = NPC_DEF ? process.env.VILLAGE_ID || '' : '';
-const NPC_HOME = NPC_DEF && /^-?\d+$/.test(process.env.HOME_Q || '') && /^-?\d+$/.test(process.env.HOME_R || '') ? { q: Number(process.env.HOME_Q), r: Number(process.env.HOME_R) } : null;
+// A den guardian (R5, 2026-11-29: a wild monster of js/dens.js, started by a hero's peer): DEN_HOME 'q,r' — its den is
+// its home (agenda `return`, dist_home), it wakes for any enemy within 2 (a raid party too), snapshot den_guard.
+const DEN_HOME = !NPC_ID && /^-?\d+,-?\d+$/.test(process.env.DEN_HOME || '') ? (([q, r]) => ({ q, r }))(process.env.DEN_HOME.split(',').map(Number)) : null;
+const NPC_HOME = NPC_DEF && /^-?\d+$/.test(process.env.HOME_Q || '') && /^-?\d+$/.test(process.env.HOME_R || '') ? { q: Number(process.env.HOME_Q), r: Number(process.env.HOME_R) } : DEN_HOME;
 const IS_FOLLOWER = !!NPC_DEF && process.env.FOLLOWER === '1';
 // A builder a hero hired (its price: a consume quest, user 2026-11-24) — builds what its leader orders (npc.builds).
 const HIRED_BUILDER = IS_FOLLOWER && NPC_DEF?.role === 'builder' && Array.isArray(NPC_DEF?.builds) && NPC_DEF.builds.length > 0;
@@ -1869,7 +1875,7 @@ const SIEGE = (IS_FOLLOWER || SIEGE_POSTED) && NPC_DEF?.role === 'siege' && NPC_
 // The village mason (2026-11-25): a villager whose npc has `repairs` mends its village's broken buildings and wall.
 const MASON = !IS_FOLLOWER && NPC_DEF?.repairs ? NPC_DEF.repairs : null;
 // A diplomat a hero leads (2026-11-25): the village it travels to; once its hero records `venvoy:<me>` it stays there.
-const DIPLOMAT_TO = IS_FOLLOWER && NPC_DEF?.role === 'diplomat' ? process.env.DIPLOMAT_TO || '' : '';
+const DIPLOMAT_TO = IS_FOLLOWER && npcHasRole(NPC_DEF, 'diplomat') ? process.env.DIPLOMAT_TO || '' : '';
 const DIPLOMAT_SPY = !!DIPLOMAT_TO && process.env.DIPLOMAT_SPY === '1';   // a spy mission (paid): −5 % between the two villages
 // A wanderer a hero walks home (2026-11-25): its village; once its hero records `vhome:<me>` it is home.
 const HOMEWARD_TO = IS_FOLLOWER && NPC_DEF?.role === 'wanderer' ? process.env.HOMEWARD_TO || '' : '';
@@ -2178,7 +2184,10 @@ const sensedTraps = () => {
   const ring = new Set(hexNeighbours(entity.tile.q, entity.tile.r).map(t => `${t.q},${t.r}`));
   return livePeers().filter(p => p.peer_id !== PEER_ID_STRING).flatMap(p => parseJsonArr(p.traps_json).filter(t => ring.has(`${t.q},${t.r}`)).map(t => ({ q: t.q, r: t.r, effect_id: t.effect_id, name: data.effects[t.effect_id]?.name || t.effect_id, elements: t.elements || [], trigger: t.trigger, by: p.peer_id, by_name: p.name || p.peer_id })));
 };
-const handMsg = (extra = {}) => ({ kind: 'hand', hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), ...extra });
+// R6 (2026-11-29): the raid line on my HUD (raidHeroTick) and the raid I march in (a villager's raid_id) — here, before
+// any handMsg / snapshot is built.
+let raidStatusLine = '', raidSnapId = '';
+const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
 // Phase 4: a class with a `blocked` hook (Necromancer) says why its card cannot be clicked now (null = it can).
@@ -2445,6 +2454,8 @@ function currentStateSnapshot(slim = false) {
     ...(GAMEMODELS && IS_HUMAN && !IS_COMPANION && !SHADOW_OF ? { alignment_pct: heroAlignment([myLedgerUnit()], PEER_ID_STRING, data.characters[CHARACTER_ID]?.race || '') } : {}),
     ...(NPC_DEF && GAMEMODELS?.npcs?.[NPC_ID] ? { alignment_pct: raceAlignment(NPC_DEF.race) } : {}),
     ...(NPC_DEF ? { npc_id: NPC_ID, village_id: VILLAGE_ID, home_q: NPC_HOME?.q ?? null, home_r: NPC_HOME?.r ?? null, follower: IS_FOLLOWER ? 1 : 0, hostile_to_csv: [...villageHostile].sort().join(','), village_leaving: villageLeaving ? 1 : 0 } : {}),   // GameModels villager
+    ...(DEN_HOME ? { den_guard: `${DEN_HOME.q},${DEN_HOME.r}` } : {}),   // R5: I guard the den there (its dgone: edit when I fall)
+    ...(NPC_DEF && raidSnapId ? { raid_id: raidSnapId } : {}),   // R6: I march in this raid ('<vid>:<n>' — a fall respawns 50 turns later)
     // siege engine (2026-11-25): its ammunition in flight, the turn its class was used, the ram's wall count — the resolver reads them
     ...(GM_PROPOSALS.length && IS_HUMAN && !IS_COMPANION ? { gm_proposals_json: JSON.stringify(GM_PROPOSALS) } : {}),
     ...(GM_PROPOSAL_SELF ? { proposal_ref_json: JSON.stringify(GM_PROPOSAL_SELF) } : {}),
@@ -2891,18 +2902,85 @@ function telemetryMsg() {
   for (const id of parsedSketches.keys()) if (!id.startsWith('door:') && !peersPublic.has(id)) parsedSketches.delete(id);
   return { kind: 'telemetry', at: Date.now(), mobile: IS_MOBILE, companion: IS_COMPANION,
     mem: { rss: mu.rss, heap_used: mu.heapUsed, heap_total: mu.heapTotal, external: mu.external },
+    self: { label: PEER_LABEL, name: entity.name || PEER_LABEL, ...unitKind() },
+    units: unitsFlat(),   // every unit this game runs besides me, latest report each (pollUnitMem, ≤ every 10 s)
     map: { tiles: dimMap ? dimMap.size() : 0, blocks: dimMap ? dimMap.blockCount() : 0 }, shares, net: netSnapshot() };
 }
 const TELEMETRY_MS = 5_000;
 setInterval(() => { if (uiClients.size) broadcastUI(telemetryMsg()); }, TELEMETRY_MS).unref?.();
+// -------- Memory per unit (HUD "RAM" drop-down, display only; never hashed, never gossiped) --------
+// Every unit my game runs is a full peer with its own loopback HTTP port: my companions (summons, villagers, siege
+// engines, shadows, stand-ins — `companions`), and the launcher's roster beside me (desktop: ui-server.mjs passes it as
+// LOCAL_UNITS_JSON; phone: mobile-entry.mjs startTeamAllies registers its workers in globalThis.__chaosUnitPorts).
+// Each answers /mem with its own process.memoryUsage() plus the latest reports of ITS children (flat), so a unit two
+// levels down (an ally's summon) still shows. In a phone worker heap_* / external are that isolate's, rss is the whole
+// app process (rss_scope 'process'). I poll only while a UI watches me (the hero) or my owner asked within 30 s.
+function unitKind() {
+  const role = String(process.env.AI_ROLE || '');
+  if (NPC_DEF?.role === 'siege') return { kind: 'siege', role: NPC_DEF.siege?.class || NPC_DEF.siege?.kind || 'siege', ...(IS_FOLLOWER ? { follower: true } : {}) };
+  if (NPC_DEF) return { kind: 'villager', role: NPC_DEF.role || 'villager', ...(IS_FOLLOWER ? { follower: true } : {}) };
+  if (SHADOW_OF) return { kind: 'shadow', role: 'unattended hero' };
+  if (STANDIN_OF) return { kind: 'other', role: 'stand-in' };
+  if (IS_PHANTOM) return { kind: 'summon', role: 'phantom' };
+  if (IS_COMPANION) return { kind: 'summon', role: process.env.POSSESSED_BY ? 'possessed' : RAISED_BY ? 'raised' : '' };
+  if (IS_HUMAN) return { kind: 'hero', role: '' };
+  if (entity.kind === 'creature') return { kind: 'other', role: 'monster' };
+  if (ALLIANCE === 'npc_a' || role === 'team' || role === 'builder') return { kind: 'ally', role: role || '' };
+  return { kind: 'other', role: role || 'bot' };
+}
+const UNIT_MEM_MS = 10_000;
+const unitMem = new Map();   // label -> latest /mem report of a unit I poll (its own children flattened into .units)
+let unitMemAskedAt = 0, unitMemBusy = false;
+let launchUnits = [];
+try { launchUnits = JSON.parse(process.env.LOCAL_UNITS_JSON || '[]').filter(u => u && u.label && Number(u.port) > 0); } catch { launchUnits = []; }
+function memReport() {
+  const mu = process.memoryUsage();
+  return { label: PEER_LABEL, peer_id: PEER_ID_STRING, name: entity.name || PEER_LABEL, ...unitKind(),
+    rss: mu.rss, rss_scope: IS_MOBILE ? 'process' : 'own', heap_used: mu.heapUsed, heap_total: mu.heapTotal, external: mu.external, at: Date.now() };
+}
+function unitsFlat() {
+  const out = [];
+  for (const [label, e] of unitMem) {
+    const { units, ...self } = e;
+    out.push({ ...self, label });
+    for (const u of units || []) out.push({ ...u, via: u.via || label });
+  }
+  return out;
+}
+async function pollUnitMem() {
+  if (unitMemBusy) return;
+  unitMemBusy = true;
+  try {
+    const targets = [
+      ...companions.map(c => ({ label: c.label, port: c.port, kind: c.siege ? 'siege' : '' })),
+      ...launchUnits, ...(Array.isArray(globalThis.__chaosUnitPorts) ? globalThis.__chaosUnitPorts : []),
+    ].filter(t => t.label !== PEER_LABEL);
+    const seen = new Set(targets.map(t => t.label));
+    await Promise.all(targets.map(async (t) => {
+      try {
+        const j = await fetch(`http://127.0.0.1:${t.port}/mem`, { signal: AbortSignal.timeout(2500) }).then(r => r.json());
+        if (!j || typeof j.heap_used !== 'number') return;
+        unitMem.set(t.label, { ...j, kind: t.kind || j.kind || 'other', role: t.role || j.role || '', name: j.name || t.name || t.label, at: Date.now(),
+          units: Array.isArray(j.units) ? j.units.slice(0, 200) : [] });
+      } catch { /* booting or gone: keep its last report until it leaves the target list */ }
+    }));
+    for (const k of [...unitMem.keys()]) if (!seen.has(k)) unitMem.delete(k);
+  } finally { unitMemBusy = false; }
+}
+setInterval(() => { if (uiClients.size || Date.now() - unitMemAskedAt < 30_000) pollUnitMem().catch(() => {}); }, UNIT_MEM_MS).unref?.();
 // Discovering the Dimension (user ruling 2026-11-12): each building trap a hero's new disc uncovers has a
 // 30% chance (rolled on its hex) of an enemy monster lurking next to it. It enters asleep and wakes when a
 // hero comes within 2 hexes. Its label comes from the trap's hex: nobody spawns the same lurker twice.
 const MAX_WILD_CHILDREN = IS_MOBILE ? 2 : 3;
 const WILD_MONSTERS = Object.keys(data.creatures).filter(id => id.startsWith('mon_') && !data.creatures[id].data?.built_in && !(data.creatures[id].tags || []).includes('summon_only')).sort();
 const lurkersChecked = new Set();
+// User 2026-11-29: lurkers and den guardians wake only after the first turn — the discs uncovered during turn 0 wait here
+// (a crowd of them joining at boot, with the peers' clocks still settling, split the peers into regions).
+const lurkerDiscsLater = [];
+setInterval(() => { if (hg.turn >= 1) for (const d of lurkerDiscsLater.splice(0)) try { discoverTrapMonsters(d.q, d.r); } catch (e) { console.warn(`[${PEER_LABEL}] lurker scan failed: ${e.message}`); } }, 3000).unref?.();
 function discoverTrapMonsters(cq, cr) {
   if (IS_COMPANION || entity.kind !== 'character' || !WILD_MONSTERS.length || process.env.WILD_LURKERS === '0') return;
+  if (hg.turn < 1) { lurkerDiscsLater.push({ q: cq, r: cr }); return; }
   const R = REVEAL_RADIUS;
   for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) {
     const q = cq + dq, r = cr + dr, key = `${q},${r}`;
@@ -2914,6 +2992,9 @@ function discoverTrapMonsters(cq, cr) {
     if (!w) continue;
     // Discovered at a distance: never right on top of the hero who uncovers it (nor at the spawn disc).
     if (hexDistance({ tile_q: entity.tile.q, tile_r: entity.tile.r }, { tile_q: q, tile_r: r }) < 4) continue;
+    // A den (R5, 2026-11-29): its 2–3 guardians instead of a lurker — none once it is broken (js/dens.js)
+    const den = dg ? denAt(MAP_SEED, q, r) : null;
+    if (den) { if (spawnDenGuardians(den, { why: ' — I uncovered it' }) < 0) lurkersChecked.delete(key); continue; }
     const h = sha256Hex(`${MAP_SEED}:lurker:${key}`);
     if (parseInt(h.slice(0, 8), 16) / 0x100000000 >= WORLD_TRAP_MONSTER_RATE) continue;
     const label = `lurker_${q}_${r}`.replace(/-/g, 'm');
@@ -2926,12 +3007,38 @@ function discoverTrapMonsters(cq, cr) {
       .filter(p => { const t = p.peer_id === PEER_ID_STRING ? { tile_q: entity.tile.q, tile_r: entity.tile.r } : p; const d = Number.isInteger(t.tile_q) ? hexDistance(t, at) : Infinity; return d >= 4 && d <= R; })
       .map(p => p.peer_id).sort();
     if (spawners.length && spawners[0] !== PEER_ID_STRING) { lurkersChecked.delete(key); continue; }
-    if (companions.filter(c => c.wild && !c.village).length >= MAX_WILD_CHILDREN) { lurkersChecked.delete(key); continue; }
+    if (companions.filter(c => c.wild && !c.village && !c.den).length >= MAX_WILD_CHILDREN) { lurkersChecked.delete(key); continue; }
     const cid = WILD_MONSTERS[parseInt(h.slice(8, 16), 16) % WILD_MONSTERS.length];
     const name = data.creatures[cid].name;
     spawnCompanion(null, { creature_id: cid, name, at: { q, r }, ringOnly: true, wild: true, label, env: { CHARACTER_ID: '', CREATURE_ID: cid, ENTITY_NAME: name } })
       .then(tag => { if (tag) console.log(`[${PEER_LABEL}] a ${name} lurks by the ${w.building} at (${q},${r}) — it wakes when a hero comes near`); }).catch(e => console.warn(`[${PEER_LABEL}] lurker failed: ${e.message}`));
   }
+}
+// The guardians of a den (R5): each not fallen (`dgone:`), not running, not broken → a wild monster asleep beside the
+// den, home = the den (DEN_HOME), label den_<q>_<r>_<i> (nobody starts the same one twice). → how many started; −1 when
+// my cap is full (try again later).
+const DEN_GUARD_CHILDREN = IS_MOBILE ? 3 : 6;
+const denSpawning = new Set();
+let denNextAt = 0;   // the next guardian's start (staggered across every den)
+function spawnDenGuardians(den, { anyTile = false, why = '', force = false } = {}) {
+  if (!den || !WILD_MONSTERS.length) return 0;
+  const st = denState(MAP_SEED, den, ledgerEdits(villageLedger()));
+  if (st.broken) return 0;
+  let n = 0;
+  for (const g of denGuardians(MAP_SEED, den, WILD_MONSTERS)) {
+    if (st.fallen.has(g.label) || peersPublic.has(`peer:${g.label}`) || companions.some(c => c.label === g.label) || denSpawning.has(g.label)) continue;
+    if (!force && companions.filter(c => c.den).length + denSpawning.size >= DEN_GUARD_CHILDREN) return n || -1;   // a raid's target: past the cap (≤ 3 more)
+    const name = data.creatures[g.creature_id]?.name || g.creature_id;
+    denSpawning.add(g.label);
+    // one by one, 2.5 s apart (a burst of joiners at once can adopt the clock from each other — a join split)
+    new Promise(res => { denNextAt = Math.max(Date.now(), denNextAt + 2500); setTimeout(res, denNextAt - Date.now()); }).then(() => spawnCompanion(null, { creature_id: g.creature_id, name, at: { q: den.q, r: den.r }, ringOnly: true, wild: true, label: g.label, anyTile,
+      env: { CHARACTER_ID: '', CREATURE_ID: g.creature_id, ENTITY_NAME: name, DEN_HOME: `${den.q},${den.r}` } }))
+      .then(tag => { const c = companions.find(x => x.label === tag); if (c) c.den = den.id; if (tag) console.log(`[${PEER_LABEL}] den: a ${name} guards the ${den.source} at (${den.q},${den.r})${why} — ${g.label}`); })
+      .catch(e => console.warn(`[${PEER_LABEL}] den guardian failed: ${e.message}`))
+      .finally(() => setTimeout(() => denSpawning.delete(g.label), 15_000));
+    n++;
+  }
+  return n;
 }
 // Shadows (user ruling 2026-11-12): a wild monster whose peer has been silent for two minutes is replaced by
 // a fresh one of the same creature, same life, on the same tile — by the live hero with the smallest peer
@@ -5157,7 +5264,7 @@ async function doResolution() {
   const isCounter = (r) => { const k = EFFECT_RULES[r.effect?.effect_id] || {}; return !!(k.shieldElem || k.disableElem || k.voidThisAction || k.zone); };
   // ---- class abilities, part 1 (user ruling 2026-10-30): what must be known before casts and damage ----
   // `r.classAbility = { id, target, attach, stat }` is the clicked class card; statics need no click.
-  const classAbilityOut = { used: [], heals: [], discards: [], peeks: [], traps: [], tokens: [], armor: [], illusion: [], revives: [], moves: [], stealth: [], rogueTrap: [], lures: [], builds: [], siegeShots: [], siegeRams: [], repairs: [] };   // siege*: the siege engines' class, repairs: the village mason (2026-11-25)
+  const classAbilityOut = { used: [], heals: [], discards: [], peeks: [], traps: [], tokens: [], armor: [], illusion: [], revives: [], moves: [], stealth: [], rogueTrap: [], lures: [], builds: [], siegeShots: [], siegeRams: [], repairs: [], towerHits: [] };   // siege*: the siege engines' class, repairs: the village mason (2026-11-25)
   const elementalistPending = [];       // { actor, value, stat } — counted as used once the damage cast lands
   const abilityOf = (r) => (r.classAbility && typeof r.classAbility.id === 'string' && classReady(r.actor, r.classAbility.id) && lifeOf(r.actor) > 0) ? r.classAbility : null;
   const abilityTile = (ab) => ab?.target?.kind === 'tile' ? ab.target.ref : null;
@@ -6106,12 +6213,36 @@ async function doResolution() {
   // Siege ammunition in flight (user 2026-11-25, js/siege.js): every engine's shots (its snapshot siege_shots_json)
   // strike the hexes due this action — 1 damage to each enemy of the engine standing there after this action's moves;
   // a stone (catapult) lands on its one hex, a bolt (ballista) passes hexes 1..3. A flying ammunition: walls do not stop it.
+  // Village towers (R8, user 2026-11-29: "shoots a stone at the nearest enemy of <village> within 4 hexes once a turn. 4 HP
+  // — attacks and siege shots wear it down; a ram next to it for 3 actions breaks it"): the layout-2 wall towers (js/
+  // villages.js v.towers, pure in the seed). A tower stands while its wall hex does (a ram, or its last HP, lays it
+  // vacated) and its HP — TOWER_HP less the `vtwr:` hits in the view's world edits since its last rebuild — is above 0.
+  // Wear, every action (not in bonus rounds): an Attack aimed at the tower hex (a tile Attack) by a unit next to it,
+  // and each siege stone / bolt striking the hex (not its own village's engines) — 1 hit each, recorded by the hitter.
+  const towerInfo = (q, r) => { const vh = villageHexAt(MAP_SEED, q, r); return vh?.tower && isLabyrinthWallAt(MAP_SEED, q, r) ? { q, r, v: vh.village, hp: towerHp(worldEditsNow.values(), q, r) } : null; };
+  const towerHitsNow = new Map();   // 'q,r' -> hits this action
+  const hitTower = (by, t, why) => {
+    const k = `${t.q},${t.r}`, n = (towerHitsNow.get(k) || 0) + 1;
+    if (t.hp - n + 1 <= 0) return;   // already down this action
+    towerHitsNow.set(k, n);
+    classAbilityOut.towerHits.push({ by, q: t.q, r: t.r, v: t.v.id, falls: t.hp - n <= 0, why });
+    log(`[${PEER_LABEL}] tower: ${view.get(by)?.name || by.slice(0, 14)}'s ${why} hits the ${t.v.name} tower at (${t.q},${t.r}) — ${Math.max(0, t.hp - n)}/${TOWER_HP} HP${t.hp - n <= 0 ? ' — it falls' : ''}`);
+  };
+  if (!bonusRound && GAMEMODELS) for (const r of revealsThisTurn) {
+    if (r.action !== 'A' || r.proxied || r.target?.kind !== 'tile' || lifeOf(r.actor) <= 0) continue;
+    const ref = r.target.ref, va = view.get(r.actor);
+    const t = Number.isInteger(ref?.q) && Number.isInteger(ref?.r) ? towerInfo(ref.q, ref.r) : null;
+    if (!t || t.hp <= 0 || !va || !Number.isInteger(va.tile_q) || hexD({ q: va.tile_q, r: va.tile_r }, t) !== 1 || va.village_id === t.v.id) continue;
+    hitTower(r.actor, t, 'Attack');
+  }
   if (!bonusRound) for (const id of [...view.keys()].sort()) {
     const sv = view.get(id);
     if (!sv?.siege_shots_json) continue;
     let shots = []; try { shots = JSON.parse(sv.siege_shots_json); } catch { shots = []; }
     for (const s of Array.isArray(shots) ? shots : []) for (const h of shotStrikes(s, hg.action)) {
       const why = s.kind === 'catapult' ? 'Catapult stone' : 'Ballista bolt';
+      const tw = GAMEMODELS ? towerInfo(h.q, h.r) : null;
+      if (tw && tw.hp > 0 && sv.village_id !== tw.v.id) hitTower(id, tw, why.toLowerCase());
       const hit = [...view.keys()].filter(o => o !== id && lifeOf(o) > 0 && enemyOf(id, o) && (() => { const t = postTile(o); return t && t.tile_q === h.q && t.tile_r === h.r; })()).sort();
       for (const o of hit) {
         let d = untouchable(o, id, true) ? 0 : 1;
@@ -6119,6 +6250,36 @@ async function doResolution() {
         if (d > 0) addDmg(o, id, d, 'effect', why);
       }
       log(`[${PEER_LABEL}] siege: ${sv.name || id.slice(0, 14)}'s ${why.toLowerCase()} ${s.kind === 'catapult' ? 'lands' : 'passes'} at (${h.q},${h.r}) — ${hit.length ? hit.map(o => view.get(o)?.name || o.slice(0, 8)).join(', ') + ' hit' : 'nobody there'}`);
+    }
+  }
+  // The towers shoot (R8): once a turn — at the turn's last action, like the natural Earthquake's tick — each standing
+  // tower throws a stone at the nearest enemy of its village within TOWER_RANGE (4) after this action's moves: 1 damage,
+  // the siege engines' fixed shot (no stat — js/siege.js), a defence token absorbs it, the Void / a no-damage zone /
+  // invisibility stop it. Its village's enemies, judged on the view like the resolver's villageNeutral: wild monsters,
+  // the heroes (and their units) a villager of it in view is hostile to (hostile_to_csv), the people of a village at war
+  // with it (the view's ledger). Ties: the weaker, then the smaller id.
+  if (!bonusRound && GAMEMODELS && hg.round === ROUNDS_PER_TURN - 1) {
+    const vils = new Map();
+    for (const id of [...view.keys()].sort()) { const t = postTile(id); if (lifeOf(id) > 0 && t && Number.isInteger(t.tile_q)) for (const v of villagesNear(MAP_SEED, t.tile_q, t.tile_r, 16)) if (v.towers?.length && !vils.has(v.id)) vils.set(v.id, v); }
+    const war = villageWarOf(view);
+    for (const v of [...vils.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      const hostile = new Set();
+      for (const o of view.values()) if (isVillagerSnap(o) && o.village_id === v.id) for (const h of String(o.hostile_to_csv || '').split(',')) if (h) hostile.add(h);
+      const vil = { npc_id: 'village_tower', village_id: v.id, hostile_to_csv: [...hostile].sort().join(',') };
+      const cands = [...view.keys()].sort().filter(o => lifeOf(o) > 0).map(o => ({ o, s: view.get(o), t: postTile(o) }))
+        .filter(x => x.s && x.t && Number.isInteger(x.t.tile_q) && !x.s.out && !(isVillagerSnap(x.s) && x.s.village_id === v.id) && !villageNeutral(vil, x.s, war))
+        .map(x => ({ id: x.o, q: x.t.tile_q, r: x.t.tile_r, life: lifeOf(x.o) }));
+      if (!cands.length) continue;
+      for (const tw of [...v.towers].sort((a, b) => a.q - b.q || a.r - b.r)) {
+        const ti = towerInfo(tw.q, tw.r);
+        if (!ti || ti.hp - (towerHitsNow.get(`${tw.q},${tw.r}`) || 0) <= 0) continue;
+        const tg = towerTarget(tw, cands);
+        if (!tg) continue;
+        let d = untouchable(tg.id, tg.id) ? 0 : 1;
+        if (d > 0 && absorbedByShieldToken(tg.id)) d = 0;
+        if (d > 0) addDmg(tg.id, 'world', d, 'effect', `${v.name} tower stone`);
+        log(`[${PEER_LABEL}] tower: the ${v.name} tower at (${tw.q},${tw.r}) (${ti.hp}/${TOWER_HP} HP) shoots a stone at ${view.get(tg.id)?.name || tg.id.slice(0, 14)} (${hexD(tw, tg)} hexes) — ${d ? `${d} dmg` : 'no harm'}`);
+      }
     }
   }
   // Death Ward: a warded unit that would die this action keeps 1 hp and is moved
@@ -6588,6 +6749,23 @@ async function doResolution() {
     }
   }
   if (SIEGE) entity.siegeShots = entity.siegeShots.filter(s => shotEnds(s) > hg.action);
+  // Village towers (R8): my hits on a tower (`vtwr:q,r#<action>:<me>` { v, d: 1 } — the first of a hero's on a tower
+  // carries `first`: -5 % with its village, js/villages.js villageRep); the hit that takes its last HP lays it vacated
+  // (`moved:q,r`, as a ram breaks it — the village builder mends it, a rebuilt tower starts at full HP).
+  for (const x of classAbilityOut.towerHits) if (x.by === PEER_ID_STRING) {
+    const id = `vtwr:${x.q},${x.r}#${hg.action}:${PEER_LABEL.slice(-10)}`;
+    if (entity.worldEdits.some(e => e.id === id)) continue;
+    const first = IS_HUMAN && !IS_COMPANION && !entity.worldEdits.some(e => typeof e.id === 'string' && e.id.startsWith(`vtwr:${x.q},${x.r}#`));
+    entity.worldEdits.push({ id, v: x.v, d: 1, at: hg.action, turn: hg.turn, ...(first ? { first: 1 } : {}) });
+    if (x.falls) {
+      entity.worldEdits = entity.worldEdits.filter(e => e.id !== `moved:${x.q},${x.r}`);
+      entity.worldEdits.push({ id: `moved:${x.q},${x.r}`, q: x.q, r: x.r, vacated: true, at: hg.action });
+    }
+    _autosave?.markDirty();
+    const v = villageById(MAP_SEED, x.v);
+    console.log(`[${PEER_LABEL}] tower: my ${x.why} hit the ${v?.name || x.v} tower at (${x.q},${x.r})${x.falls ? ' — it falls' : ''}`);
+    if (IS_HUMAN && !IS_COMPANION) broadcastUI(handMsg({ notice: `🗼 You hit the ${v?.name || ''} tower at (${x.q},${x.r})${x.falls ? ' — it falls!' : ''}${first ? ` — ${v?.team || 'the village'} relationship ${v ? villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedgerWithMine(), MY_RACE) : '?'}%` : ''}` }));
+  }
   for (const x of classAbilityOut.repairs) if (x.by === PEER_ID_STRING) {
     entity.repair = x.n > 0 && !x.done ? { q: x.q, r: x.r, n: x.n, at: hg.action } : null;
     if (x.done && x.kind === 'building') { entity.worldEdits = entity.worldEdits.filter(e => e.id !== `vfix:${x.q},${x.r}`); entity.worldEdits.push({ id: `vfix:${x.q},${x.r}`, q: x.q, r: x.r, v: VILLAGE_ID, at: hg.action }); _autosave?.markDirty(); }
@@ -7902,6 +8080,88 @@ let agendaLast = '', agendaSayAt = -99, agendaSayN = 0, agendaCtxCache = null;
 // |hero alignment − my village race's alignment| (a hero's snapshot alignment_pct; 50 when it has none yet)
 const alignGap = (h) => NPC_DEF ? Math.abs((Number.isFinite(h?.alignment_pct) ? h.alignment_pct : 50) - raceAlignment(NPC_DEF.race)) : 0;
 const thankedQuests = new Set();
+// A villager's raid (R6): the open raid whose party (or allied contingent) holds me, with its phase — read from the
+// ledger once an action.
+let raidCache = { action: -1, raid: null }, raidWasIn = false, raidSaid = '';
+function myRaidNow() {
+  if (!NPC_DEF || IS_FOLLOWER || !VILLAGE_ID || !GAMEMODELS) return null;
+  if (raidCache.action === hg.action) return raidCache.raid;
+  const edits = ledgerEdits(villageLedger());
+  const r = raidOfUnit(edits, UNIT_LABEL);
+  let out = null;
+  if (r) {
+    const v = villageById(MAP_SEED, r.vid), cfg = raidCfg(v, RAID_OVER);
+    out = { ...r, v, cfg, phase: raidPhase(MAP_SEED, r, edits, hg.turn, cfg, raidAlive) };
+  }
+  raidCache = { action: hg.action, raid: out };
+  raidSnapId = out && !isOver(out.phase) ? `${out.vid}:${out.n}` : '';
+  const said = out ? `${out.vid}:${out.n}:${out.phase}` : '';
+  if (said !== raidSaid) {
+    if (out) console.log(`[${PEER_LABEL}] raid: ${out.phase === 'march' ? `I march with raid #${out.n} of ${out.v?.team} on ${out.rec.target.name} (${Math.round(_hd({ q: entity.tile.q, r: entity.tile.r }, out.rec.target))} hexes)${out.rec.lead === UNIT_LABEL ? ' — I lead' : ''}${out.ally ? ' — called in as an ally' : ''}` : out.phase === 'gather' ? `raid #${out.n} of ${out.v?.team} on ${out.rec.target.name} gathers — I am in the party` : `raid #${out.n} on ${out.rec.target.name} is over (${out.phase}) — home`}`);
+    else if (raidSaid) console.log(`[${PEER_LABEL}] raid: over — back to my post`);
+    raidSaid = said;
+  }
+  return out;
+}
+// Is my village's raid marching out (a raider other than me still inside the wall)? Once an action (the gate opens).
+let raidOutCache = { action: -1, v: false };
+function raidLeaving(inside) {
+  if (!NPC_DEF || !VILLAGE_ID || !GAMEMODELS) return false;
+  if (raidOutCache.action === hg.action) return raidOutCache.v;
+  let out = false;
+  try {
+    const edits = ledgerEdits(villageLedger()), v = villageById(MAP_SEED, VILLAGE_ID);
+    const o = v && openRaid(raidsOf(edits, VILLAGE_ID));
+    if (o && raidPhase(MAP_SEED, o, edits, hg.turn, raidCfg(v, RAID_OVER), raidAlive) === 'march')
+      out = (o.rec.party || []).some(l => { if (l === UNIT_LABEL) return false; const p = peersPublic.get(`peer:${l}`); return !!p && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && inside(_tq(p)); });
+  } catch { out = false; }
+  if (out !== raidOutCache.v) console.log(`[${PEER_LABEL}] raid: ${out ? 'the raid marches out — I keep the gateway clear' : 'the raid is out — back to my post'}`);
+  raidOutCache = { action: hg.action, v: out };
+  return out;
+}
+// The agenda's `raid` context: while the raid gathers (at the muster outside the gate) or marches — { dist, lead,
+// phase, kind, to, leader, muster }.
+function raidCtx(me) {
+  const R = myRaidNow();
+  if (!R || (R.phase !== 'march' && R.phase !== 'gather')) return null;
+  const t = R.rec.target, to = { q: t.q, r: t.r }, lead = R.rec.lead === UNIT_LABEL;
+  const L = lead ? null : peersPublic.get(`peer:${R.rec.lead}`);
+  const leader = L && (L.life ?? 0) > 0 && Number.isInteger(L.tile_q) ? { id: L.peer_id, q: L.tile_q, r: L.tile_r, dist: _hd(me, _tq(L)) } : null;
+  const muster = R.v ? raidMuster(R.v) : null;
+  return { dist: _hd(me, to), lead: lead ? 1 : 0, phase: R.phase, kind: t.kind, to, leader, muster };
+}
+// One step of the march toward `t` (onto it when `onto`: the den hex, a building the usual step avoids): a BFS to t, or
+// to a waypoint 12 hexes along the line when it is far, else the free neighbour nearest t. Known, walkable, unoccupied hexes only.
+const cubeRound = (q, r) => { const s = -q - r; let rq = Math.round(q), rr = Math.round(r); const rs = Math.round(s); const dq = Math.abs(rq - q), dr = Math.abs(rr - r), ds = Math.abs(rs - s); if (dq > dr && dq > ds) rq = -rr - rs; else if (dr > ds) rr = -rq - rs; return { q: rq + 0, r: rr + 0 }; };
+let raidStepWhy = '', raidMarchLogged = -1, raidStuck = { at: '', n: 0 };
+function raidStep(t, onto = false) {
+  const me = { q: entity.tile.q, r: entity.tile.r }, d = _hd(me, t);
+  raidStepWhy = '';
+  if (d === 0) return null;
+  // the path goes through my fellow raiders (they walk on too — a party on a narrow road must not lock itself); the
+  // step itself needs a hex nobody stands on
+  const R = myRaidNow(), mates = new Set([...(R?.rec?.party || []), ...(R?.rec?.allies?.labels || [])].map(l => `peer:${l}`));
+  const live = livePeers().filter(p => p && p.life > 0 && p.peer_id !== PEER_ID_STRING && Number.isInteger(p.tile_q));
+  const occ = new Set(live.map(p => `${p.tile_q},${p.tile_r}`)), fixed = new Set(live.filter(p => !mates.has(p.peer_id)).map(p => `${p.tile_q},${p.tile_r}`));
+  // known hexes only — the resolver moves nobody onto land no hero has revealed (the target den is known: pickRaidTarget)
+  const ground = (q, r) => dimMap.has(q, r) && hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && (!buildingFeatureAt(MAP_SEED, q, r) || (onto && q === t.q && r === t.r));
+  const pass = (q, r) => !fixed.has(`${q},${r}`) && ground(q, r), free = (q, r) => !occ.has(`${q},${r}`) && ground(q, r);
+  const way = d > 14 ? cubeRound(me.q + (t.q - me.q) * 12 / d, me.r + (t.r - me.r) * 12 / d) : t;
+  for (const goal of way === t ? [t] : [way, t]) {
+    const st = ringStep({ me, site: goal, free: pass, maxNodes: 4000 });
+    if (st?.stepTo) {
+      if (free(st.stepTo.q, st.stepTo.r)) return st.stepTo;
+      raidStepWhy = `a fellow raider on (${st.stepTo.q},${st.stepTo.r})`;
+      break;   // wait a beat, or side-step below
+    }
+    if (st?.build) { if (goal === t && onto && free(t.q, t.r)) return { q: t.q, r: t.r }; if (goal === t) return null; }
+  }
+  const n = hexNeighbours(me.q, me.r).filter(x => free(x.q, x.r)).sort((a, b) => _hd(a, t) - _hd(b, t) || a.q - b.q || a.r - b.r)[0];
+  if (n && _hd(n, t) < d) return n;
+  const vw = R?.v?.wall, near = (h) => live.filter(p => _hd(_tq(p), h) <= 1).map(p => `${String(p.name || p.peer_id).split(',')[0]}@${p.tile_q},${p.tile_r}${mates.has(p.peer_id) ? '*' : ''}`).join(' ');
+  raidStepWhy ||= `no way to (${way.q},${way.r}); ${hexNeighbours(me.q, me.r).filter(x => free(x.q, x.r)).length} free neighbours [by me: ${near(me) || '-'}]${vw && _hd(me, R.v) < (vw.radius ?? 0) ? ` [at the gate: ${near(vw.gate) || '-'}]` : ''}`;
+  return null;
+}
 function agendaContext() {
   const me = { q: entity.tile.q, r: entity.tile.r };
   const v = VILLAGE_ID ? villageById(MAP_SEED, VILLAGE_ID) : null;
@@ -7923,7 +8183,7 @@ function agendaContext() {
     }
   }
   const foeSnap = npcEnemies().filter(p => Number.isInteger(p.tile_q)).sort((a, b) => _hd(me, _tq(a)) - _hd(me, _tq(b)) || (a.peer_id < b.peer_id ? -1 : 1))[0];
-  // foe.war: one of a village at war with mine (2026-11-25: its fighters attack, the others keep away)
+  // foe.war: one of a village at war with mine (2026-11-25; since 2026-11-29 every villager fights it when near)
   const foe = foeSnap ? { ...unit(foeSnap), war: foeSnap.npc_id && !foeSnap.follower && foeSnap.village_id && foeSnap.village_id !== VILLAGE_ID ? 1 : 0 } : null;
   const friends = peers.filter(p => sideOf(p.alliance) === MY_SIDE && _hd(me, _tq(p)) <= 6)
     .sort((a, b) => ((a.life ?? 0) / Math.max(1, a.life_max ?? 1)) - ((b.life ?? 0) / Math.max(1, b.life_max ?? 1)) || _hd(me, _tq(a)) - _hd(me, _tq(b)));
@@ -7940,12 +8200,17 @@ function agendaContext() {
   const ctx = {
     // foes_near / friends_near (me counted): within 3 hexes — the `outnumbered` condition (a guard monster runs only at
     // 1 life AND outnumbered, user 2026-11-28)
+    // dist_wall (2026-11-29): hexes past my village's wall ring (0 inside it) — the gate unit and the dragon never go
+    // more than 3 out (params.wall_leash, condition far_from_wall)
     me: { life: entity.life, life_max: entity.lifeMax, q: me.q, r: me.r, dist_home: NPC_HOME ? _hd(me, NPC_HOME) : 0, role: NPC_DEF?.role || 'monster',
+      dist_wall: v ? Math.max(0, _hd(me, v) - (v.wall?.radius ?? v.radius ?? 0)) : 0,
       foes_near: npcEnemies().filter(p => Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= 3).length,
       friends_near: 1 + peers.filter(p => p.peer_id !== PEER_ID_STRING && (p.life ?? 0) > 0 && sideOf(p.alliance) === MY_SIDE && Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= 3).length },
     home: NPC_HOME || me, foe, friend: unit(friends[0]), stranger, leader: leaderSnap && Number.isInteger(leaderSnap.tile_q) ? unit(leaderSnap) : null,
     village: v ? { id: v.id, name: v.name, q: v.q, r: v.r, radius: v.radius, cap: v.cap, units: peers.filter(p => p.village_id === v.id && !p.follower).length + 1,
-      alarm: villageHostile.size > 0 && !!foe && villageHostile.has(foe.id), rep: v.reputation } : null,
+      alarm: villageHostile.size > 0 && !!foe && villageHostile.has(foe.id), rep: v.reputation,
+      broken: MASON && masonSite(me) ? 1 : 0 } : null,   // the builder (+ mason, 2026-11-29) mends before it builds
+    raid: NPC_DEF && !IS_FOLLOWER ? raidCtx(me) : null,   // R6: I march in my village's raid party
     turn: hg.turn,
   };
   agendaCtxCache = { ctx, v, ledger };
@@ -7973,8 +8238,13 @@ function goalPlan(goal, ctx) {
   const still = { code: has('P') ? 'P' : 'EP' };
   const moveCode = has('M') ? 'M' : 'EM';
   const who = (t) => ({ foe: ctx.foe, stranger: ctx.stranger, friend: ctx.friend, leader: ctx.leader })[t || 'foe'] || null;
-  const walkTo = (t) => { const st = t ? npcStepToward(t) : null; return st ? { code: moveCode, target: st } : still; };
   const centre = ctx.village || NPC_HOME || me;
+  // the wall leash (2026-11-29: "GateKeeper and dragon never go more than 3 hexes from the walls"): a step that would
+  // take me farther past the wall ring than params.wall_leash (and farther than I already am) is not taken
+  const wallLeash = Number.isFinite(AGENDA?.params?.wall_leash) && agendaCtxCache?.v ? AGENDA.params.wall_leash : null;
+  const pastWall = (t) => Math.max(0, _hd(t, agendaCtxCache.v) - (agendaCtxCache.v.wall?.radius ?? agendaCtxCache.v.radius ?? 0));
+  const leashOk = (st) => wallLeash == null || !st || pastWall(st) <= wallLeash || pastWall(st) <= pastWall(me);
+  const walkTo = (t) => { const st = t ? npcStepToward(t) : null; return st && leashOk(st) ? { code: moveCode, target: st } : still; };
   // A walled village (js/villages.js wall): a quest giver / storyteller inside meets a stranger outside at the gate's
   // inner hex — they talk across the gate (questTick reaches 2), the gate guard between them.
   const wall = agendaCtxCache?.v?.wall || null;
@@ -7990,12 +8260,22 @@ function goalPlan(goal, ctx) {
       .sort((a, b) => (same(a, NPC_HOME) ? -1 : 0) - (same(b, NPC_HOME) ? -1 : 0) || a.q - b.q || a.r - b.r)[0];
     if (aside) return { code: moveCode, target: aside };
   }
+  // R6: the raid marches out — while a raider of my village is still inside the wall, whoever (not marching itself)
+  // stands in the gateway steps aside, and the gate post holds its own post outside instead of barring the gate
+  const raidOut = !!wall && !ctx.raid && raidLeaving(inside);
+  if (raidOut && (same(me, wall.gate) || same(me, wall.inner))) {
+    const out = same(me, wall.gate) && !inside(NPC_HOME || me);
+    const aside = npcFreeNeighbours(me.q, me.r).filter(t => !same(t, wall.gate) && !same(t, wall.inner) && inside(t) !== out)
+      .sort((a, b) => (same(a, NPC_HOME) ? -1 : 0) - (same(b, NPC_HOME) ? -1 : 0) || a.q - b.q || a.r - b.r)[0];
+    if (aside) return { code: moveCode, target: aside };
+  }
   switch (goal?.do) {
     case 'attack': {
       const f = who(goal.target);
       if (!f) return still;
       // a dragon breathes from where it stands (unit.breath: its Attack reaches every foe within range)
       if (f.dist <= Math.max(1, NPC_DEF?.unit?.breath?.range || 0)) return has('A') ? { code: 'A', target: f.id } : still;
+      if (wallLeash != null) { const w = walkTo(f); return w === still && has('B') ? { code: 'B' } : w; }   // leashed: hold the line
       return has('M') ? { code: 'M', target: f.id } : walkTo(f);
     }
     case 'cast': return 'rules';
@@ -8007,7 +8287,7 @@ function goalPlan(goal, ctx) {
     case 'flee': {
       const f = who(goal.from || 'foe');
       if (!f) return still;
-      const away = npcFreeNeighbours(me.q, me.r).map(t => ({ t, d: _hd(t, f) })).sort((a, b) => b.d - a.d || a.t.q - b.t.q || a.t.r - b.t.r)[0];
+      const away = npcFreeNeighbours(me.q, me.r).filter(leashOk).map(t => ({ t, d: _hd(t, f) })).sort((a, b) => b.d - a.d || a.t.q - b.t.q || a.t.r - b.t.r)[0];
       return away && away.d > f.dist ? { code: moveCode, target: away.t } : has('B') ? { code: 'B' } : still;
     }
     case 'defend': return has('B') ? { code: 'B' } : still;
@@ -8020,11 +8300,43 @@ function goalPlan(goal, ctx) {
         const ring = ringHexes({ q: centre.q, r: centre.r }, wall.radius - 1);
         return walkTo(ring[(homeIndex(UNIT_LABEL, ring.length) + Math.floor(hg.action / 2)) % ring.length]);
       }
-      const spot = goal.at === 'gate' ? wall?.gate : goal.at === 'gate_inner' ? wall?.inner : NPC_HOME;
+      const spot = raidOut && (goal.at === 'gate' || goal.at === 'gate_inner') ? NPC_HOME : goal.at === 'gate' ? wall?.gate : goal.at === 'gate_inner' ? wall?.inner : NPC_HOME;
       return spot && _hd(me, spot) > 0 ? walkTo(spot) : has('B') && ctx.foe && ctx.foe.dist <= 2 ? { code: 'B' } : still;
     }
     case 'talk': return still;
     case 'return': return NPC_HOME ? walkTo(NPC_HOME) : still;
+    case 'raid': {   // R6: the party marches on the target; the leader (quest giver + guard) walks onto a den
+      const R = ctx.raid;
+      if (!R) return still;
+      if (R.phase === 'gather') {   // wait at the muster outside the gate (an ally: where it stands)
+        const st = R.muster && _hd(me, R.muster) > 2 && !(wall && inside(me)) ? raidStep(R.muster) : null;
+        return st ? { code: moveCode, target: st } : has('B') && ctx.foe && ctx.foe.dist <= 1 ? { code: 'B' } : still;
+      }
+      const dT = _hd(me, R.to), den = R.kind === 'den';
+      let st = null;
+      // everyone marches on the target (a follower left behind catches up with the leader first); at a den the leader
+      // steps onto it, the others close in next to it
+      // inside my walls with the target outside: out through the gate first (the gateway is kept clear, raidLeaving)
+      if (wall && inside(me) && !inside(R.to)) st = raidStep(wall.gate, true);
+      else if (!R.lead && R.leader && R.leader.dist > 6 && !inside(R.leader) && _hd(R.leader, R.to) < dT && (st = raidStep(R.leader))) { /* catch up */ }
+      else if (R.lead || !R.leader || !den) st = dT > (den ? 0 : 1) ? raidStep(R.to, den) : null;
+      else st = dT > 1 ? raidStep(R.to, false) : null;
+      // no way on (a den's guardians hold its ring, a foe bars the road): go for the nearest foe within 8 — they are the raid's work
+      if (!st && ctx.foe && ctx.foe.dist <= 8 && !(wall && inside(me))) {
+        if (raidMarchLogged !== hg.turn) { raidMarchLogged = hg.turn; console.log(`[${PEER_LABEL}] raid: at (${me.q},${me.r}), ${dT} hexes to (${R.to.q},${R.to.r}) — the way is held: I go for the foe ${ctx.foe.dist} away`); }
+        if (ctx.foe.dist <= 1 && has('A')) return { code: 'A', target: ctx.foe.id };
+        if (has('M')) return { code: 'M', target: ctx.foe.id };
+        const w = npcStepToward(ctx.foe);
+        if (w) return { code: moveCode, target: w };
+      }
+      // two raiders aiming at the same hex are both stopped (equal-priority movers): a follower that has not moved for
+      // two actions gives way every other action (a hash of its label and the action — the leader never yields)
+      const here = `${me.q},${me.r}`;
+      raidStuck = raidStuck.at === here ? { at: here, n: raidStuck.n + 1 } : { at: here, n: 0 };
+      if (st && !R.lead && raidStuck.n >= 2 && (hash32(`${UNIT_LABEL}:${hg.action}`) & 1)) { st = null; raidStepWhy = 'I give way'; }
+      if (raidMarchLogged !== hg.turn) { raidMarchLogged = hg.turn; console.log(`[${PEER_LABEL}] raid: marching at (${me.q},${me.r}), ${dT} hexes to (${R.to.q},${R.to.r})${R.lead ? ' (I lead)' : R.leader ? `, the leader ${R.leader.dist} away` : ''} → ${st ? `step (${st.q},${st.r})` : `hold${raidStepWhy ? ` — ${raidStepWhy}` : ''}`}`); }
+      return st ? { code: moveCode, target: st } : has('B') && ctx.foe && ctx.foe.dist <= 1 ? { code: 'B' } : still;
+    }
     case 'patrol': {
       const ring = ringHexes({ q: centre.q, r: centre.r }, Math.max(1, goal.radius ?? 4));
       const i = (homeIndex(UNIT_LABEL, ring.length) + Math.floor(hg.action / 3)) % ring.length;
@@ -8136,9 +8448,10 @@ function agendaPlan() {
 // 20), each where its home hex is on my map. A villager seen dead is gone for good (`vgone:<label>`); one that walked
 // back in (no hero near) comes out again later. Wanderers walk out when a hero comes within WANDERER_NEAR of their spot.
 const VILLAGE_NEAR = Number(process.env.VILLAGE_NEAR ?? 30);
-const VILLAGE_ACTIVE = Number(process.env.VILLAGE_ACTIVE ?? (IS_MOBILE ? 4 : 15));   // 2026-11-25: the 15 of a village besides its fighters (+ diplomat, mason, 2 wall guards; − the 2nd quest giver)
-const VILLAGE_FIGHTERS = Number(process.env.VILLAGE_FIGHTERS ?? (IS_MOBILE ? 1 : 5));   // its fighters, while it is at war
-const villageAtWar = new Map();   // gate guard + the 3 outside the wall + trader, builder, smith, wizard, mercenary + 2 guards (2026-11-24) + dragon, engineer (2026-11-25)
+const VILLAGE_ACTIVE = Number(process.env.VILLAGE_ACTIVE ?? (IS_MOBILE ? 4 : 15));   // 2026-11-29: the whole 10-resident roster of a village (+ its engines at war / attacked) on the desktop
+// (VILLAGE_FIGHTERS is gone, 2026-11-29: a village has no fighters any more — everyone fights; an outpost's fighter is
+// one of its few ordinary units)
+const villageAtWar = new Map(), villageSiegeOut = new Map();   // gate guard + the 3 outside the wall + trader, builder, smith, wizard, mercenary + 2 guards (2026-11-24) + dragon, engineer (2026-11-25)
 const WANDERER_NEAR = Number(process.env.WANDERER_NEAR ?? 25);
 const VILLAGER_LEAVE = Number(process.env.VILLAGER_LEAVE ?? 40);
 const villageSpawning = new Set(), villageLogged = new Map();
@@ -8151,24 +8464,20 @@ function villageSpawnerFor(at, radius) {
 // villages and wanderers together keep at most VILLAGE_MAX_MOBILE out (desktop: separate processes, no cap).
 const VILLAGE_MAX_MOBILE = Number(process.env.VILLAGE_MAX_MOBILE ?? 5);
 // A layout-2 village's posted engines (2 catapults + 1 ballista, user 2026-11-28 "I don't see the catapult and the
-// ballista" on the phone) hold their wall post and only shoot: on the phone they get an allowance of their own, so no
-// villager gives up its worker slot for them.
-const VILLAGE_SIEGE_MOBILE = Number(process.env.VILLAGE_SIEGE_MOBILE ?? 3);
-const villageSpawningSiege = new Set();
+// ballista" on the phone) walk out on the phone too — INSIDE VILLAGE_MAX_MOBILE (user 2026-11-28: "the catapults and
+// ballista should be in that count"), every worker counts the same.
 function spawnVillager(v, u, extra = {}) {
   const npc = GAMEMODELS.npcs[u.npc];
   if (!npc || villageSpawning.has(u.label)) return;
   const siegePost = u.post === 'siege';
-  if (IS_MOBILE && siegePost && companions.filter(c => c.village && c.siegePost).length + villageSpawningSiege.size >= VILLAGE_SIEGE_MOBILE) return;
-  if (IS_MOBILE && !siegePost && companions.filter(c => c.village && !c.siegePost).length + villageSpawning.size - villageSpawningSiege.size >= VILLAGE_MAX_MOBILE) return;
+  if (IS_MOBILE && companions.filter(c => c.village).length + villageSpawning.size >= VILLAGE_MAX_MOBILE) return;   // the phone's cap, engines included
   villageSpawning.add(u.label);
-  if (siegePost) villageSpawningSiege.add(u.label);
   const env = { CHARACTER_ID: '', CREATURE_ID: u.npc, ENTITY_NAME: u.name, ALLIANCE: v.alliance, NPC_ID: u.npc, VILLAGE_ID: v.id, HOME_Q: String(u.q), HOME_R: String(u.r),
     PROFILE_TEAM: v.team, AI_ROLE: npc.role === 'builder' && !v.wall ? 'builder' : '', BUILDER_RING_RADIUS: String(Math.max(3, (v.clear_radius ?? 9) - 1)), WILD_LURKERS: '0', ...extra };
   spawnCompanion(null, { creature_id: u.npc, name: u.name, at: u.at || { q: u.q, r: u.r }, wild: true, label: u.label, ignore: u.ignore || null, env })
     .then(tag => { const c = companions.find(x => x.label === tag); if (c) { c.village = v.id; c.siegePost = siegePost; } if (tag) console.log(`[${PEER_LABEL}] village: ${u.name} walks out of ${v.team} at (${u.q},${u.r})`); })
     .catch(e => console.warn(`[${PEER_LABEL}] village: ${u.name} could not walk out: ${e.message}`))
-    .finally(() => setTimeout(() => { villageSpawning.delete(u.label); villageSpawningSiege.delete(u.label); }, 15_000));
+    .finally(() => setTimeout(() => { villageSpawning.delete(u.label); }, 15_000));
 }
 // The ledger's gone villagers: `vgone:<label>` { turn } (died; older edits: the turn of their action), `venvoy:<label>`
 // { turn } (a diplomat who stayed in the other village), `vrec:<label>` (led away by a hero: null until it dies too).
@@ -8180,6 +8489,7 @@ function villageGoneMap(edits) {
     if (m[1] === 'rec') { if (!out.has(m[2])) out.set(m[2], null); continue; }
     const t = Number.isInteger(e.turn) ? e.turn : Math.floor((e.at ?? 0) / 3);
     if (!Number.isFinite(out.get(m[2])) || t < out.get(m[2])) out.set(m[2], t);
+    if (m[1] === 'gone' && e.raid) (out.delays ||= new Map()).set(m[2], raidCfg(villageById(MAP_SEED, e.v), RAID_OVER).respawn_turns);   // R6: ready 50 turns later
   }
   return out;
 }
@@ -8201,11 +8511,24 @@ function villageTick() {
     const label = unitLabelOf(p).replace(/_f$/, '');
     if (p.follower && !/_[rw]\d+(_g\d+)?$/.test(label)) continue;   // a quest's new recruit is no resident
     if (Number.isFinite(gone.get(label)) || (entity.worldEdits || []).some(e => e.id === `vgone:${label}`)) continue;   // (an envoy that stayed: venvoy, no death)
-    entity.worldEdits.push({ id: `vgone:${label}`, v: p.village_id, at: hg.action, turn: hg.turn }); gone.set(label, hg.turn);
-    const back = GAMEMODELS.npcs[p.npc_id] ? respawnDelay(GAMEMODELS.npcs[p.npc_id]) : null;
+    // a raider who fell on the raid (R6): `raid` — its slot is ready RAID respawn_turns (50) later
+    entity.worldEdits.push({ id: `vgone:${label}`, v: p.village_id, at: hg.action, turn: hg.turn, ...(p.raid_id ? { raid: p.raid_id } : {}) }); gone.set(label, hg.turn);
+    const back = p.raid_id ? raidCfg(villageById(MAP_SEED, p.village_id), RAID_OVER).respawn_turns : GAMEMODELS.npcs[p.npc_id] ? respawnDelay(GAMEMODELS.npcs[p.npc_id]) : null;
+    if (p.raid_id) console.log(`[${PEER_LABEL}] raid: ${p.name || label} fell on the raid ${p.raid_id} — its village makes a new one, ready in ${back} turns`);
     console.log(`[${PEER_LABEL}] village: ${p.name || label} has fallen — ${p.village_id} has one fewer${back ? ` (a new one in ${back} turns, while its building stands)` : ''}`);
   }
-  for (const v of villagesNear(MAP_SEED, me.q, me.r, 100 + WANDERER_NEAR)) {
+  // a den's guardian seen dead (R5): `dgone:<label>` { den } — every guardian fallen, a raider on the den breaks it
+  for (const p of peers) if (p.den_guard && (p.life ?? 1) <= 0) {
+    const label = unitLabelOf(p);
+    if (edits.some(e => e.id === `dgone:${label}`) || (entity.worldEdits || []).some(e => e.id === `dgone:${label}`)) continue;
+    entity.worldEdits.push({ id: `dgone:${label}`, den: p.den_guard, at: hg.action, turn: hg.turn }); edits.push({ id: `dgone:${label}`, den: p.den_guard, turn: hg.turn, by: PEER_ID_STRING });
+    const [dq, dr] = p.den_guard.split(',').map(Number), den = denAt(MAP_SEED, dq, dr);
+    const st = den ? denState(MAP_SEED, den, edits) : null;
+    console.log(`[${PEER_LABEL}] den: ${p.name || label}, a guardian of the ${den?.source || 'den'} at (${p.den_guard}), has fallen — ${st ? `${st.fallen.size}/${st.guardians.length} fallen` : ''}`);
+  }
+  raidHeroTick(edits, ledger);
+  for (const v of villagesNear(MAP_SEED, me.q, me.r, Math.max(100 + WANDERER_NEAR, ROAR_RADIUS))) {
+    if (v.dist <= ROAR_RADIUS) dragonRoarCheck(v, peers, edits, gone);
     for (const w of wanderersOf(MAP_SEED, v, gone)) {
       if (_hd(me, w) > WANDERER_NEAR || !known(w.q, w.r) || livePeer(w.label) || villageSpawning.has(w.label)) continue;
       if (villageSpawnerFor(w, WANDERER_NEAR) !== PEER_ID_STRING) continue;
@@ -8218,19 +8541,218 @@ function villageTick() {
     const units = villageUnits(MAP_SEED, v, { turn: hg.turn, founded: fe.turn ?? 0, gone, broken });
     const out = units.filter(u => livePeer(u.label));
     // the slots go to the units whose home hex I know (an unseen inside must not keep the gate people waiting)
-    // the fighters (2026-11-25) walk out only while the village is at war with a village found — besides the others
-    const isFighter = (u) => GAMEMODELS.npcs[u.npc]?.role === 'fighter';
     const war = villageRelations(MAP_SEED, v, ledger).some(x => x.war);
-    const can = units.filter(u => livePeer(u.label) || known(u.q, u.r));
-    // a layout-2 village's posted engines (2026-11-28) are active units too — on slots of their own, so no villager
-    // gives its slot up for them (the phone: their own allowance, VILLAGE_SIEGE_MOBILE in spawnVillager)
+    // a layout-2 village's posted engines (2026-11-28) walk out only for a war party (at war with a village found) or
+    // while the village is attacked (user 2026-11-29; village-life.mjs villageAttack — the snapshots + the ledger) — on
+    // slots of their own on the desktop; the phone's VILLAGE_MAX_MOBILE counts them with everyone else (spawnVillager)
+    const attack = villageAttack(v, peers, edits, { turn: hg.turn, war: planningWar });
+    const engines = siegeWanted(war, attack);
+    const can = units.filter(u => (livePeer(u.label) || known(u.q, u.r)) && (u.post !== 'siege' || engines || livePeer(u.label)));
     const sieges = can.filter(u => u.post === 'siege').length;
-    const pick = [...activeUnits(can.filter(u => !isFighter(u)), VILLAGE_ACTIVE + sieges), ...(war ? activeUnits(can.filter(isFighter), VILLAGE_FIGHTERS) : [])];
-    if (war !== villageAtWar.get(v.id)) { villageAtWar.set(v.id, war); if (war) console.log(`[${PEER_LABEL}] village: ${v.team} is at war — its fighters walk out`); }
-    for (const u of pick) if (!livePeer(u.label)) spawnVillager(v, u);
+    const pick = activeUnits(can, VILLAGE_ACTIVE + sieges);
+    if (war !== villageAtWar.get(v.id)) { villageAtWar.set(v.id, war); if (war) console.log(`[${PEER_LABEL}] village: ${v.team} is at war — its war party (siege engines) walks out`); }
+    if (engines !== !!villageSiegeOut.get(v.id)) { villageSiegeOut.set(v.id, engines); if (units.some(u => u.post === 'siege')) console.log(`[${PEER_LABEL}] village: ${v.team} siege engines ${engines ? `roll out (${war ? 'war party' : `attacked: ${attack.why}`})` : 'stand down'}`); }
+    const raidParty = new Set(openRaid(raidsOf(edits, v.id))?.rec?.party || []);   // R6: mustered outside the gate by raidRun
+    for (const u of pick) if (!livePeer(u.label) && !raidParty.has(u.label)) spawnVillager(v, u);
     const sum = `${units.length}/${v.cap} units, ${out.length} out`;
     if (villageLogged.get(v.id) !== sum) { villageLogged.set(v.id, sum); console.log(`[${PEER_LABEL}] village: ${v.team} — ${sum}`); }
+    try { raidSpawnerTick(v, units, gone, edits, ledger, livePeer); } catch (e) { console.warn(`[${PEER_LABEL}] raid tick: ${e.message}`); }
   }
+}
+// ---- raids (R6 / R7, user 2026-11-29): the GateKeeper prepares them, the nearest hero is asked, the party marches ----
+// The record lives in world edits (village-raid.mjs): the village's spawner hero writes `vrd:` (prepared, the allies
+// called) and `vrde:` (over); a hero writes its own `vrj:` (joined) and `vraid:` (+10 when it survived the success);
+// any hero that sees it writes `dden:` (the den broken: its guardians fallen and a raider on it for one action). The
+// villagers read it from the ledger and march on their own peers (goal 'raid'). Nothing of it is in the state hash.
+const RAID_INT = (k) => /^\d+$/.test(process.env[k] || '') ? Number(process.env[k]) : undefined;
+// Test games only (private dimensions): quicker raids, any den counts as known.
+const RAID_OVER = DIM_PRIVATE ? { wait_turns: RAID_INT('RAID_WAIT_TURNS'), den_radius: RAID_INT('RAID_DEN_RADIUS'), cooldown_turns: RAID_INT('RAID_COOLDOWN_TURNS') } : {};
+const RAID_KNOWN_ANY = DIM_PRIVATE && process.env.RAID_KNOWN_ANY === '1';
+const raidLogged = new Map(), raidAsked = new Set(), raidOnDen = new Map(), raidWhyLogged = new Map();
+const raidAlive = (id) => { const pid = String(id).startsWith('peer:') ? String(id) : `peer:${id}`; if (pid === PEER_ID_STRING) return entity.life > 0; const p = peersPublic.get(pid); return !!p && (p.life ?? 0) > 0; };
+const raidTargetWords = (t, from) => `${t.name}${t.kind === 'den' ? ` (${t.q},${t.r})` : ''}${from ? `, ${compassOf(from, t)}, ${walkWords(_hd(from, t), ROUND_SEC)}` : ''}`;
+const isOver = (ph) => ph === 'success' || ph === 'failed' || ph === 'timeout';
+function raidWhy(v, why) { if (raidWhyLogged.get(v.id) !== why) { raidWhyLogged.set(v.id, why); if (why) console.log(`[${PEER_LABEL}] raid: ${v.team} — no raid yet: ${why}`); } }
+// The village's spawner (me): prepare a raid, call the allies, walk the party out, end it.
+function raidSpawnerTick(v, units, gone, edits, ledger, livePeer) {
+  const t = villageTemplate(v);
+  if (!t?.raid || !v.wall) return;
+  const cfg = raidCfg(v, RAID_OVER);
+  const raids = raidsOf(edits, v.id), open = openRaid(raids);
+  if (open) return raidRun(v, open, units, gone, edits, ledger, cfg, livePeer);
+  const free = raidSlotFree(raids, hg.turn, cfg);
+  if (free !== true) return raidWhy(v, free);
+  const gateRes = villageResidents(MAP_SEED, v).find(r => r.post === 'gate');
+  const gk = gateRes && units.find(u => homeLabel(u.label) === gateRes.label);
+  if (!gk) return raidWhy(v, 'its GateKeeper has fallen');
+  if (!villageFull(MAP_SEED, v, units, gone)) return raidWhy(v, `not at full strength (${units.length} units — the fallen come back first)`);
+  const target = pickRaidTarget(MAP_SEED, v, edits, ledger, cfg, RAID_KNOWN_ANY ? () => true : (q, r) => dimMap.has(q, r));
+  if (!target) return raidWhy(v, `no den known within ${cfg.den_radius} hexes, no village at war`);
+  const party = raidParty(MAP_SEED, v, units, edits, cfg);
+  if (!party.length) return raidWhy(v, 'nobody to march');
+  raidWhy(v, '');
+  const me = { peer_id: PEER_ID_STRING, tile_q: entity.tile.q, tile_r: entity.tile.r };
+  const ask = [me, ...livePeers().filter(p => heroSnap(p) && p.peer_id !== PEER_ID_STRING)].sort((a, b) => _hd(_tq(a), v) - _hd(_tq(b), v) || (a.peer_id < b.peer_id ? -1 : 1))[0];
+  const n = nextRaidNo(raids);
+  const rec = { id: `vrd:${v.id}:${n}`, v: v.id, n, turn: hg.turn, at: hg.action, target, party: party.map(x => x.label), lead: party[0].label,
+    units: party.map(x => ({ label: x.label, npc: x.npc, q: x.q, r: x.r, name: x.name })), gate: gk.name, ask: ask?.peer_id || null };
+  entity.worldEdits.push(rec); _autosave?.markDirty?.();
+  console.log(`[${PEER_LABEL}] raid: ${gk.name} of ${v.team} prepares raid #${n} on ${raidTargetWords(target, v)} — party ${party.map(x => `${x.name.split(',')[0]} (${x.role})`).join(', ')}; leader ${party[0].name.split(',')[0]}; asks ${ask?.peer_id === PEER_ID_STRING ? 'me' : ask?.peer_id || 'nobody'}`);
+}
+// Where a raid party musters: two hexes beyond the gate guard's post outside the gate (the village centre, unwalled).
+function raidMuster(v) {
+  const w = v.wall;
+  if (!w?.gate || !w?.outer) return { q: v.q, r: v.r };
+  return { q: w.outer.q + 2 * (w.outer.q - w.gate.q), r: w.outer.r + 2 * (w.outer.r - w.gate.r) };
+}
+function raidRun(v, raid, units, gone, edits, ledger, cfg, livePeer) {
+  const rec = raid.rec, key = `${v.id}:${raid.n}`;
+  const phase = raidPhase(MAP_SEED, raid, edits, hg.turn, cfg, raidAlive);
+  if (raidLogged.get(key) !== phase) { raidLogged.set(key, phase); console.log(`[${PEER_LABEL}] raid: ${v.team} raid #${raid.n} on ${rec.target.name} — ${phase}${phase === 'march' ? ` (${raid.joiners.size ? `${raid.joiners.size} hero(es) joined` : 'no hero joined — it goes anyway'})` : ''}`); }
+  if (isOver(phase)) {
+    if (!(entity.worldEdits || []).some(e => e.id === `vrde:${key}`)) { entity.worldEdits.push({ id: `vrde:${key}`, v: v.id, n: raid.n, turn: hg.turn, at: hg.action, result: phase }); _autosave?.markDirty?.(); console.log(`[${PEER_LABEL}] raid: ${v.team} raid #${raid.n} on ${rec.target.name} is over — ${phase}; the party walks home`); }
+    return;
+  }
+  // the party musters outside the gate (gather) and marches from there: a raider not out, not fallen walks out there
+  const fell = (l) => edits.some(e => e.id === `vgone:${l}` && (e.turn ?? 0) >= (rec.turn ?? 0));
+  const muster = raidMuster(v);
+  // out = its process runs here, or its snapshot is alive and not walking in (a unit that walked in leaves a corpse
+  // snapshot behind for a while — livePeer would wait for it to fade)
+  const isOut = (l) => companions.some(c => c.label === l) || ((p) => !!p && (p.life ?? 0) > 0 && !p.village_leaving)(peersPublic.get(`peer:${l}`));
+  // each its own hex around the muster (several walk out in one tick, before any of them has a tile)
+  const taken = new Set(livePeers().filter(p => p && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)).map(p => `${p.tile_q},${p.tile_r}`));
+  const slotsAround = (m) => [m, ...hexNeighbours(m.q, m.r), ...ringHexes(m, 2)].filter(h => dimMap.has(h.q, h.r) && hexWalkableAt(MAP_SEED, h.q, h.r) && !isLabyrinthWallAt(MAP_SEED, h.q, h.r) && !buildingFeatureAt(MAP_SEED, h.q, h.r) && !taken.has(`${h.q},${h.r}`));
+  const slots = slotsAround(muster);
+  const slotOf = (u, from = slots) => { const h = from.shift(); if (h) taken.add(`${h.q},${h.r}`); return h || null; };
+  for (const u of rec.units || []) if (!isOut(u.label) && !fell(u.label) && !villageSpawning.has(u.label)) { const at = slotOf(u); if (at) spawnVillager(v, { ...u, at, ignore: null, name: u.name || `${GAMEMODELS.npcs[u.npc]?.name || 'Villager'} of ${v.name}` }); }
+  if (phase !== 'march') return;
+  // R7: the trader + diplomat calls a village at peace in (once, when the raid goes): the two villages pay −ally_price
+  if (rec.allies === undefined) {
+    let allies = null;
+    const al = cfg.ally_units > 0 ? allyVillage(MAP_SEED, v, units, ledger, rec.target, cfg) : null;
+    if (al) {
+      const B = al.village, feB = edits.find(e => e.id === `vfound:${B.id}`);
+      const unitsB = villageUnits(MAP_SEED, B, { turn: hg.turn, founded: feB?.turn ?? 0, gone, broken: brokenHexes(edits) });
+      const cfgB = raidCfg(B, RAID_OVER);
+      const pb = raidParty(MAP_SEED, B, unitsB, edits, { ...cfgB, max_party: cfg.ally_units, party_roles: cfgB.party_roles.filter(r => r !== 'wanderer') });
+      if (pb.length) {
+        allies = { v: B.id, team: B.team, labels: pb.map(x => x.label), units: pb.map(x => ({ label: x.label, npc: x.npc, q: x.q, r: x.r, name: x.name })) };
+        entity.worldEdits.push({ id: `vally:${key}`, v: v.id, v2: B.id, d: -cfg.ally_price, n: raid.n, turn: hg.turn, at: hg.action });
+        console.log(`[${PEER_LABEL}] raid: the trader + diplomat of ${v.team} calls ${B.team} into raid #${raid.n} — it sends ${pb.map(x => x.name.split(',')[0]).join(', ')}; the two villages pay ${cfg.ally_price}% (${al.relation}% → ${al.relation - cfg.ally_price}%)`);
+      }
+    }
+    entity.worldEdits = entity.worldEdits.filter(e => e.id !== rec.id);
+    entity.worldEdits.push({ ...rec, by: undefined, allies, at: hg.action });
+    _autosave?.markDirty?.();
+    return;
+  }
+  // the allies come out in front of their OWN village (user 2026-11-29) and march on the target from there
+  if (rec.allies?.units?.length) {
+    const B = villageById(MAP_SEED, rec.allies.v);
+    // (its gate not on the shared map yet: at our muster, as before)
+    let slotsB = B ? slotsAround(raidMuster(B)) : [];
+    if (!slotsB.length) slotsB = slots;
+    if (B) for (const u of rec.allies.units) if (!isOut(u.label) && !fell(u.label) && !villageSpawning.has(u.label)) { const at = slotOf(u, slotsB); if (at) spawnVillager(B, { ...u, at, ignore: null }); }
+  }
+  // a den target: its guardians stand there when the party comes near (a hero may never have uncovered the den)
+  if (rec.target.kind === 'den') {
+    const near = [...(rec.party || []), ...(rec.allies?.labels || [])].map(l => peersPublic.get(`peer:${l}`)).some(p => p && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && _hd(_tq(p), rec.target) <= 10);
+    const den = denAt(MAP_SEED, rec.target.q, rec.target.r);
+    if (near && den) spawnDenGuardians(den, { anyTile: true, force: true, why: ` — raid #${raid.n} of ${v.team} comes` });
+  }
+}
+// Every hero: the invitation (the nearest hero's HUD), its reward, the den broken, the status line.
+function raidHeroTick(edits, ledger) {
+  const vids = [...new Set(edits.filter(e => typeof e.id === 'string' && e.id.startsWith('vrd:')).map(e => e.v))].filter(Boolean).sort();
+  let line = '';
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  for (const vid of vids) {
+    const v = villageById(MAP_SEED, vid);
+    if (!v) continue;
+    const cfg = raidCfg(v, RAID_OVER), raids = raidsOf(edits, vid);
+    for (const r of raids) {   // the reward: joined, the raid a success, I lived to see it — once
+      const id = `vraid:${vid}:${r.n}`;
+      if (!r.joiners.has(PEER_ID_STRING) || entity.life <= 0 || (entity.worldEdits || []).some(e => e.id === id)) continue;
+      if (r.end ? r.end.result !== 'success' : raidPhase(MAP_SEED, r, edits, hg.turn, cfg, raidAlive) !== 'success') continue;
+      entity.worldEdits.push({ id, v: vid, n: r.n, d: cfg.reward, turn: hg.turn, at: hg.action });
+      const rep = villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedgerWithMine(), MY_RACE);
+      console.log(`[${PEER_LABEL}] raid: raid #${r.n} of ${v.team} on ${r.rec.target.name} succeeded and I survived — relationship +${cfg.reward}% → ${rep}%`);
+      broadcastUI(handMsg({ notice: `⚔ The raid on ${r.rec.target.name} succeeded — ${v.team} thanks you: relationship +${cfg.reward}% → ${rep}%` }));
+      _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+    }
+    const o = openRaid(raids);
+    if (!o) continue;
+    const key = `${vid}:${o.n}`, rec = o.rec, phase = raidPhase(MAP_SEED, o, edits, hg.turn, cfg, raidAlive);
+    const joined = o.joiners.has(PEER_ID_STRING);
+    if (rec.ask === PEER_ID_STRING && !joined && !raidAsked.has(key) && (phase === 'gather' || phase === 'march')) {
+      raidAsked.add(key);
+      console.log(`[${PEER_LABEL}] raid: ${rec.gate || 'the GateKeeper'} of ${v.team} asks me to join raid #${o.n} on ${raidTargetWords(rec.target, me)}`);
+      broadcastUI(handMsg({ notice: `⚔ ${rec.gate || 'The GateKeeper'} of ${v.team} asks you to join the raid on ${raidTargetWords(rec.target, me)} — talk to him at the gate ("Join the raid …?"). It marches ${phase === 'march' ? 'now' : `in ${Math.max(0, (rec.turn ?? 0) + cfg.wait_turns - hg.turn)} turns`}, with you or without.` }));
+    }
+    // the den breaks: every guardian fallen and a raider (a party unit, an ally, a hero who joined) on it for one action
+    if (phase === 'march' && rec.target.kind === 'den') {
+      const den = denAt(MAP_SEED, rec.target.q, rec.target.r), st = den ? denState(MAP_SEED, den, edits) : null;
+      if (st?.cleared && !st.broken) {
+        const raiders = [...(rec.party || []), ...(rec.allies?.labels || [])].map(l => peersPublic.get(`peer:${l}`))
+          .concat([...o.joiners.keys()].map(id => id === PEER_ID_STRING ? { peer_id: id, name: ENTITY_NAME, tile_q: entity.tile.q, tile_r: entity.tile.r, life: entity.life } : peersPublic.get(id)));
+        const on = raiders.find(p => p && (p.life ?? 0) > 0 && p.tile_q === den.q && p.tile_r === den.r);
+        const was = raidOnDen.get(key);
+        if (!on) raidOnDen.delete(key);
+        else if (!was || was.who !== on.peer_id) raidOnDen.set(key, { who: on.peer_id, at: hg.action });
+        else if (hg.action > was.at && !(entity.worldEdits || []).some(e => e.id === `dden:${den.q},${den.r}`)) {
+          entity.worldEdits.push({ id: `dden:${den.q},${den.r}`, q: den.q, r: den.r, turn: hg.turn, at: hg.action, by_raid: v.team, raid: key, who: on.name || on.peer_id });
+          _autosave?.markDirty?.();
+          console.log(`[${PEER_LABEL}] den: the ${den.source} at (${den.q},${den.r}) is BROKEN — its guardians fell and ${on.name || on.peer_id} of raid #${o.n} (${v.team}) stood on it`);
+          broadcastUI(handMsg({ notice: `🏴 The ${den.source} at (${den.q},${den.r}) is broken by the raid of ${v.team} — nothing lairs there any more` }));
+        }
+      }
+    }
+    // a hero who joined ends it too (its spawner may be far)
+    if (joined && isOver(phase) && !(entity.worldEdits || []).some(e => e.id === `vrde:${key}`)) entity.worldEdits.push({ id: `vrde:${key}`, v: vid, n: o.n, turn: hg.turn, at: hg.action, result: phase });
+    // my HUD line: the raid I joined, else the one I am asked to
+    if (!line && (joined || rec.ask === PEER_ID_STRING) && !isOver(phase)) {
+      const all = [...(rec.units || []), ...(rec.allies?.units || [])];
+      const alive = all.filter(u => raidAlive(u.label));
+      const lead = peersPublic.get(`peer:${rec.lead}`);
+      const from = lead && Number.isInteger(lead.tile_q) && (lead.life ?? 0) > 0 ? _tq(lead) : v;
+      line = `⚔ Raid #${o.n} of ${v.team} on ${rec.target.name}: ${phase === 'gather' ? `gathering (${joined ? 'you are in' : 'join at the gate'}; marches in ${Math.max(0, (rec.turn ?? 0) + cfg.wait_turns - hg.turn)} turns)` : 'marching'}`
+        + ` · party ${alive.length}/${all.length}: ${alive.map(u => String(u.name || u.label).split(',')[0]).join(', ') || '—'}${o.joiners.size ? ` + ${o.joiners.size} hero${o.joiners.size === 1 ? '' : 'es'}` : ''}`
+        + ` · target ${compassOf(me, rec.target)}, ${Math.round(_hd(me, rec.target))} hexes from you${from !== v ? `, ${Math.round(_hd(from, rec.target))} from the leader` : ''}`;
+    }
+  }
+  if (line !== raidStatusLine) { raidStatusLine = line; broadcastUI(handMsg()); }
+}
+// The raid a GateKeeper / diplomat talks about: the open one of its village, with its phase (talk topics).
+function raidOfVillage(v) {
+  const edits = ledgerEdits(villageLedgerWithMine()), cfg = raidCfg(v, RAID_OVER);
+  const raids = raidsOf(edits, v.id), o = openRaid(raids);
+  return { raids, open: o, phase: o ? raidPhase(MAP_SEED, o, edits, hg.turn, cfg, raidAlive) : null, cfg, edits };
+}
+const isGateUnit = (c) => !!c.v && villageResidents(MAP_SEED, c.v).find(r => r.post === 'gate')?.label === homeLabel(unitLabelOf(c.p));
+// The dragon ROARS (user 2026-11-29) when its village is attacked: every hero within ROAR_RADIUS (100) hexes hears it —
+// a notice on its own HUD + a log line, once per attack episode (an episode ends after 3 quiet turns). UI only: each
+// hero's own peer sees the attack in the snapshots / ledger (village-life.mjs villageAttack); nothing the state hash reads.
+// Only a village that has a living dragon (founded, its dragon resident not fallen) roars.
+const roarState = new Map();   // vid → { on, quietSince }
+const ROAR_QUIET_TURNS = 3;
+function dragonRoarCheck(v, peers, edits, gone) {
+  const fe = edits.find(e => e.id === `vfound:${v.id}`);
+  if (!fe) return;
+  const units = villageUnits(MAP_SEED, v, { turn: hg.turn, founded: fe.turn ?? 0, gone, broken: brokenHexes(edits) });
+  const dragon = units.find(u => GAMEMODELS.npcs[u.npc]?.role === 'dragon');
+  const st = roarState.get(v.id) || { on: false, quietSince: hg.turn };
+  const attack = dragon ? villageAttack(v, peers, edits, { turn: hg.turn, war: planningWar }) : null;
+  if (attack) {
+    st.quietSince = hg.turn;
+    if (!st.on) {
+      st.on = true;
+      const me = { q: entity.tile.q, r: entity.tile.r }, d = Math.round(_hd(me, v));
+      const why = { monster: `${attack.by} at its walls`, hostile: `${attack.by} raids it`, war: `${attack.by}, at war with it, at its walls`, wall: 'its wall is rammed', tower: 'its towers are attacked', killed: 'one of its people has fallen', hit: 'its people are attacked' }[attack.why] || 'it is attacked';
+      console.log(`[${PEER_LABEL}] dragon roar: ${dragon.name} of ${v.team} roars — ${why} (${d} hexes ${compassOf(me, v)})`);
+      broadcastUI(handMsg({ notice: `🐉 The dragon of ${v.team} ROARS — ${why}! (${walkWords(d, ROUND_SEC)}, ${compassOf(me, v)})` }));
+    }
+  } else if (st.on && hg.turn - st.quietSince >= ROAR_QUIET_TURNS) st.on = false;
+  roarState.set(v.id, st);
 }
 // Test games (GAMEMODELS_TEST_NPC=<npc id>, private dimensions only — the GameModels editor's test): one unit of that
 // NPC ~6 hexes from the hero, a unit of the nearest village (its home: where it stands), label test_npc_<id>.
@@ -8262,7 +8784,7 @@ function testFollowerTick() {
 }
 setInterval(() => { try { villageTick(); questTick(); diplomacyTick(); trespassTick(); testNpcTick(); testFollowerTick(); } catch (e) { console.warn(`[${PEER_LABEL}] village tick: ${e.message}`); } }, 5_000).unref?.();
 // A villager (not a follower): walks back in when no hero has been near for 90 s, or leaves to follow a hero.
-let villagerHeroAt = Date.now(), villagerRecsSeen = '';
+let villagerHeroAt = Date.now(), villagerRecsSeen = '', siegeIdleTicks = 0;
 if (NPC_DEF && !IS_FOLLOWER) setInterval(() => {
   if (vanishing || entity.life <= 0) return;
   const me = { q: entity.tile.q, r: entity.tile.r };
@@ -8270,7 +8792,22 @@ if (NPC_DEF && !IS_FOLLOWER) setInterval(() => {
   const recs = ledgerEdits(villageLedger()).filter(e => typeof e.id === 'string' && e.id.startsWith('vrec:')).map(e => e.id).sort().join(',');
   if (recs !== villagerRecsSeen) { villagerRecsSeen = recs; console.log(`[${PEER_LABEL}] village recruits seen: ${recs || 'none'}`); }
   const recruited = recs.split(',').includes(`vrec:${UNIT_LABEL}`);
-  if (recruited || Date.now() - villagerHeroAt > 90_000) { villageLeaving = true; vanish(recruited ? 'I leave the village to follow a hero' : 'no hero near — I walk back into the village'); }
+  const raid = myRaidNow();
+  if (raid && !isOver(raid.phase)) {
+    villagerHeroAt = Date.now();   // a raider marches on, hero or no hero (R6)
+    raidWasIn = true;
+    const hv = !raid.ally && villageById(MAP_SEED, VILLAGE_ID);
+    if (hv?.wall && _hd(me, hv) <= hv.wall.radius) { villageLeaving = true; vanish(`raid #${raid.n}: I go to the muster outside the gate`); return; }
+  } else if (raidWasIn) { villageLeaving = true; vanish(`the raid is over — I walk home to ${villageById(MAP_SEED, VILLAGE_ID)?.team || VILLAGE_ID}`); return; }
+  if (recruited || Date.now() - villagerHeroAt > 90_000) { villageLeaving = true; vanish(recruited ? 'I leave the village to follow a hero' : 'no hero near — I walk back into the village'); return; }
+  // a posted siege engine (2026-11-29: out only for a war party or while the village is attacked) rolls back in once
+  // neither holds for 30 s (village-life.mjs villageAttack / siegeWanted — the spawner's own test)
+  if (SIEGE_POSTED && VILLAGE_ID) {
+    const v = villageById(MAP_SEED, VILLAGE_ID), led = villageLedger();
+    const want = !!v && siegeWanted(villageRelations(MAP_SEED, v, led).some(x => x.war), villageAttack(v, livePeers().filter(Boolean), ledgerEdits(led), { turn: hg.turn, war: planningWar }));
+    siegeIdleTicks = want ? 0 : siegeIdleTicks + 1;
+    if (siegeIdleTicks >= 6) { villageLeaving = true; vanish('no war, no attack — the engine rolls back into the village'); }
+  }
 }, 5_000).unref?.();
 
 // ---- quests (a hero's peer): within 2 of a quest giver (next to it, or across its village gate) with what it asked for in my archive ----
@@ -8456,8 +8993,10 @@ const ROLE_TOPICS = {
 function talkTopics(c) {
   const fill = (s) => s.replace(/\{village\}/g, c.v?.name || 'the village');
   const t = [{ id: 'who', ask: 'Who are you?' }];
-  for (const [id, ask] of ROLE_TOPICS[c.def.role] || []) {
-    if ((id === 'enter' && (!c.v?.wall || c.follower)) || (id === 'hire' && (c.follower || c.hired))) continue;
+  const seenTopic = new Set();
+  for (const [id, ask] of npcRolesOf(c.def).flatMap(r => ROLE_TOPICS[r] || [])) {
+    if (seenTopic.has(id) || (id === 'enter' && (!c.v?.wall || c.follower)) || (id === 'hire' && (c.follower || c.hired))) continue;
+    seenTopic.add(id);
     t.push({ id, ask: fill(ask) });
   }
   const open = c.follower ? [] : c.quests.filter(x => !x.done && !x.barter);
@@ -8474,13 +9013,20 @@ function talkTopics(c) {
     const busy = (entity.buildOrders || []).find(o => o.to === c.p.peer_id);
     for (const b of c.def.builds || []) t.push({ id: `build:${b.id}`, ask: busy?.b === b.id ? `${b.ask} (building…)` : b.ask, ready: busy?.b === b.id });
   }
-  if (c.def.role === 'diplomat' && c.v) {   // "propose to lead him to another village" (2026-11-25)
+  if (npcHasRole(c.def, 'diplomat') && c.v) {   // "propose to lead him to another village" (2026-11-25; the trader + diplomat 2026-11-29)
     if (c.mine) t.push({ id: 'mission', ask: 'Where are we going?' });
     else if (!c.follower) {
       for (const o of diplomatTargets(c)) t.push({ id: `escort:${o.id}`, ask: `Come with me to ${o.team} (${o.race_name}, ${compassOf(c.me, o)}).`, ready: false });
       if (spyMissionsLeft(c.v)) for (const o of villagesNear(MAP_SEED, c.p.tile_q, c.p.tile_r, 450).filter(o => o.id !== c.v.id).slice(0, 3)) t.push({ id: `spy:${o.id}`, ask: `Spy on ${o.team} for me (${o.race_name}, ${compassOf(c.me, o)}).`, ready: true });
     }
   }
+  // R6: the GateKeeper asks you to join its raid; R7: the trader + diplomat tells who it called in
+  if (c.v && !c.follower && villageTemplate(c.v)?.raid && isGateUnit(c)) {
+    const R = raidOfVillage(c.v);
+    if (R.open && (R.phase === 'gather' || R.phase === 'march')) t.push(R.open.joiners.has(PEER_ID_STRING) ? { id: 'raid_how', ask: 'How goes the raid?' } : { id: 'raid_join', ask: `Join the raid on ${R.open.rec.target.name}?`, ready: true });
+    else t.push({ id: 'raid_how', ask: 'Will there be a raid?' });
+  }
+  if (c.v && !c.follower && villageTemplate(c.v)?.raid && npcHasRole(c.def, 'diplomat')) t.push({ id: 'raid_ally', ask: 'Who fights with us on the raid?' });
   if (homewardOk(c)) t.push({ id: 'homeward', ask: `Shall I walk you home to ${c.v.team}?` });   // a wanderer far from home (2026-11-25)
   if (c.mine && c.p.homeward_to) t.push({ id: 'homeward_how', ask: 'How far is your home?' });
   for (const x of c.def.talk || []) t.push({ id: `t:${x.id}`, ask: fill(x.ask) });
@@ -8678,15 +9224,39 @@ function talkAnswer(c, topic) {
     return { text: `Quietly, then — ${to.team}, ${compassOf(c.me, to)}, ${walkWords(_hd(c.me, to), ROUND_SEC)}. Get me inside their land; I will see to the rest. They will trust ${c.v.name} less for it.`, done: 'spy' };
   }
   if (topic === 'wares') {
-    const bs = c.quests.filter(x => x.barter);
+    const bs = c.quests.filter(x => x.barter && !x.q.rewards.some(r => r.kind === 'sabotage'));   // the spy mission is no ware
     return { text: bs.length ? `${bs.map(x => `${x.q.need_text.replace(/^one /, 'any ')} for ${x.q.rewards.map(r => r.kind === 'effect' || r.kind === 'skill' ? `a ${nameOf(r.id)} card` : rewardWords(r, nameOf)).filter(Boolean).join(' and ')}`).join('; ').replace(/^./, ch => ch.toUpperCase())}. ${bs.some(x => x.ready) ? 'And you carry something I want!' : 'Bring me something worth my while.'}` : 'Nothing today.' };
+  }
+  if (topic === 'raid_join' || topic === 'raid_how' || topic === 'raid_ally') {
+    const R = raidOfVillage(c.v), o = R.open;
+    const names = (rec) => [...(rec.units || []), ...(rec.allies?.units || [])].map(u => String(u.name || u.label).split(',')[0]).join(', ');
+    if (topic === 'raid_ally') {
+      if (!o) return { text: `No raid is out. When the GateKeeper marches I may call a village at peace with us — it sends up to ${R.cfg.ally_units} of its people, and our two villages pay ${R.cfg.ally_price}% of what they think of each other.` };
+      if (o.rec.allies === undefined) return { text: `The raid gathers. When it marches I call a friend if one will come — that costs our two villages ${R.cfg.ally_price}%.` };
+      return { text: o.rec.allies ? `${o.rec.allies.team} sends ${o.rec.allies.units.map(u => String(u.name).split(',')[0]).join(', ')} — it cost us ${R.cfg.ally_price}% with them, a price worth paying.` : 'Nobody answered our call — no village at peace with us could spare the price. We march alone.' };
+    }
+    if (topic === 'raid_join') {
+      if (!o || !(R.phase === 'gather' || R.phase === 'march')) return { text: 'There is no raid to join right now.' };
+      if (o.joiners.has(PEER_ID_STRING)) return { text: 'You are with us already.' };
+      entity.worldEdits.push({ id: `vrj:${c.v.id}:${o.n}`, v: c.v.id, n: o.n, turn: hg.turn, at: hg.action });
+      _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+      const lead = (o.rec.units || [])[0];
+      console.log(`[${PEER_LABEL}] raid: I join raid #${o.n} of ${c.v.team} on ${raidTargetWords(o.rec.target, c.me)}`);
+      broadcastUI(handMsg({ notice: `⚔ You join the raid of ${c.v.team} on ${o.rec.target.name} — follow ${lead ? String(lead.name).split(',')[0] : 'the party'}. Come back alive from a success: +${R.cfg.reward}%` }));
+      const say = npcLine(c.def, 'raid', n, { target: o.rec.target.name, hero: ENTITY_NAME, village: c.v.name });
+      return { text: `${say ? `${say} ` : ''}Then march with us: ${raidTargetWords(o.rec.target, c.me)}. ${lead ? `${String(lead.name).split(',')[0]} leads.` : ''} ${o.rec.target.kind === 'den' ? 'Kill its guardians, then one of us stands on the den — it is broken for good.' : `Kill their GateKeeper.`} Live to see it done and ${c.v.name} trusts you ${R.cfg.reward}% more.`, done: 'raid_join' };
+    }
+    if (o) return { text: `Raid #${o.n} on ${raidTargetWords(o.rec.target, c.me)} — ${R.phase === 'gather' ? `we gather; we march in ${Math.max(0, (o.rec.turn ?? 0) + R.cfg.wait_turns - hg.turn)} turns, with or without a hero` : 'the party is on the march'}. With us: ${names(o.rec)}${o.joiners.size ? ` and ${o.joiners.size} hero${o.joiners.size === 1 ? '' : 'es'}` : ''}.` };
+    const last = [...R.raids].reverse().find(x => x.end);
+    return { text: `Not now. ${last ? `Our last raid (on ${last.rec.target.name}) ended ${last.end.result === 'success' ? 'in victory' : `badly (${last.end.result})`} on turn ${last.end.turn}; we rest ${R.cfg.cooldown_turns} turns after a raid. ` : ''}We march when a den lairs within ${R.cfg.den_radius} hexes of us (or a village is at war with us) and every one of us is back on their feet — I ask the nearest hero to come along.` };
   }
   if (topic === 'enter') return c.rep >= rp.enter
     ? { text: `${line('greet') || 'Be welcome.'} The gate is open to you.` }
     : { text: `${line('warn') || 'Not yet.'} (${c.rep}% — the gate opens at ${rp.enter}%; walking in uninvited costs ${rp.trespass}%.)` };
   if (topic === 'standing') {
     const open = c.quests.filter(x => !x.done).length;
-    return { text: `To ${c.v.team} you are ${standingWords(c.rep, rp)}: ${c.rep}%. You are ${myAlign}% good (${alignmentWords(myAlign)}); the ${c.v.race_name} ${raceAlignment(c.v.race)}%.`
+    const start = startRelation(c.v, myAlign);
+    return { text: `To ${c.v.team} you are ${standingWords(c.rep, rp)}: ${c.rep}%. You are ${myAlign}% good (${alignmentWords(myAlign)}); the ${c.v.race_name} ${raceAlignment(c.v.race)}% — so you start at ${start}% (${START_RELATION_TOP} − ${relationGap(c.v, myAlign)} / 2: 65 minus half the gap between our goodness), and your deeds move it from there.`
       + (c.def.role === 'wanderer' ? ` Wanderers more than ${ALIGN_HOSTILE_GAP}% apart from you are hostile.` : '') + `${c.rep < rp.enter ? ` ${rp.enter}% opens the gate${open ? ' — help us and we will trust you more' : ''}.` : c.rep < rp.ally_all ? ` At ${rp.ally_all}% all of us fight at your side.` : ''}` };
   }
   return { text: line('greet') || 'Safe roads.' };
@@ -8799,7 +9369,8 @@ async function npcPlanRules() {
   // sees the same transition on the following broadcast.
   if (entity.monsterState === 'sleeping') {
     const hereH = { tile_q: entity.tile.q, tile_r: entity.tile.r };
-    const trigger = livePeers().some(p => p && isHumanAlliance(p.alliance) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && hexDistance(hereH, p) <= 2 && !CS.anyChargeUsed(csOf(p), 'threat', hg.turn) && !snapInvisible(p));
+    const trigger = livePeers().some(p => p && isHumanAlliance(p.alliance) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && hexDistance(hereH, p) <= 2 && !CS.anyChargeUsed(csOf(p), 'threat', hg.turn) && !snapInvisible(p))
+      || (!!DEN_HOME && npcEnemies().some(p => Number.isInteger(p.tile_q) && hexDistance(hereH, p) <= 2));   // a den guardian: any enemy (R5)
     if (trigger) entity.monsterState = 'awake';
     else { queued = ['EMPTY']; queuedSkills = []; queuedExtra = null; target = null; return; }
   }
@@ -9682,6 +10253,12 @@ const uiHttp = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x'), q = Number(u.searchParams.get('q')), r = Number(u.searchParams.get('r'));
     if (Number.isInteger(q) && Number.isInteger(r)) ownerHint = { tile_q: q, tile_r: r, life: Number(u.searchParams.get('life')), at: Date.now() };
     res.writeHead(204); return res.end();
+  }
+  if (req.url === '/mem') {   // HUD memory per unit: my owner / the hero polls this (pollUnitMem); loopback, display only
+    unitMemAskedAt = Date.now();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ...memReport(), units: unitsFlat() }));
+    return;
   }
   if (IS_COMPANION && req.url === '/summon-release') { res.writeHead(204); res.end(); vanish('the permanent that held me is gone'); return; }
   if (req.url === '/status') {

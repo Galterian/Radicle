@@ -344,6 +344,11 @@ async function startTeamAllies({ allies, tier, file, profileEnv, keepMap = false
     const resourceLimits = { ...(semi > 0 ? { maxYoungGenerationSizeMb: semi * 3 } : {}), ...(old > 0 ? { maxOldGenerationSizeMb: old } : {}) };
     const w = new Worker(new URL('./mobile-entry.mjs', import.meta.url), { env, stdout: true, stderr: true, resourceLimits });
     (globalThis.__chaosWorkers ||= []).push(w);   // stopped with my peer after a Dimension Out (the loop below)
+    // The hero's RAM drop-down (peer.mjs pollUnitMem) asks each of these on its loopback /mem; the worker says what it is.
+    const unit = { label: tag, port: pH, name: who, kind: envExtra.CREATURE_ID ? 'other' : envExtra.ALLIANCE === allySide || envExtra.ALLIANCE === 'npc_a' ? 'ally' : 'other',
+      role: envExtra.CREATURE_ID ? 'monster' : envExtra.AI_ROLE || '' };
+    (globalThis.__chaosUnitPorts ||= []).push(unit);
+    w.once('exit', () => { const all = globalThis.__chaosUnitPorts || [], i = all.indexOf(unit); if (i >= 0) all.splice(i, 1); });
     w.stdout.pipe(relabel()).on('data', b => process.stdout.write(b));
     w.stderr.pipe(relabel()).on('data', b => process.stderr.write(b));
     w.on('error', (e) => console.error(`[team] ${tag} (${who}) failed: ${e.message}`));
@@ -472,7 +477,7 @@ if (!isMainThread) {
     try { await globalThis.__chaosPeerStop?.(); } catch (e) { console.error(`[mobile] peer stop: ${e.message}`); }
     for (const h of mine) { nativeClearTimeout(h); nativeClearInterval(h); }
     for (const w of globalThis.__chaosWorkers || []) { try { await w.terminate(); } catch {} }
-    globalThis.__chaosWorkers = [];
+    globalThis.__chaosWorkers = []; globalThis.__chaosUnitPorts = [];
     copyProps(nativeSetTimeout, globalThis.setTimeout); copyProps(nativeSetInterval, globalThis.setInterval);   // keep what Gun added
     globalThis.setTimeout = nativeSetTimeout; globalThis.setInterval = nativeSetInterval;
     globalThis.clearTimeout = nativeClearTimeout; globalThis.clearInterval = nativeClearInterval;

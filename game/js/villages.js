@@ -19,6 +19,8 @@ export const ORIGIN_MIN = 35, ORIGIN_MAX = 55, VILLAGE_RATE = 0.75, OUTPOST_RATE
 // of a dimension, reading the same seed off its Door, agrees; an older dimension keeps its villages where they stood.
 // Half the grid, half the villages (villageTemplate derives the half-size template from the catalog's), each
 // village with 4 towers on its wall and 2 catapults + 1 ballista posted inside, each outpost with 1 tower + 1 ballista.
+// The engines walk out only for a war party or while the village is attacked (village-life.mjs siegeWanted, user
+// 2026-11-29) and they count inside the village cap of 20 (the lost units are recreated).
 export const LAYOUT_V2_MARK = '~v2';
 export const villageLayoutOf = (seed) => String(seed ?? '').endsWith(LAYOUT_V2_MARK) ? 2 : 1;
 const GEOM = {
@@ -27,6 +29,30 @@ const GEOM = {
 };
 export const villageGeometry = (seed) => GEOM[villageLayoutOf(seed)];
 export const TOWER_HP = 4, TOWER_RANGE = 4;   // a wall tower: 4 HP, shoots the nearest enemy of its village within 4 once a turn
+// Tower wear (R8, user 2026-11-29): each Attack on the tower hex (a tile Attack from next to it) and each siege stone /
+// bolt that strikes it is one hit — `vtwr:q,r#<action>:<who>` { v, d: 1 } in the hitter's world edits; a mason's
+// rebuild (`made:q,r`) starts it at TOWER_HP again. At 0 HP it falls (the hitter records `moved:q,r` vacated, the way a
+// ram breaks it). Pure over any iterable of edits (duplicates by id count once).
+export function towerHits(edits, q, r) {
+  const key = `${q},${r}`, seen = new Set();
+  let made = -Infinity, hits = 0;
+  const list = [...(edits || [])];
+  for (const e of list) if (e?.id === `made:${key}` && !e.gone) made = Math.max(made, e.at ?? 0);
+  for (const e of list) {
+    const id = typeof e?.id === 'string' ? e.id : '';
+    if (!id.startsWith(`vtwr:${key}#`) || seen.has(id) || !((e.at ?? 0) > made)) continue;
+    seen.add(id); hits += Number(e.d) || 1;
+  }
+  return hits;
+}
+export const towerHp = (edits, q, r) => Math.max(0, TOWER_HP - towerHits(edits, q, r));
+// The unit a tower shoots: the nearest of `cands` ([{ id, q, r, life }], its village's enemies) within TOWER_RANGE —
+// ties: the weaker, then the smaller id. null when none.
+export function towerTarget(tower, cands) {
+  const d = (c) => dist(tower, c);
+  return [...(cands || [])].filter(c => Number.isInteger(c?.q) && (c.life ?? 1) > 0 && d(c) <= TOWER_RANGE)
+    .sort((a, b) => d(a) - d(b) || (a.life ?? 0) - (b.life ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0] || null;
+}
 export const isOutpostTemplate = (t) => t?.size === 'outpost' || t?.size === 'hamlet';   // 'hamlet': the catalogs before the rename (2026-11-28)
 
 let cat = null, catHash = '';
@@ -104,7 +130,8 @@ const towerBuildingOf = (race) => Object.keys(cat?.buildings || {}).sort().find(
 // the wall, the others at half distance), wanderers at half the ring; then the defences:
 //   village — a tower on each of the north, east, south and west walls (ON the wall ring, the gate's hex excepted —
 //             the tower moves one hex along), and behind three of them (never the wall with the gate) a siege engine
-//             inside: 2 catapults and a ballista, real villagers (counted in the cap, which grows by 3)
+//             inside: 2 catapults and a ballista, real villagers (counted in the cap of 20 — 2026-11-29: it no longer
+//             grows by 3; the 11-unit roster leaves room), out only at war / under attack (village-life.mjs)
 //   outpost — no wall: one tower on its north edge and a ballista next to it inside
 function halfTemplate(id, t) {
   const out = { ...t, layout_version: 2 };
@@ -152,7 +179,7 @@ function halfTemplate(id, t) {
     if (npc) out.residents.push({ npc, at: toDist(at, Math.max(1, disc - 1)), post: 'siege', dir: 'north' });
   }
   out.towers = towers.filter(x => x.building);
-  out.cap = (t.cap || 0) + out.residents.filter(r => r.post === 'siege').length;
+  out.cap = t.cap || 0;   // 2026-11-29: "the cap of 20, because the lost units are recreated" — engines inside it
   return out;
 }
 // The hexes of the ring of radius R around (0, 0) in walking order (offsets), starting at the south-west corner —
@@ -410,7 +437,8 @@ export function villageById(seed, id) {
 // { v, d }) + `building_broken` per building of the village the hero broke (its `bld:q,r` gone edit)
 // + `villager_killed` per villager it killed (its `vkill:<label>` edit { v }). Pure: every peer and browser agree.
 // A hero's relationship with a village, in percent (user 2026-11-24), from the world-edit ledger:
-//   start 50 % — start_same_race 70 % when the hero's character art is of the village's race (heroRace = its WBC3 race)
+//   start 65 − |hero goodness − village race goodness| / 2 (2026-11-29 #2, startRelation; heroRace = its WBC3 race)
+//   + each raid of the village the hero joined and survived to its success (`vraid:` d, +10, R6)
 //   + each quest done (`vq:` d, +5)   − each villager the hero hurt (`vhit:<label>`, once per unit, −5)
 //   − each building of the village it broke (`bld:q,r` gone, −5), each wall hex its siege ram broke (`vwall:q,r`, −5)
 //   − each time it walked inside the wall below `enter`
@@ -420,9 +448,21 @@ export const sameRace = (v, heroRace) => {
   const r = cat?.races?.[v?.race];
   return !!heroRace && !!r && String(heroRace).toLowerCase() === String(r.wbc3_race || r.name || '').toLowerCase();
 };
+// The starting relationship (user 2026-11-29 #2, replaces 50 + (village − hero) / 2, which replaced start 50 /
+// start_same_race 70): 65 − |gap| / 2, gap = the hero's goodness (LIVE: heroAlignment, its race + its deeds) − the
+// village race's goodness (raceAlignment), rounded half up, clamped 0..100 — the same goodness 65, a gap of 50 → 40
+// (hostile), 100 → 15. The template's reputation.start is no longer read.
+export const START_RELATION_TOP = 65;
+export const relationGap = (v, heroAlign) => Math.abs((Number.isFinite(heroAlign) ? heroAlign : 50) - raceAlignment(v?.race));
+export const startRelation = (v, heroAlign, top = START_RELATION_TOP) =>
+  Math.max(0, Math.min(100, Math.round(top - relationGap(v, heroAlign) / 2)));
+// An NPC definition holds a role: its own (`role`) or one it absorbed (`roles`, the merged village roster 2026-11-29 —
+// e.g. the quest giver that also guards the wall, the trader that is also the diplomat).
+export const npcHasRole = (n, role) => !!n && (n.role === role || (Array.isArray(n.roles) && n.roles.includes(role)));
+export const npcRolesOf = (n) => n ? [n.role, ...(Array.isArray(n.roles) ? n.roles : [])].filter(Boolean) : [];
 export function villageRep(seed, v, heroId, ledger, heroRace = '') {
   const rp = v?.reputation || {};
-  let rep = sameRace(v, heroRace) && rp.start_same_race != null ? rp.start_same_race : rp.start ?? 50;
+  let rep = startRelation(v, heroAlignment(ledger, heroId, heroRace));
   const mine = (ledger || []).find(u => u.peer_id === heroId);
   let edits = []; try { edits = JSON.parse(mine?.world_edits_json || '[]'); } catch {}
   for (const e of Array.isArray(edits) ? edits : []) {
@@ -434,6 +474,8 @@ export function villageRep(seed, v, heroId, ledger, heroRace = '') {
     else if (e.id.startsWith('vdip:') && (e.v === v.id || e.v2 === v.id)) rep += Number(e.d) || 0;   // I led its diplomat there / theirs here
     else if (e.id.startsWith('vspy:') && e.v === v.id) rep += DIPLOMACY_STEP;   // I led its diplomat to spy (2026-11-25): the client thanks me, the target never knows
     else if (e.id.startsWith('vhome:') && e.v === v.id) rep += Number(e.d) || 0;   // I walked one of its wanderers home
+    else if (e.id.startsWith('vraid:') && e.v === v.id) rep += Number(e.d) || 0;   // I joined its raid and survived the success (+10, 2026-11-29)
+    else if (e.id.startsWith('vtwr:') && e.v === v.id && e.first) rep += rp.building_broken ?? -5;   // I attacked one of its towers (once per tower)
     else if (e.gone) { const m = /^bld:(-?\d+),(-?\d+)$/.exec(e.id); if (m && villageHexAt(seed, Number(m[1]), Number(m[2]))?.village?.id === v.id) rep += rp.building_broken ?? -5; }
   }
   return Math.max(0, Math.min(100, rep));
@@ -453,12 +495,13 @@ export const WAR_BELOW = 40, DIPLOMACY_STEP = 5;
 export const raceAlignment = (race) => { const a = Number(cat?.races?.[race]?.alignment_pct); return Number.isFinite(a) ? a : 50; };
 export const pairKey = (a, b) => [String(a), String(b)].sort().join('|');
 // pair key → Σd of every hero's escort (+5, `vdip:`) and spy mission (−5, `vspy:<pair>#<n>`, the diplomat's sabotage
-// paid for — user 2026-11-25), from the ledger shape villageRep reads
+// paid for — user 2026-11-25) and every raid ally called in by a trader + diplomat (−10, `vally:<vid>:<n>` { v, v2 },
+// R7 2026-11-29: the price is the relationship of the two villages), from the ledger shape villageRep reads
 export function diplomacyLedger(ledger) {
   const out = new Map();
   for (const u of ledger || []) {
     let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
-    for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && /^v(dip|spy):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
+    for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && /^v(dip|spy|ally):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
   }
   return out;
 }

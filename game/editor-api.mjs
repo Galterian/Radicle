@@ -12,7 +12,7 @@
 // API under /rules/api/editor/ (JSON in / out; errors 4xx { ok:false, error }):
 //   GET session · POST login · GET templates?kind= · POST validate · POST definitions · GET definitions/mine ·
 //   POST definitions/retry · POST definitions/main · POST proposals   (contract: game/tools/out/EDITOR_SPEC.md "Node API")
-// definitions/mine carries each version's vote collection (votes: n, share, needs_rework, publishable, top_tags); POST
+// definitions/mine carries my_rating (my author rating: score 0..100, n, proposals, publishable, rework) and each version's vote collection (votes: n, share, needs_rework, publishable, top_tags); POST
 // definitions/main { kind, id, dry } = "Publish to main" of a publishable version (editor-publish.mjs publishToMain: a
 // delegate merges through the repo pipeline, anyone else opens a Radicle patch; dry = the checks only).
 // Security (same-origin only, no CORS headers ever): every API request needs Host 127.0.0.1:<port> | localhost:<port>
@@ -31,7 +31,7 @@ import { definitionsCollectionText } from './defs-collection.mjs';
 import { ID_RE } from './defs-repo.mjs';
 import { loadProfile, profilePath } from './profile.mjs';
 import { teamSlug, ownerIds } from './profile-auth.mjs';
-import { voterIdentity } from './proposal-votes.mjs';
+import { voterIdentity, ratingOf } from './proposal-votes.mjs';
 import { publishDefinition, retryDefinition, listMineWithVotes, publishToMain, publishReadiness, KINDS } from './editor-publish.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -315,7 +315,9 @@ async function handleApi(req, res, url, sub, ctx) {
     }
     case 'GET definitions/mine': {
       const s = sessionOf(ctx);
-      return sendJson(res, 200, { ok: true, team: s.team, definitions: s.team ? await listMineWithVotes(s.team.slug, ctx.publish || {}) : [] });
+      // my_rating (user 2026-11-28): my author rating from the other players' votes on all my proposals (proposal-votes.mjs ratingOf)
+      return sendJson(res, 200, { ok: true, team: s.team, my_rating: s.team ? ratingOf(s.team.slug, ctx.profileFile) : null,
+        definitions: s.team ? await listMineWithVotes(s.team.slug, ctx.publish || {}) : [] });
     }
     case 'POST definitions/retry': {
       const s = requireLogin(ctx);

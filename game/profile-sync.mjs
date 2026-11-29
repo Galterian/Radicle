@@ -29,8 +29,8 @@ import { generateIdentity, idFromPrivateKeyPem, profileRef, signPush, AUTH_HEADE
 
 const SEED_HOST = process.env.RADICLE_SEED_HOST || '92-5-138-121.sslip.io';
 // Deployed by infra/oci/profiles-setup.sh (2026-11-13): chaosD6-Profiles and its sole delegate, the OCI node.
-const PROFILES_RID = process.env.RADICLE_PROFILES_RID || 'rad:z4Y11mZyhHRbkHMGN98w5gPwTWTFH';
-const OCI_NID = 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
+export const PROFILES_RID = process.env.RADICLE_PROFILES_RID || 'rad:z4Y11mZyhHRbkHMGN98w5gPwTWTFH';
+export const OCI_NID = 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
 const ZERO = '0000000000000000000000000000000000000000';
 const FILE = 'profile.json';
 

@@ -5,21 +5,24 @@
 // anywhere in a `when` is replaced by the library's named condition (macro expansion, before evaluation).
 //
 // Agenda context (built by peer.mjs agendaContext(); every field may be missing → JsonLogic reads null):
-//   me        { life, life_max, q, r, dist_home, role }
+//   me        { life, life_max, q, r, dist_home, dist_wall, role, foes_near, friends_near }   dist_wall: hexes OUTSIDE my
+//             village's wall ring (0 inside; no wall: past its radius) — the gate unit's and the dragon's leash (2026-11-29)
 //   home      { q, r }                         the unit's home hex (village building / lair / spawn)
 //   foe       { id, dist, life, life_max, war } | null   nearest unit hostile to me (war 1: of a village at war with mine)
 //   friend    { id, dist, life, life_max } | null   nearest hurt-or-not friendly unit (not me)
 //   stranger  { id, dist, dist_village, rep, quests_open, quests_ready } | null   nearest human hero not of my side
 //   leader    { id, dist } | null              the hero a follower follows
-//   village   { id, name, radius, cap, units, alarm, rep: { hostile, enter, ally_all } } | null
+//   village   { id, name, radius, cap, units, alarm, broken, rep: { hostile, enter, ally_all } } | null   broken: 1 when
+//             a builder that repairs has something of its village to mend
+//   raid      { dist, lead, phase, kind } | null   (2026-11-29) I march in my village's raid party (dist: hexes to the target)
 //   turn, params
 // Goals (`do`): flee | attack | cast | defend | approach | talk | return | patrol | wander | roam | build | heal |
 //   follow | idle — peer.mjs agendaOptions() turns a goal into the planner's options; `say`, `target`, `stop`,
 //   `radius`, `min`/`max`, `ring`, `complete` are goal arguments. Pure module: no I/O.
 import jsonLogic from 'json-logic-js';
 
-export const GOALS = ['flee', 'attack', 'cast', 'defend', 'approach', 'talk', 'return', 'patrol', 'wander', 'roam', 'build', 'heal', 'follow', 'post', 'repair', 'idle'];   // post: go to { at: gate | gate_inner | home | wall } and hold it (wall: walk the inner ring); repair: the mason mends
-export const CONTEXT_ROOTS = ['me', 'home', 'foe', 'friend', 'stranger', 'leader', 'village', 'turn', 'params'];
+export const GOALS = ['flee', 'attack', 'cast', 'defend', 'approach', 'talk', 'return', 'patrol', 'wander', 'roam', 'build', 'heal', 'follow', 'post', 'repair', 'raid', 'idle'];   // raid (2026-11-29): march with my village's raid party (peer.mjs goalPlan)   // post: go to { at: gate | gate_inner | home | wall } and hold it (wall: walk the inner ring); repair: the mason mends
+export const CONTEXT_ROOTS = ['me', 'home', 'foe', 'friend', 'stranger', 'leader', 'village', 'raid', 'turn', 'params'];
 
 // Replace every {"cond": name} with the library's condition (recursively; a cycle or an unknown name throws).
 export function expandConds(logic, conditions, seen = []) {

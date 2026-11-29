@@ -438,7 +438,8 @@ export function autoFixNpc(b, { m = models(), pick = null } = {}) {
       const w = v.wall, cr = v.clear_radius ?? v.radius + 3;
       const at = post === 'outside' && w ? freeHex(v, { min: w.radius + 1, max: cr }) : freeHex(v, { min: 1, max: v.radius });
       if (at) {
-        // a full village (cap 20 since 2026-11-25: 15 + its fighters): the newcomer takes the place of one fighter
+        // a full village (at its cap of 20): the newcomer takes the place of one fighter — the 11-unit villages of
+        // 2026-11-29 have room (and no fighters), so it simply joins
         const fi = (v.residents || []).length >= Math.max(v.cap, 20) ? (v.residents || []).findLastIndex(r => m.npc[r.npc]?.role === 'fighter') : -1;
         if (fi >= 0) { fixed.push(`${vid} is full: ${n.name} takes the place of one ${m.npc[v.residents[fi].npc].name}`); v.residents = v.residents.filter((_, i) => i !== fi); }
         v.residents = [...(v.residents || []), { npc: n.id, at, ...(post === 'outside' ? { post: 'outside' } : {}) }];

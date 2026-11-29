@@ -30,8 +30,16 @@ const launcher = process.argv[2] || 'http://127.0.0.1:7357';
 const launcherC = process.env.LAUNCHER_C || '';
 const minutes = Number(process.argv[3] || 4);
 const now = new Date();
-const DIM = process.argv[4] || `Swarm-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const p2 = (n) => String(n).padStart(2, '0');
+// Swarm-HHMM repeats every day. A name used before (its Doors still on Radicle, its autosave / logs / sessions on this
+// box) made the joiners start from the stale Doors (their pre-~v2 map seed, the old save's clock, old monsters) while
+// the host's roster started fresh on the new seed — two camps, 241 / 383 divergences (Swarm-2001 / -2251, 2026-11-28).
+// Taken → Swarm-MMDDHHMM (then + seconds); checked again against Radicle right before hosting (below).
+const localUsed = (n) => [path.join(here, '..', '..', 'data', 'dimensions', `dim-${slug(n)}`), path.join(here, '..', 'logs', slug(n)), path.join(here, '..', 'sessions', n)].some(f => fs.existsSync(f));
+const dimCandidates = [`Swarm-${p2(now.getHours())}${p2(now.getMinutes())}`, `Swarm-${p2(now.getMonth() + 1)}${p2(now.getDate())}${p2(now.getHours())}${p2(now.getMinutes())}`,
+  `Swarm-${p2(now.getMonth() + 1)}${p2(now.getDate())}${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`];
+let DIM = process.argv[4] || dimCandidates.find(n => !localUsed(n)) || dimCandidates[dimCandidates.length - 1];
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Teams as peer.mjs sideOf(): A = player/npc_a, B = npc_b, C = player_c/npc_c, D = player_d/npc_d.
@@ -499,6 +507,13 @@ function startAgent(peerId, port, attempt = 0) {
 // no bus — with only the launcher's roster (player-1, ally-1, foe-1, foe-2); nobody joins, player-1's agent drives.
 const PRIVATE_RUN = process.env.SWARM_MODE === 'test-random';
 const VISIT_NPC = process.env.SWARM_VISIT_NPC || '';
+if (!process.argv[4] && !PRIVATE_RUN) {
+  // Published already (another clone's swarm, or a box whose logs were cleaned)? Its stale Doors would seed the joiners.
+  const published = new Set(((await api('/api/dimensions').catch(() => null))?.items || []).map(x => x.dimension_name));
+  const free = dimCandidates.find(n => !published.has(n) && !localUsed(n));
+  if (free && free !== DIM) { log(`dimension name ${DIM} already used (Radicle / local) — hosting ${free} instead`); DIM = free; }
+  else if (!free) log(`warning: ${dimCandidates.join(', ')} all used before — joiners may start from stale Doors of ${DIM}`);
+}
 const host = await api('/api/launch', { mode: PRIVATE_RUN ? 'test-random' : 'host', dimensionName: DIM, ai: process.env.SWARM_AI === '1' });
 if (!host.ok) { console.error('host failed', host); process.exit(1); }
 log(`hosted ${DIM}: player-1 on :${host.peerPort}`);

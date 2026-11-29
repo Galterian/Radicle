@@ -476,6 +476,185 @@ if (haveGit) {
   fs.rmSync(sd, { recursive: true, force: true });
 }
 
+// ==== author rating (ruling 9, user 2026-11-28): per team slug of the proposal branch, over every vote on every version
+// of every proposal of that team (all kinds); a Bayesian mean (10 prior votes at 0) shown 0..100 ======================
+{
+  const rv = (o, i, val) => base({ voter: `peer:r${o.tag || ''}${i}`, value: val, comment: val < 0 ? 'too strong' : '', ...o, tag: undefined });
+  const votesN = (n, val, o = {}) => Array.from({ length: n }, (_, i) => rv(o, i, val));
+  ok(V.ratingScore(0, 0) === 50 && V.unratedAuthor('zed').score === 50 && V.unratedAuthor('zed').n === 0, 'no votes → 50');
+  ok(V.ratingScore(10, 60) === 75, `10 votes of +6 → 75 (${V.ratingScore(10, 60)})`);
+  ok(V.ratingScore(1, 6) === 55, `1 vote of +6 → 55 (${V.ratingScore(1, 6)})`);
+  ok(V.ratingScore(10, -60) === 25 && V.ratingScore(1000, 6000) === 100 && V.ratingScore(1000, -6000) === 0, 'score bounds: many −6 → 0, many +6 → 100');
+  ok(JSON.stringify(V.authorRatings([])) === '{}', 'no votes → no ratings');
+  const anaFx = { branch: 'players/ana/fire-whip' };
+  const rvotes = [
+    ...votesN(10, 6, { ...anaFx, tag: 'a' }),                                                        // ana, effect v1: publishable
+    ...votesN(2, 1, { ...anaFx, sha256: SHA2, tag: 'b' }),                                           // ana, effect v2 (same proposal)
+    ...votesN(1, 3, { repo: 'chaosD6-Skills', kind: 'skill', id: 'skill_quick_dodge', branch: 'players/Ana/quick-dodge', tag: 'c' }),   // "Ana" = ana
+    ...votesN(1, -2, { repo: 'chaosD6-GameModels', kind: 'gamemodels', id: 'npc_old_tom', branch: 'players/ana/old-tom', tag: 'd' }),
+    ...votesN(12, -5, { repo: 'chaosD6-Classes', kind: 'class', id: 'class_seer', branch: 'players/bo/seer', commit: COMMIT, sha256: undefined, tag: 'e' }),   // bo: needs rework
+    ...votesN(1, 6, { branch: 'players/cy/spark', id: 'effect_spark', tag: 'f' }),
+    rv({ tag: 'a' }, 0, 6),                                                                            // a duplicate (same voter, same version): deduped
+  ];
+  const R = V.authorRatings(rvotes);
+  ok(JSON.stringify(Object.keys(R)) === '["ana","bo","cy"]', `ratings keyed by team slug, sorted ${JSON.stringify(Object.keys(R))}`);
+  const ra = R.ana;
+  ok(ra && ra.n === 14 && ra.score === V.ratingScore(14, 63) && ra.score === 72 && ra.proposals === 3 && ra.versions === 4 && ra.publishable === 1 && ra.rework === 0,
+    `ana grouped across kinds / versions / branch spelling: ${JSON.stringify(ra)}`);
+  ok(R.bo && R.bo.n === 12 && R.bo.score === 27 && R.bo.rework === 1 && R.bo.publishable === 0 && R.bo.proposals === 1, `bo: rework counted ${JSON.stringify(R.bo)}`);
+  ok(R.cy && R.cy.score === 55 && R.cy.n === 1, `cy: 1 vote of +6 → 55 ${JSON.stringify(R.cy)}`);
+  ok(V.authorRatings(votesN(10, 6, { ...anaFx, tag: 'a' })).ana.score === 75 && V.authorRatings(votesN(10, 6, { ...anaFx, tag: 'a' })).ana.publishable === 1, '10 × +6 on one proposal → 75, publishable 1');
+  // written by saveCollections (desktop git + phone iso collect both go through it), read back for the UI
+  const dr = fs.mkdtempSync(path.join(os.tmpdir(), 'chaosd6-pv-rate-')), pfr = path.join(dr, 'profile.json');
+  fs.writeFileSync(pfr, JSON.stringify({ version: 1, team_name: 'Ana', characters: [] }));
+  ok(JSON.stringify(V.ratingsForUI(pfr)) === '{}' && V.ratingOf('Ana', pfr).score === 50 && V.ratingOf('Ana', pfr).n === 0, 'before a collect: unrated 50');
+  V.saveCollections(rvotes, V.collectedFile(pfr));
+  const saved = JSON.parse(fs.readFileSync(V.collectedFile(pfr), 'utf8'));
+  ok(saved.ratings && JSON.stringify(saved.ratings) === JSON.stringify(R), 'saveCollections writes ratings = authorRatings');
+  ok(V.ratingOf('Ana', pfr).score === 72 && V.ratingOf('BO', pfr).rework === 1 && V.ratingOf('nobody', pfr).score === 50 && V.ratingOf('', pfr) === null, 'ratingOf: slugged lookup, unrated 50, none for no author');
+  const hr = V.pvHello({ profileFile: pfr, team: 'Ana' });
+  ok(hr.my_author === 'ana' && hr.ratings?.ana?.score === 72 && hr.ratings?.bo?.score === 27, `hello carries ratings + my_author (${hr.my_author})`);
+  ok(V.pvHello({ profileFile: pfr }).my_author === null, 'hello without a team: my_author null');
+  // HUD mirror (js/proposal_vote_ui.js): constants + ratingScore identical, the author line
+  ok(UI.RATING_PRIOR_VOTES === V.RATING_PRIOR_VOTES && UI.RATING_PRIOR_MEAN === V.RATING_PRIOR_MEAN, 'HUD rating prior mirrors the peer');
+  ok(String(UI.ratingScore) === String(V.ratingScore), 'HUD ratingScore source = peer ratingScore');
+  let same = true;
+  for (let k = 0; k <= 40; k++) for (let sum = -6 * k; sum <= 6 * k; sum++) if (UI.ratingScore(k, sum) !== V.ratingScore(k, sum)) same = false;
+  ok(same, 'HUD ratingScore = peer over n 0..40, every sum');
+  const la = UI.authorLine('ana', UI.authorRatingOf('ana', R));
+  ok(la.text === 'by ana ★72' && la.title.startsWith('14 votes on 3 proposals, 1 publishable, 0 needing rework'), `HUD author line ${JSON.stringify(la)}`);
+  const lz = UI.authorLine('Zed', UI.authorRatingOf('Zed', R));
+  ok(lz.text === 'by Zed ★50 new author' && /no test votes/.test(lz.title), `HUD unrated author ${JSON.stringify(lz)}`);
+  ok(UI.authorLine('cy', R.cy).title.startsWith('1 vote on 1 proposal, 0 publishable, 0 needing rework'), 'HUD author tooltip singular');
+  ok(UI.authorLine('', null) === null && UI.authorRatingOf('', R) === null, 'HUD: no author → no line');
+  UI.pvOnMessage({ kind: 'proposal_votes', mine: {}, me: { voter: A, handles: [] }, collections: {}, ratings: hr.ratings, my_author: hr.my_author });
+  ok(UI.pvMyRating()?.score === 72, 'HUD pvMyRating from the hello');
+  ok(UI.pvAuthorLine(ES.normalizeSource({ ...ref, branch: 'players/bo/frost' })).text === 'by bo ★27' && UI.pvAuthorLine(ES.normalizeSource({ ...ref, branch: 'main' })) === null, 'HUD pvAuthorLine per source');
+  // profile page line (js/profile-ui.js ratingSummary)
+  const PU = await import('../js/profile-ui.js');
+  const ps = PU.ratingSummary(hr.ratings.ana);
+  ok(ps && ps.text === 'Your author rating ★72 — 14 votes on 3 proposals, 1 publishable, 0 needing rework' && /other players' test votes on your proposals/.test(ps.why) && /everyone sees it/.test(ps.why), `profile rating line ${JSON.stringify(ps)}`);
+  ok(PU.ratingSummary(V.unratedAuthor('ana')).text === 'Your author rating ★50 new author — no test votes on your proposals yet' && PU.ratingSummary(null) === null, 'profile rating line: unrated / none');
+  fs.rmSync(dr, { recursive: true, force: true });
+}
+
+// ==== signed proposals only (user 2026-11-29: "the rating counts only proposals signed by the team's own devices") ====
+// temp Radicle-style storages: chaosD6-Profiles (teams/<team> owners) + chaosD6-Effects (player branches + vote branches)
+if (haveGit) {
+  const { signDefinition, verifyDefinitionSignature } = await import('../editor-publish.mjs');
+  const { canonicalJson, sha256Hex } = await import('../defs-repo.mjs');
+  const shaOf = (d) => sha256Hex(canonicalJson(d));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chaosd6-pv-sig-'));
+  const prof = path.join(root, 'profiles.git'), eff = path.join(root, 'effects.git');
+  for (const d of [prof, eff]) execFileSync('git', ['init', '-q', '--bare', d]);
+  const gx = (gd) => (args, input) => execFileSync('git', ['--git-dir', gd, '-c', 'user.name=x', '-c', 'user.email=x@x', ...args], { input, encoding: 'utf8' }).trim();
+  const gp = gx(prof), ge = gx(eff);
+  const deleg = generateIdentity(), ana1 = generateIdentity(), ana2 = generateIdentity(), boDev = generateIdentity(), cyDev = generateIdentity(), squat = generateIdentity();
+  const anaNode = generateIdentity();
+  // Profiles: the delegate's teams/ana (2 owner devices), teams/bo; a squatter's OWN teams/bo naming itself (ignored);
+  // a plain refs/heads/teams/cy (a non-Radicle repo layout)
+  const team = (ref, owners) => {
+    const blob = gp(['hash-object', '-w', '--stdin'], JSON.stringify({ name: 'x', owners: owners.map(o => ({ id: o.id, label: 'dev' })) }, null, 2) + '\n');
+    gp(['update-ref', ref, gp(['commit-tree', gp(['mktree'], `100644 blob ${blob}\tprofile.json\n`), '-m', 'profile'])]);
+  };
+  team(`refs/namespaces/${deleg.id}/refs/heads/teams/ana`, [ana1, ana2]);
+  team(`refs/namespaces/${deleg.id}/refs/heads/teams/bo`, [boDev]);
+  team(`refs/namespaces/${squat.id}/refs/heads/teams/bo`, [squat]);
+  team('refs/heads/teams/cy', [cyDev]);
+  // Effects: one commit per def version, signed (or not) like editor-publish.mjs
+  const commitDef = (def, { signer = null, parent = null, message = null } = {}) => {
+    const blob = ge(['hash-object', '-w', '--stdin'], JSON.stringify(def, null, 2) + '\n');
+    const tree = ge(['mktree'], `040000 tree ${ge(['mktree'], `100644 blob ${blob}\t${def.id}.json\n`)}\teffects\n`);
+    const msg = message ?? `${def.id} ${def.version}: test\n\nNew effect by team x.\n${signer ? `\nChaosd6-Author: ${signer.id}\nChaosd6-Signature: ${signDefinition(signer.privateKeyPem, def)}\n` : ''}`;
+    return ge(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-F', '-'], msg);
+  };
+  const dWhip1 = { id: 'effect_fire_whip', version: '1.0.0', name: 'Fire Whip' }, dWhip2 = { ...dWhip1, version: '1.1.0', name: 'Fire Whip+' };
+  const dFake = { id: 'effect_fake', version: '1.0.0' }, dNosig = { id: 'effect_nosig', version: '1.0.0' }, dCopy = { id: 'effect_copy', version: '1.0.0' };
+  const dSeer = { id: 'effect_seer', version: '1.0.0' }, dSpark = { id: 'effect_spark', version: '1.0.0' };
+  const cW1 = commitDef(dWhip1, { signer: ana1 }), cW2 = commitDef(dWhip2, { signer: ana2, parent: cW1 });   // two owner devices, two versions
+  const nsRef = (ns, b) => `refs/namespaces/${ns}/refs/heads/${b}`;
+  ge(['update-ref', nsRef(anaNode.id, 'players/ana/fire-whip'), cW2]);
+  ge(['update-ref', nsRef(squat.id, 'players/ana/fake'), commitDef(dFake, { signer: squat })]);                // squatted name, own key
+  ge(['update-ref', nsRef(squat.id, 'players/ana/nosig'), commitDef(dNosig)]);                                 // no trailers
+  const w1msg = ge(['cat-file', 'commit', cW1]).split('\n\n').slice(1).join('\n\n');
+  ge(['update-ref', nsRef(squat.id, 'players/ana/copy'), commitDef(dCopy, { message: w1msg })]);              // ana's real trailer copied
+  ge(['update-ref', nsRef(squat.id, 'players/bo/seer'), commitDef(dSeer, { signer: squat })]);                // squatter owns its own teams/bo only
+  const cSpark = commitDef(dSpark, { signer: cyDev });
+  ge(['update-ref', nsRef(cyDev.id, 'players/cy/spark'), cSpark]);
+  ok(verifyDefinitionSignature(dWhip1, trailersOfMsg(w1msg)['Chaosd6-Signature'], ana1.id) && P.verifyShaSignature(shaOf(dWhip1), trailersOfMsg(w1msg)['Chaosd6-Signature'], ana1.id)
+    && !P.verifyShaSignature(shaOf(dCopy), trailersOfMsg(w1msg)['Chaosd6-Signature'], ana1.id) && !P.verifyShaSignature(shaOf(dWhip1), trailersOfMsg(w1msg)['Chaosd6-Signature'], ana2.id),
+    'verifyShaSignature = editor-publish verifyDefinitionSignature over the content sha');
+  // 3 voters vote +6 on every version (their branches in their own namespaces)
+  const voters = [generateIdentity(), generateIdentity(), generateIdentity()];
+  const targets = [
+    { branch: 'players/ana/fire-whip', id: dWhip1.id, sha256: shaOf(dWhip1), commit: cW1 },   // signed by owner ana1 → counts
+    { branch: 'players/ana/fire-whip', id: dWhip1.id, sha256: shaOf(dWhip2), commit: cW2 },   // signed by owner ana2 → counts
+    { branch: 'players/ana/fake', id: dFake.id, sha256: shaOf(dFake) },                         // foreign-signed
+    { branch: 'players/ana/nosig', id: dNosig.id, sha256: shaOf(dNosig) },                      // unsigned
+    { branch: 'players/ana/copy', id: dCopy.id, sha256: shaOf(dCopy) },                         // copied trailer: does not verify
+    { branch: 'players/bo/seer', id: dSeer.id, sha256: shaOf(dSeer) },                          // squatted namespace: foreign
+    { branch: 'players/cy/spark', id: dSpark.id, sha256: undefined, commit: cSpark },          // commit-only vote, plain teams/cy
+    { branch: 'players/dee/gone', id: 'effect_gone', sha256: shaOf({ id: 'effect_gone' }) },    // not in the storage
+  ];
+  for (const vr of voters) {
+    const list = targets.map((t, i) => V.signVote(vr.privateKeyPem, { repo: 'chaosD6-Effects', kind: 'effect', ...t, voter: vr.id, value: 6, comment: '', at: `2026-11-29T10:00:0${i}.000Z` }));
+    const c = V.publishVotesCommit({ gitdir: eff, votes: list, voter: vr.id });
+    ge(['update-ref', nsRef(vr.id, `votes/${vr.id}`), c]); ge(['update-ref', '-d', `refs/heads/votes/${vr.id}`]);
+  }
+  const effRid = V.DEFAULT_RIDS.effect;
+  const pfs = path.join(root, 'p', 'profile.json'); fs.mkdirSync(path.dirname(pfs)); fs.writeFileSync(pfs, '{"version":1,"characters":[]}');
+  const opts = { profileFile: pfs, rids: [effRid], storageDirFor: (r) => (r === effRid ? eff : path.join(root, 'none')), profilesDir: prof, profilesDelegate: deleg.id, now: new Date('2026-11-29T12:00:00.000Z') };
+  const keyOf = (t) => V.normalizeTarget({ repo: 'chaosD6-Effects', kind: 'effect', ...t }).key;
+  const showV = (x) => JSON.stringify({ ...x, verified: x.verified ? [...x.verified].sort() : x.verified });
+  for (const packed of [false, true]) {
+    if (packed) { ge(['pack-refs', '--all']); gp(['pack-refs', '--all']); }
+    const vg = P.verifiedVersions({ votes: P.collectAll(opts).votes, ...opts });
+    const vi = await P.verifiedVersions({ votes: P.collectAll(opts).votes, ...opts, engine: 'iso' });
+    ok(showV(vg) === showV(vi), `verifiedVersions iso = git${packed ? ' (packed refs)' : ''}\n git ${showV(vg)}\n iso ${showV(vi)}`);
+    ok(vg.available && vg.teams === 3, `owners read: delegate ana + bo, plain cy, the squatter's teams/bo ignored (${vg.teams})`);
+    const exp = ['ok', 'ok', 'foreign', 'unsigned', 'unsigned', 'foreign', 'ok', 'missing'];
+    const got = targets.map(t => (vg.verified.has(keyOf(t)) ? 'ok' : vg.why[keyOf(t)]));
+    ok(JSON.stringify(got) === JSON.stringify(exp), `per version: owner-signed ×2, foreign, unsigned, copied trailer, squatted bo, commit-only cy, missing\n got ${JSON.stringify(got)}`);
+  }
+  const cg = P.collectAll(opts);
+  const fileGit = fs.readFileSync(V.collectedFile(pfs), 'utf8');
+  fs.rmSync(V.collectedFile(pfs));
+  const ci = await P.collectAll({ ...opts, engine: 'iso' });
+  const fileIso = fs.readFileSync(V.collectedFile(pfs), 'utf8');
+  ok(fileIso === fileGit && JSON.stringify(ci) === JSON.stringify(cg), 'collectAll iso = git (collected file + result) with verification');
+  ok(cg.votes.length === 24 && cg.verification.verified === 3 && sortedJson(cg.verification.unverified) === '{"foreign":2,"missing":1,"unsigned":2}',
+    `collectAll verification summary ${JSON.stringify(cg.verification)}`);
+  const RS = V.ratingsForUI(pfs), saved = JSON.parse(fileGit);
+  ok(saved.ratings_verified === true && RS.ana.verified === true && RS.ana.n === 6 && RS.ana.score === V.ratingScore(6, 36) && RS.ana.proposals === 1 && RS.ana.versions === 2
+    && RS.ana.unverified === 9 && sortedJson(RS.ana.unverified_why) === '{"foreign":3,"unsigned":6}', `ana: only the 6 votes on owner-signed versions count ${JSON.stringify(RS.ana)}`);
+  ok(RS.bo.n === 0 && RS.bo.score === 50 && RS.bo.unverified === 3 && RS.bo.unverified_why.foreign === 3, `bo: squatted namespace counts nothing ${JSON.stringify(RS.bo)}`);
+  ok(RS.cy.n === 3 && RS.cy.unverified === 0 && !RS.cy.unverified_why, `cy: commit-only votes verified from the def file ${JSON.stringify(RS.cy)}`);
+  ok(RS.dee.n === 0 && RS.dee.unverified_why.missing === 3, `dee: branch not in storage → not counted ${JSON.stringify(RS.dee)}`);
+  ok(V.collectionsForUI(pfs)[keyOf(targets[2])]?.n === 3, 'unverified versions still keep their own collection (n 3)');
+  // no chaosD6-Profiles in the storage (or no team branch in it): computed over every vote, marked unverified
+  for (const pdir of [path.join(root, 'none'), eff]) {
+    const cu = P.collectAll({ ...opts, profilesDir: pdir });
+    const RU = V.ratingsForUI(pfs);
+    ok(!cu.verification.available && JSON.parse(fs.readFileSync(V.collectedFile(pfs), 'utf8')).ratings_verified === false && RU.ana.verified === false && RU.ana.n === 15
+      && RU.ana.unverified === undefined && RU.bo.n === 3, `no owners readable (${path.basename(pdir)}) → every vote counts, verified false ${JSON.stringify(RU.ana)}`);
+  }
+  const ciu = await P.collectAll({ ...opts, profilesDir: path.join(root, 'none'), engine: 'iso' });
+  ok(!ciu.verification.available && V.ratingsForUI(pfs).ana.verified === false, 'no Profiles repo (iso) → unverified');
+  const plain = V.authorRatings(cg.votes);
+  ok(plain.ana.verified === undefined && plain.ana.unverified === undefined && plain.ana.n === 15, 'authorRatings without the option: the plain count, no verification fields');
+  // the UI words (HUD, profile page, editor)
+  const la = UI.authorLine('ana', RS.ana), lu = UI.authorLine('ana', { ...RS.ana, verified: false, unverified: undefined });
+  ok(la.text === `by ana ★${RS.ana.score}` && la.title.endsWith(' — 9 votes on unsigned/foreign-signed proposals not counted'), `HUD line, votes not counted ${JSON.stringify(la)}`);
+  ok(lu.text === `by ana ★${RS.ana.score} unverified` && /unverified: this device has no copy of the chaosD6-Profiles team list/.test(lu.title), `HUD line unverified ${JSON.stringify(lu)}`);
+  ok(UI.authorLine('bo', RS.bo).text === 'by bo ★50 new author' && /3 votes on unsigned\/foreign-signed proposals not counted$/.test(UI.authorLine('bo', RS.bo).title), 'HUD: only unverified votes → new author + note');
+  const PU = await import('../js/profile-ui.js');
+  const pu = PU.ratingSummary({ ...RS.ana, verified: false });
+  ok(/^Your author rating ★\d+ unverified — 6 votes/.test(pu.text) && /9 votes on proposals not signed by your team's own devices are not counted/.test(pu.why) && /Unverified:/.test(pu.why), `profile line ${JSON.stringify(pu)}`);
+  fs.rmSync(root, { recursive: true, force: true });
+}
+function sortedJson(o) { return JSON.stringify(Object.fromEntries(Object.entries(o || {}).sort(([a], [b]) => (a < b ? -1 : 1)))); }
+function trailersOfMsg(msg) { return Object.fromEntries(String(msg).split('\n').map(l => /^([A-Za-z0-9-]+): (.+)$/.exec(l.trim())).filter(Boolean).map(m => [m[1], m[2]])); }
+
 fs.rmSync(dir, { recursive: true, force: true });
 fs.rmSync(RAD_TMP, { recursive: true, force: true });
 console.log(fails ? `${fails} of ${n} proposal-votes check(s) FAILED` : `all proposal-votes checks passed (${n})`);

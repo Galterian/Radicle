@@ -18,7 +18,7 @@ import { KINDS as DEF_KINDS, defHash } from './gamemodels.mjs';
 import { BUNDLE_SCHEMA } from './gm-gen.mjs';
 // the version a vote names = sha256 of the signed content (editor-publish.mjs defSha), the same as the publish ref
 import { gmSignedOf, verifyDefinitionSignature, trailersOf, defSha, GAMEMODELS_RID } from './editor-publish.mjs';
-import { OCI_SEED_NID, collectionOf, normalizeTarget, authorConflict, loadVotes, votesFile } from './proposal-votes.mjs';
+import { OCI_SEED_NID, collectionOf, normalizeTarget, authorConflict, loadVotes, votesFile, ratingOf } from './proposal-votes.mjs';
 
 const isPhone = () => process.env.CHAOSD6_MOBILE === '1';
 // The phone's node: RAD_HOME = the directory of its bridge.json (RadicleBoot.gd bridge_file()).
@@ -124,6 +124,7 @@ export async function listGmProposals({ storageDir = gmStorageDir(), profileFile
   const main = await mainOf(rd, refs);
   if (!main) return { available: false, why: 'no main branch in the storage yet', proposals: [] };
   const mine = new Map(loadVotes(votesFile(profileFile)).map(v => [v.key, v]));
+  const ratings = new Map();   // user 2026-11-28: every listed proposal shows its author's rating (team slug of the branch)
   const out = [];
   for (const r of refs) {
     const m = /^(?:refs\/namespaces\/([^/]+)\/)?refs\/heads\/(players\/([^/]+)\/[^/]+)$/.exec(r);
@@ -141,7 +142,8 @@ export async function listGmProposals({ storageDir = gmStorageDir(), profileFile
     out.push({ kind: info.bundle.kind, id: info.bundle.id, name: info.bundle.name, team, branch, ns: ns || null, commit: tip, sha256: ref.sha256, author,
       signature_ok: !!author && verifyDefinitionSignature(signed, tr['Chaosd6-Signature'], author), at, subject: msg.split('\n')[0].slice(0, 200),
       bundle: info.bundle, files: info.files, ref, key, votes: collectionOf(ref, profileFile), mine: key && mine.get(key) ? { value: mine.get(key).value, comment: mine.get(key).comment } : null,
-      own: me ? !!authorConflict(ref, me) : false });
+      own: me ? !!authorConflict(ref, me) : false,
+      author_rating: ratings.get(team) ?? ratings.set(team, ratingOf(team, profileFile)).get(team) });
   }
   out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   return { available: true, rid: GAMEMODELS_RID, main, proposals: out };

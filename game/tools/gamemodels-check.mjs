@@ -46,30 +46,33 @@ const goal = (a, ctx) => agendaGoal(a, { me, village, turn: 3, foe: null, friend
 assert.equal(goal(npc('npc_empire_reeve'), { stranger: { dist: 1, rep: 50, quests_open: 2, quests_ready: 1 } }), 'reward');
 assert.equal(goal(npc('npc_empire_reeve'), { stranger: { dist: 2, rep: 50, quests_open: 2, quests_ready: 0 } }), 'ask');
 assert.equal(goal(npc('npc_empire_reeve'), { stranger: { dist: 5, rep: 50, quests_open: 1, quests_ready: 0 } }), 'beckon');
-assert.equal(goal(npc('npc_empire_reeve'), { stranger: { dist: 1, rep: 35, quests_open: 1, quests_ready: 0 } }), 'idle');
-assert.equal(goal(npc('npc_empire_reeve'), {}), 'idle');
+assert.equal(goal(npc('npc_empire_reeve'), { stranger: { dist: 1, rep: 35, quests_open: 1, quests_ready: 0 } }), 'walk');   // quest giver + guard (2026-11-29): walks the wall
+assert.equal(goal(npc('npc_empire_reeve'), {}), 'walk');
 assert.equal(goal(npc('npc_empire_halberdier'), { stranger: { dist: 3, dist_village: 4, rep: 50 } }), 'warn');
 assert.equal(goal(npc('npc_empire_halberdier'), { stranger: { dist: 3, dist_village: 4, rep: 75 } }), 'patrol');
 assert.equal(goal(npc('npc_empire_halberdier'), { village: { ...village, alarm: true }, foe: { dist: 9 } }), 'alarm');
-// villages at war (2026-11-25): wall guards walk the wall, fighters fall on a foe at war, civilians run from one
+// villages at war (2026-11-25): wall guards walk the wall, fighters fall on a foe at war; since 2026-11-29 everyone
+// fights an enemy near (nobody runs from a foe at war)
 assert.equal(goal(npc('npc_empire_pikeman'), {}), 'walk');
 assert.equal(goal(npc('npc_empire_pikeman'), { foe: { dist: 3, war: 1 } }), 'war');
 assert.equal(goal(npc('npc_empire_archer'), { foe: { dist: 12, war: 1 } }), 'war');
-assert.equal(goal(npc('npc_empire_archer'), { foe: { dist: 3, war: 0 } }), 'drill');
+assert.equal(goal(npc('npc_empire_archer'), { foe: { dist: 3, war: 0 } }), 'fight');
+assert.equal(goal(npc('npc_empire_archer'), { foe: { dist: 9, war: 0 } }), 'drill');
 assert.equal(goal(npc('npc_undead_fighter'), { foe: { dist: 5, war: 1 } }), 'war');
-assert.equal(goal(npc('npc_empire_trader'), { foe: { dist: 2, war: 1 } }), 'war_flee');
+assert.equal(goal(npc('npc_empire_trader'), { foe: { dist: 2, war: 1 } }), 'fight');
 assert.equal(goal(npc('npc_empire_halberdier'), { foe: { dist: 3, war: 1 } }), 'war');
 assert.equal(goal(npc('npc_empire_mason'), {}), 'mend');
-assert.equal(goal(npc('npc_empire_mason'), { foe: { dist: 2 } }), 'flee');
+assert.equal(goal(npc('npc_empire_mason'), { foe: { dist: 2 } }), 'fight');
 assert.equal(goal(npc('npc_knights_diplomat'), { stranger: { dist: 5, rep: 50 } }), 'offer');
 assert.equal(goal(npc('npc_knights_diplomat'), { stranger: { dist: 1, rep: 50 } }), 'greet');
-assert.equal(goal(npc('npc_empire_builder'), { foe: { dist: 2 } }), 'flee');
+assert.equal(goal(npc('npc_empire_builder'), { foe: { dist: 2 } }), 'fight');
 assert.equal(goal(npc('npc_empire_builder'), {}), 'build');
+assert.equal(goal(npc('npc_empire_builder'), { village: { ...village, broken: 1 } }), 'mend', 'the builder (+ mason) mends first');
 assert.equal(goal(npc('npc_high_elves_lorekeeper'), { stranger: { dist: 2, rep: 50 } }), 'tell');
 assert.equal(goal(npc('npc_high_elves_lorekeeper'), { stranger: { dist: 10, rep: 50 } }), 'meet');
 assert.equal(goal(npc('npc_empire_reeve'), { stranger: { dist: 10, rep: 50, quests_open: 1, quests_ready: 0 } }), 'beckon');
 assert.equal(goal(npc('npc_high_elves_healer'), { friend: { dist: 2, life: 1, life_max: 4 } }), 'heal');
-assert.equal(goal(npc('npc_high_elves_elder'), { me: { ...me, life: 2 }, foe: { dist: 2 } }), 'flee_hurt');
+assert.equal(goal(npc('npc_high_elves_elder'), { me: { ...me, life: 2 }, foe: { dist: 2 } }), 'fight');
 assert.equal(goal(npc('npc_high_elves_unicorn_rider'), {}), 'roam');
 assert.equal(goal(cat.monsters.mon_ruinous_minotaur.agenda, { foe: { dist: 7 } }), 'hunt');
 assert.equal(goal(cat.monsters.mon_guardian_of_coverdell.agenda, { foe: { dist: 7 } }), 'rest');
@@ -162,17 +165,30 @@ assert.deepEqual([...races].sort(), Object.keys(cat.races).sort(), 'every race f
   }
   console.log('map layer: village buildings are stat-buy fortresses, the disc is clear');
 }
-// relationship in percent (user 2026-11-24): 50 % start, 70 % for a hero of the village's race, quest +5, a hurt
-// villager −5 (once per unit — the writer keeps one vhit per label), an uninvited entry −5 each, clamped 0..100
+// relationship in percent (user 2026-11-24; start 2026-11-29 #2: 65 − |hero − village race goodness| / 2), quest +5,
+// a hurt villager −5 (once per unit — the writer keeps one vhit per label), an uninvited entry −5 each, clamped 0..100
 {
   const o = villageOfCell('seed3', 0, 0);
   const led = (edits) => [{ peer_id: 'peer:h', world_edits_json: JSON.stringify(edits) }];
-  const raceName = cat.races[o.race].wbc3_race;
-  assert.equal(villageRep('seed3', o, 'peer:h', []), 50);
-  assert.equal(villageRep('seed3', o, 'peer:h', [], raceName), 70);
-  assert.equal(villageRep('seed3', o, 'peer:h', [], raceName === 'Empire' ? 'High Elves' : 'Empire'), 50);
-  assert.equal(villageRep('seed3', o, 'peer:h', led([{ id: 'vq:quest_x', v: o.id, d: 5 }, { id: 'vhit:vil_0_0_r1', v: o.id }, { id: 'vhit:vil_0_0_r2', v: o.id }])), 45);
-  assert.equal(villageRep('seed3', o, 'peer:h', led([{ id: `ventry:${o.id}:1`, v: o.id }, { id: `ventry:${o.id}:2`, v: o.id }, { id: 'vhit:x', v: 'vil:9,9' }])), 40);
+  const raceName = cat.races[o.race].wbc3_race, oGood = cat.races[o.race].alignment_pct;
+  // the start (user 2026-11-29 #2): 65 − |the hero's goodness (live) − the village race's goodness| / 2, half up
+  const base = Math.round(65 - Math.abs(50 - oGood) / 2);   // a hero of no known race: 50 % good
+  assert.equal(villageRep('seed3', o, 'peer:h', []), base);
+  assert.equal(villageRep('seed3', o, 'peer:h', [], raceName), 65, 'a hero of the village race (the same goodness) starts at 65');
+  assert.equal(villageRep('seed3', o, 'peer:h', [], 'High Elves'), Math.round(65 - Math.abs(100 - oGood) / 2));
+  assert.equal(villageRep('seed3', o, 'peer:h', [], 'Undead'), Math.round(65 - oGood / 2));
+  assert.equal(villageRep('seed3', o, 'peer:h', led([{ id: 'vq:quest_x', v: o.id, d: 5 }, { id: 'vhit:vil_0_0_r1', v: o.id }, { id: 'vhit:vil_0_0_r2', v: o.id }])), base - 5);
+  assert.equal(villageRep('seed3', o, 'peer:h', led([{ id: `ventry:${o.id}:1`, v: o.id }, { id: `ventry:${o.id}:2`, v: o.id }, { id: 'vhit:x', v: 'vil:9,9' }])), base - 10);
+  // the hero's goodness is LIVE: its deeds (valign) move the start
+  assert.equal(villageRep('seed3', o, 'peer:h', led([{ id: 'valign:hit:a', d: -5 }, { id: 'valign:hit:b', d: -5 }]), 'High Elves'), Math.round(65 - Math.abs(90 - oGood) / 2));
+  { const V0 = await import('../js/villages.js');
+    const hv = { id: 'vil:1,0', race: 'race_high_elves', reputation: { start: 50 } }, uv = { id: 'vil:2,0', race: 'race_undead', reputation: { start: 50 } };
+    assert.equal(V0.startRelation(hv, 100), 65, 'same goodness → 65'); assert.equal(V0.startRelation(hv, 0), 15, 'gap 100 → 15'); assert.equal(V0.startRelation(uv, 100), 15); assert.equal(V0.startRelation(uv, 0), 65);
+    assert.equal(V0.startRelation(hv, 50), 40, 'gap 50 → 40 (hostile)');
+    assert.equal(V0.startRelation({ race: 'race_empire' }, 55), 58, 'half up: 65 − 15 / 2 = 57.5 → 58');
+    assert.equal(V0.startRelation({ race: 'race_empire' }, 85), 58, 'the gap is symmetric: |85 − 70| = 15');
+    assert.equal(V0.villageRep('s', uv, 'peer:x', [], 'High Elves'), 15); assert.equal(V0.villageRep('s', hv, 'peer:x', [], 'Undead'), 15);
+    for (const t of Object.values(cat.villages)) assert.equal(t.reputation.start_same_race, undefined, 'start_same_race is gone'); }
   assert.equal(villageRep('seed3', o, 'peer:h', led(Array.from({ length: 30 }, (_, i) => ({ id: `vhit:u${i}`, v: o.id })))), 0, 'clamped at 0');
   assert.equal(standingOf(39, o.reputation), 'hostile'); assert.equal(standingOf(40, o.reputation), 'stranger');
   assert.equal(standingOf(70, o.reputation), 'welcome'); assert.equal(standingOf(90, o.reputation), 'ally');
@@ -202,7 +218,8 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
     const t = cat.villages[vid];
     const roles = new Set(t.residents.map(r => cat.npcs[r.npc].role));
     for (const r of ['smith', 'wizard', 'mercenary', 'trader', 'quest_giver', 'storyteller']) assert.ok(roles.has(r), `${vid} has a ${r}`);
-    for (const r of t.residents.filter(r => /^(quest_giver|storyteller)$/.test(cat.npcs[r.npc].role))) assert.equal(r.post, 'outside', `${vid}: ${r.npc} waits outside the wall`);
+    for (const r of t.residents.filter(r => cat.npcs[r.npc].role === 'storyteller')) assert.equal(r.post, 'outside', `${vid}: ${r.npc} waits outside the wall`);
+    for (const r of t.residents.filter(r => cat.npcs[r.npc].role === 'quest_giver')) assert.equal(r.post, 'wall', `${vid}: ${r.npc} (+ guard) walks the wall inside`);
   }
   assert.equal(goal(npc('npc_empire_trader'), { stranger: { dist: 2, rep: 50 } }), 'greet');
   assert.equal(goal(npc('npc_high_elves_trader'), { stranger: { dist: 6, rep: 50 } }), 'hawk', 'a trader walks up to a customer');
@@ -211,7 +228,7 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   assert.equal(goal(npc('npc_empire_mercenary'), { stranger: { dist: 5, dist_village: 4, rep: 70 } }), 'offer', 'a sellsword walks up to a welcome hero');
   assert.equal(questMet(Qs.quest_empire_trade_creature, { archive: [{ kind: 'creature', id: 'mon_rhox_brute' }] }), true);
   assert.equal(Qs.quest_empire_trade_creature.consume && Qs.quest_empire_trade_creature.repeatable, true);
-  console.log('dialogues: walking-time lore, role people in both villages, quest givers + storyteller outside the wall');
+  console.log('dialogues: walking-time lore, role people in both villages, the storyteller outside the wall, the quest giver on it');
 }
 // hired builders + outposts (user 2026-11-24; hamlet → outpost 2026-11-28): a builder's price is a barter whose reward is the builder; its menu
 // names race buildings and a power; some villages are outposts (no wall, few people), never the spawn one
@@ -282,7 +299,9 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
       assert.ok(q.consume && q.repeatable && q.rewards.some(r => r.kind === 'allies' && r.count === 1 && r.units.includes(`npc_${race}_${k}`)), `${race} ${k}: one archive card`);
     }
     assert.equal(goal(npc(`npc_${race}_dragon`), { foe: { dist: 2 } }), 'breathe');
-    assert.equal(goal(npc(`npc_${race}_dragon`), { me: { ...me, dist_home: 5 } }), 'leash');
+    assert.equal(goal(npc(`npc_${race}_dragon`), { me: { ...me, dist_home: 5 } }), 'hold', 'the dragon is leashed to the wall, not to its post');
+    assert.equal(goal(npc(`npc_${race}_dragon`), { me: { ...me, dist_wall: 4 } }), 'leash');
+    assert.equal(goal(npc(`npc_${race}_dragon`), { me: { ...me, dist_wall: 3 } }), 'hold');
   }
   console.log('village dragons (30×4, breath 2, flying, post centre) and engineers (catapult / ballista / ram for one card)');
 }
@@ -292,22 +311,30 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   planted(c => { delete c.race.race_orcs.alignment_pct; }, /race_orcs: alignment_pct 0..100/);
   planted(c => { c.npc.npc_empire_trader.repairs = { rounds: 3 }; }, /repairs: only a builder mends/);
   planted(c => { c.npc.npc_empire_mason.repairs = { rounds: 9 }; }, /repairs: \{ rounds 1..6 \}/);
-  planted(c => { c.npc.npc_empire_mason.builds = c.npc.npc_empire_builder.builds; c.npc.npc_empire_mason.build_max = 2; }, /the mason stays home/);
-  planted(c => { c.village.vil_empire.residents.push({ npc: 'npc_empire_peasant', at: [5, 0] }); c.village.vil_empire.cap = 20; c.village.vil_empire.residents.splice(0, 1); }, /at most two builders/);
+  planted(c => { c.village.vil_empire.residents.push({ npc: 'npc_empire_peasant', at: [5, 0] }, { npc: 'npc_empire_peasant', at: [5, -1] }); }, /at most two builders/);
+  planted(c => { c.npc.npc_empire_reeve.roles = ['knight']; }, /roles: a non-empty list of other roles/);
+  planted(c => { c.npc.npc_empire_reeve.roles = ['quest_giver']; }, /roles: a non-empty list of other roles/);
+  planted(c => { c.npc.npc_empire_reeve.roles = ['guard', 'guard']; }, /roles: a non-empty list of other roles/);
+  planted(c => { c.npc.npc_empire_reeve.roles = ['siege']; }, /roles: a non-empty list of other roles/);
   planted(c => { c.village.vil_empire.layout = c.village.vil_empire.layout.filter(l => l.building !== 'bld_empire_ministry'); }, /needs the Ministry of Foreign Affairs/);
   planted(c => { c.village.vil_empire.residents.find(r => r.post === 'wall').at = [0, -6]; }, /post "wall" starts on the ring inside the wall/);
   planted(c => { c.npc.npc_empire_diplomat.home = null; }, /a diplomat needs its home/);
-  planted(c => { c.quest.quest_empire_trade_skill.rewards = [{ kind: 'sabotage' }]; }, /reward sabotage: a consume quest of a diplomat/);
+  planted(c => { c.quest.quest_empire_engine_ram.rewards = [{ kind: 'sabotage' }]; }, /reward sabotage: a consume quest of a diplomat/);   // (the trader is the diplomat now: its barters may)
   const ALIGN = { race_high_elves: 100, race_wood_elves: 95, race_fey: 85, race_knights: 80, race_dwarves: 75, race_empire: 70, race_barbarians: 60, race_orcs: 55, race_minotaurs: 45, race_ssrathi: 40, race_dark_dwarves: 35, race_dark_elves: 30, race_swarm: 20, race_daemons: 15, race_plaguelords: 5, race_undead: 0 };
   assert.deepEqual(Object.keys(cat.races).sort(), Object.keys(ALIGN).sort(), 'the 16 races');
   for (const [race, pct] of Object.entries(ALIGN)) {
     assert.equal(cat.races[race].alignment_pct, pct, `${race} ${pct}%`);
     const vt = Object.values(cat.villages).find(v => v.race === race && !v.size), roles = vt.residents.map(r => cat.npcs[r.npc]);
-    assert.equal(vt.cap, 20); assert.equal(vt.residents.length, 20, `${race}: 20 residents`);
+    // the 11-unit village (user 2026-11-29): 10 residents + 1 wanderer, cap 20, roles merged into one NPC each
+    assert.equal(vt.cap, 20); assert.equal(vt.residents.length, 10, `${race}: 10 residents`); assert.equal(vt.wanderers.npcs.length, 1, `${race}: 1 wanderer`);
     const count = (f) => roles.filter(f).length;
-    assert.deepEqual([count(n => n.role === 'dragon'), count(n => n.role === 'builder'), count(n => n.repairs), count(n => n.role === 'fighter'), vt.residents.filter(r => r.post === 'gate').length, vt.residents.filter(r => r.post === 'wall').length],
-      [1, 2, 1, 5, 1, 2], `${race}: 1 dragon, 2 builders (1 mason), 5 fighters, 1 gate guard, 2 wall guards`);
-    for (const role of ['quest_giver', 'storyteller', 'trader', 'smith', 'wizard', 'mercenary', 'healer', 'engineer', 'diplomat']) assert.equal(count(n => n.role === role), 1, `${race}: one ${role}`);
+    assert.deepEqual([count(n => n.role === 'dragon'), count(n => n.role === 'builder'), count(n => n.repairs && n.builds), count(n => n.role === 'fighter'), vt.residents.filter(r => r.post === 'gate').length, vt.residents.filter(r => r.post === 'wall').length],
+      [1, 1, 1, 0, 1, 1], `${race}: 1 dragon, 1 builder (for hire + repairs), no fighters, 1 gate unit, the quest giver on the wall`);
+    for (const role of ['quest_giver', 'storyteller', 'trader', 'smith', 'wizard', 'mercenary', 'healer', 'engineer', 'diplomat', 'guard']) assert.equal(count(n => V.npcHasRole(n, role)), role === 'guard' ? 2 : 1, `${race}: one ${role}`);
+    assert.deepEqual(vt.residents.map(r => [r.post === 'gate' ? 'gate' : cat.npcs[r.npc].role, ...(cat.npcs[r.npc].roles || [])].join('+')),
+      ['gate', 'dragon', 'quest_giver+guard', 'storyteller+healer', 'trader+diplomat', 'builder', 'engineer', 'wizard', 'smith', 'mercenary'], `${race}: the slot order`);
+    assert.deepEqual(L.activeUnits(L.villageUnits('seed1', { id: 'vil:9,9', q: 0, r: 0, template: vt.id === 'vil_empire' ? 'vil_empire' : Object.keys(cat.villages).find(k => cat.villages[k] === vt), name: 'X', race }, { turn: 1, founded: 0 }), 20).map(u => u.label.replace(/^vil_9_9_r/, '')),
+      ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'], `${race}: ROLE_PRIORITY walks the slot order`);
     assert.ok(vt.layout.some(l => cat.buildings[l.building].role === 'ministry'), `${race}: its Ministry`);
     for (const r of vt.residents) { const n = cat.npcs[r.npc]; if (n.home && n.role !== 'builder') assert.ok(vt.layout.some(l => l.building === n.home), `${race}: ${r.npc} is reborn in its home ${n.home}`); }
     assert.ok(Object.values(cat.villages).some(v => v.race === race && v.size === 'outpost'), `${race} outpost`);
@@ -323,8 +350,9 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   const spied = [...ledger, led([{ id: `vspy:${V.pairKey(he.id, em.id)}#1`, v: em.id, v2: he.id, d: -5 }, { id: `vspy:${V.pairKey(he.id, em.id)}#2`, v: em.id, v2: he.id, d: -5 }, { id: `vspy:${V.pairKey(he.id, em.id)}#3`, v: em.id, v2: he.id, d: -5 }], 'peer:s')];
   assert.equal(V.villageRelation(he, em, V.diplomacyLedger(spied)), 35); assert.equal(V.atWar(he, em, V.diplomacyLedger(spied)), true, 'spies drive them to war');
   const emV = { ...em, reputation: cat.villages.vil_empire.reputation };
-  assert.equal(V.villageRep('s', emV, 'peer:s', spied), 65, 'the spy\'s client: +5 per mission'); assert.equal(V.villageRep('s', { ...he, reputation: cat.villages.vil_high_elves.reputation }, 'peer:s', spied), 50, 'the target never knows');
-  assert.equal(V.villageRep('s', emV, 'peer:w', [led([{ id: 'vhome:x_w0', v: em.id, d: 5 }], 'peer:w')]), 55, 'a wanderer walked home');
+  // (a hero of no known race: 50 % good → starts at 65 − |50 − 70| / 2 = 55 with the Empire, 65 − 50 / 2 = 40 with the High Elves)
+  assert.equal(V.villageRep('s', emV, 'peer:s', spied), 70, 'the spy\'s client: +5 per mission'); assert.equal(V.villageRep('s', { ...he, reputation: cat.villages.vil_high_elves.reputation }, 'peer:s', spied), 40, 'the target never knows');
+  assert.equal(V.villageRep('s', emV, 'peer:w', [led([{ id: 'vhome:x_w0', v: em.id, d: 5 }], 'peer:w')]), 60, 'a wanderer walked home');
   // the hero's alignment: its race + its deeds; neutrality of villages at war
   assert.equal(V.heroAlignment([], 'peer:x', 'Undead'), 0); assert.equal(V.heroAlignment([], 'peer:x', ''), 50); assert.equal(V.heroAlignment([], 'peer:x', 'High Elves'), 100);
   assert.equal(V.heroAlignment([led([{ id: 'valign:hit:a', d: -5 }, { id: 'valign:hit:b', d: -5 }, { id: 'valign:quest:q', d: 5 }], 'peer:x')], 'peer:x', 'Empire'), 65);
@@ -339,21 +367,201 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   // rebirth: 20 turns (a fighter 50) from its home building, a new life label; a broken home waits; a recruit leaves the slot empty
   let vx = null;
   for (let cx = 1; cx < 6 && !vx; cx++) for (let cy = 0; cy < 6 && !vx; cy++) { const v = villageOfCell('seed1', cx, cy); if (v && !cat.villages[v.template].size) vx = v; }
-  const res = villageResidents('seed1', vx), ri = res.findIndex(r => cat.npcs[r.npc].role === 'diplomat'), fi = res.findIndex(r => cat.npcs[r.npc].role === 'fighter');
-  const dl = res[ri].label, fl = res[fi].label;
+  const res = villageResidents('seed1', vx), ri = res.findIndex(r => V.npcHasRole(cat.npcs[r.npc], 'diplomat'));
+  const dl = res[ri].label;
   const units = (gone, turn, broken) => L.villageUnits('seed1', vx, { turn, founded: 0, gone, broken });
-  assert.equal(units(new Map(), 5).length, 20);
+  assert.equal(units(new Map(), 5).length, 10);
   assert.equal(units(new Map([[dl, 10]]), 29).some(u => u.label.startsWith(dl)), false, 'not before 20 turns');
   const back = units(new Map([[dl, 10]]), 30).find(u => u.label.startsWith(dl));
   assert.equal(back?.label, `${dl}_g1`); assert.equal(back.born, 30);
   const site = L.rebirthSite(vx, res[ri].npc);
-  assert.equal(site.building, cat.npcs[res[ri].npc].home, 'the diplomat comes back from the Ministry');
-  assert.equal(units(new Map([[dl, 10]]), 40, new Set([`${site.q},${site.r}`])).some(u => u.label.startsWith(dl)), false, 'a broken Ministry trains nobody');
-  assert.equal(units(new Map([[fl, 10]]), 59).some(u => u.label.startsWith(fl)), false); assert.ok(units(new Map([[fl, 10]]), 60).some(u => u.label === `${fl}_g1`), 'a fighter after 50');
+  assert.equal(site.building, cat.npcs[res[ri].npc].home, 'the trader + diplomat comes back from its home');
+  assert.equal(units(new Map([[dl, 10]]), 40, new Set([`${site.q},${site.r}`])).some(u => u.label.startsWith(dl)), false, 'a broken home trains nobody');
+  assert.equal(L.respawnDelay({ role: 'fighter' }), 50, 'an outpost fighter after 50'); assert.equal(L.respawnDelay(cat.npcs[res[ri].npc]), 20);
   assert.equal(units(new Map([[dl, null]]), 400).some(u => u.label.startsWith(dl)), false, 'led away and alive: no rebirth');
   const bi = res.findIndex(r => cat.npcs[r.npc].role === 'builder');
   assert.equal(L.rebirthSite(vx, res[bi].npc).building, cat.villages[vx.template].layout[0].building, 'the builders come back from the centre');
-  console.log('diplomats + Ministry, rebirth (20 / 50 turns), mason, wall guards, fighters, 16 races (20 each), relations, spies, war, alignment');
+  console.log('diplomats + Ministry, rebirth (20 / 50 turns), builder + mason, 16 races (11 units, merged roles), relations, spies, war, alignment');
+}
+// the 11-unit village (user 2026-11-29): everyone fights an enemy near, nobody runs from a foe at war; the gate unit and
+// the dragon never more than 3 hexes past the wall; the engines only at war / under attack; the dragon's roar
+{
+  const V = await import('../js/villages.js'), L = await import('../village-life.mjs');
+  const all = new Set();
+  for (const t of Object.values(cat.villages)) for (const r of t.residents) all.add(r.npc);
+  for (const id of all) {
+    const n = cat.npcs[id];
+    if (n.role === 'siege') continue;
+    const alert = n.agenda.params.alert ?? 3;
+    for (const war of [0, 1]) {
+      const g = agendaGoal(n.agenda, { me, village, turn: 3, foe: { id: 'peer:f', dist: 1, war, life: 3, life_max: 4 }, friend: null, stranger: null });
+      assert.equal(g?.goal?.do, 'attack', `${id}: an enemy next to it (war ${war}) → it fights (${g?.id})`);
+      const g2 = agendaGoal(n.agenda, { me, village, turn: 3, foe: { id: 'peer:f', dist: alert, war, life: 3, life_max: 4 }, friend: null, stranger: null });
+      assert.notEqual(g2?.goal?.do, 'flee', `${id}: never runs from an enemy near (${g2?.id})`);
+    }
+    if (V.npcHasRole(n, 'healer')) assert.equal(agendaGoal(n.agenda, { me, village, turn: 3, foe: { dist: 2 }, friend: { dist: 2, life: 1, life_max: 4 } })?.goal?.do, 'heal', `${id}: heals a hurt friend first`);
+  }
+  for (const race of Object.keys(cat.races)) {
+    const vt = Object.values(cat.villages).find(v => v.race === race && !v.size);
+    const gate = cat.npcs[vt.residents.find(r => r.post === 'gate').npc], drg = cat.npcs[vt.residents.find(r => r.post === 'centre').npc];
+    for (const n of [gate, drg]) {
+      assert.equal(agendaGoal(n.agenda, { me: { ...me, dist_wall: 4 }, village, turn: 3, foe: { dist: 2 } })?.goal?.do, 'return', `${n.id}: back within 3 of the wall, even with a foe near`);
+      assert.equal(agendaGoal(n.agenda, { me: { ...me, dist_wall: 3 }, village, turn: 3, foe: { dist: 2 } })?.goal?.do, 'attack', `${n.id}: fights within the leash`);
+    }
+    const qg = cat.npcs[vt.residents.find(r => cat.npcs[r.npc].role === 'quest_giver').npc];
+    assert.deepEqual(agendaGoal(qg.agenda, { me, village, turn: 3 })?.goal, { do: 'post', at: 'wall' }, `${qg.id}: patrols along the wall, inside`);
+  }
+  // layout 2: the cap stays 20 with the engines (no longer + 3)
+  const t2 = V.templateOf('vil_empire', 2);
+  assert.equal(t2.cap, 20); assert.equal(t2.residents.filter(r => r.post === 'siege').length, 3);
+  // attacked or not: the snapshots + the ledger (pure)
+  const vv = { id: 'vil:0,0', q: 0, r: 0, radius: 3, clear_radius: 5, wall: { radius: 4 }, reputation: { threat_radius: 5 } };
+  const at = (q, r, x) => ({ tile_q: q, tile_r: r, life: 3, ...x });
+  assert.equal(L.villageAttack(vv, [], [], { turn: 10 }), null);
+  assert.equal(L.villageAttack(vv, [at(6, 0, { peer_id: 'peer:m', creature_id: 'mon_x', alliance: 'npc_b', name: 'Orc' })], [], { turn: 10 })?.why, 'monster');
+  assert.equal(L.villageAttack(vv, [at(9, 0, { peer_id: 'peer:m', creature_id: 'mon_x', alliance: 'npc_b' })], [], { turn: 10 }), null, 'farther than 3 past the wall: not yet');
+  const vil = at(1, 0, { peer_id: 'peer:v', npc_id: 'npc_empire_reeve', village_id: vv.id, hostile_to_csv: 'peer:h' });
+  assert.equal(L.villageAttack(vv, [vil, at(3, 0, { peer_id: 'peer:h', character_id: 'c' })], [], { turn: 10 })?.why, 'hostile');
+  assert.equal(L.villageAttack(vv, [vil, at(3, 0, { peer_id: 'peer:s', creature_id: 'mon_y', owner_peer_id: 'peer:h', alliance: 'npc_a' })], [], { turn: 10 })?.why, 'hostile', 'its summons too');
+  assert.equal(L.villageAttack(vv, [{ ...vil, hostile_to_csv: '' }, at(3, 0, { peer_id: 'peer:h', character_id: 'c' })], [], { turn: 10 }), null, 'a welcome hero is no attack');
+  const foreign = at(2, 0, { peer_id: 'peer:w', npc_id: 'npc_undead_quest_giver', village_id: 'vil:5,5' });
+  assert.equal(L.villageAttack(vv, [foreign], [], { turn: 10, war: () => true })?.why, 'war');
+  assert.equal(L.villageAttack(vv, [foreign], [], { turn: 10, war: () => false }), null);
+  assert.equal(L.villageAttack(vv, [], [{ id: 'vhit:vil_0_0_r3', v: vv.id, at: 27 }], { turn: 10 })?.why, 'hit', 'hurt 1 turn ago');
+  assert.equal(L.villageAttack(vv, [], [{ id: 'vhit:vil_0_0_r3', v: vv.id, at: 21 }], { turn: 10 }), null, 'hurt 3 turns ago: over');
+  assert.equal(L.villageAttack(vv, [], [{ id: 'vgone:vil_0_0_r3', v: vv.id, turn: 9 }], { turn: 10 })?.why, 'killed');
+  assert.equal(L.villageAttack(vv, [], [{ id: 'vwall:4,0', v: vv.id, at: 30 }], { turn: 10 })?.why, 'wall');
+  assert.equal(L.siegeWanted(false, null), false); assert.equal(L.siegeWanted(true, null), true); assert.equal(L.siegeWanted(false, { why: 'monster' }), true);
+  assert.equal(L.ROAR_RADIUS, 100);
+  console.log('11-unit villages: everyone fights, the gate unit + dragon leashed 3 past the wall, quest giver on the wall, engines only at war / attacked');
+}
+// R5–R8 (user 2026-11-29): dens and their guardians, tower wear / targets, raids (record, phases, party, target, allies)
+{
+  const fs = await import('node:fs');
+  const V = await import('../js/villages.js'), L = await import('../village-life.mjs');
+  const D = await import('../js/dens.js'), R = await import('../village-raid.mjs');
+  const { setBigFeatureCatalog } = await import('../js/bigfeature.js');
+  setBigFeatureCatalog(JSON.parse(fs.readFileSync(new URL('../../assets/terrain_bigfeatures/bigfeature_table.json', import.meta.url), 'utf8')));
+  // planted raid blocks
+  planted(c => { c.village.vil_empire.raid = { ...c.village.vil_empire.raid, max_party: 0 }; }, /raid\.max_party: an integer/);
+  planted(c => { c.village.vil_empire.raid = { ...c.village.vil_empire.raid, party_roles: ['dragon'] }; }, /raid\.party_roles/);
+  planted(c => { c.village.vil_empire.raid = { ...c.village.vil_empire.raid, nope: 1 }; }, /raid\.nope: unknown/);
+  planted(c => { c.village.vil_empire.raid = { ...c.village.vil_empire.raid, max_party: 6, party_roles: ['smith'] }; }, /fewer party_roles than max_party/);
+  const outpost = Object.keys(m.village).find(id => m.village[id].size);
+  if (outpost) planted(c => { c.village[outpost].raid = { max_party: 6 }; }, /a full village only/);
+  assert.ok(Object.values(cat.villages).filter(t => !t.size).every(t => t.raid), 'every full village has its raid block');
+  // R5 dens
+  const seed = 'raidscan0~v2', v = villageOfCell(seed, 0, 0);
+  assert.ok(D.DEN.test('Lair (Goblin)') && D.DEN.test('Harpy nest') && !D.DEN.test('Crypt'), 'den names');
+  const dens = D.densNear(seed, v.q, v.r, 50);
+  assert.ok(dens.length > 0, `a den near the ${seed} village`);
+  const den = dens[0];
+  assert.deepEqual(D.denAt(seed, den.q, den.r)?.id, `den:${den.q},${den.r}`);
+  const gs = D.denGuardians(seed, den, ['mon_a', 'mon_b', 'mon_c']);
+  assert.ok(gs.length >= 2 && gs.length <= 3, '2–3 guardians');
+  assert.deepEqual(gs, D.denGuardians(seed, den, ['mon_a', 'mon_b', 'mon_c']), 'deterministic');
+  assert.ok(gs.every(g => /^den_m?\d+_m?\d+_\d$/.test(g.label) && ['mon_a', 'mon_b', 'mon_c'].includes(g.creature_id)));
+  let st = D.denState(seed, den, []);
+  assert.equal(st.broken, null); assert.equal(st.cleared, false);
+  const fell = gs.map(g => ({ id: `dgone:${g.label}`, den: `${den.q},${den.r}`, turn: 5 }));
+  assert.equal(D.denState(seed, den, fell.slice(1)).cleared, false, 'one guardian still stands');
+  assert.equal(D.denState(seed, den, fell).cleared, true);
+  const broke = [...fell, { id: `dden:${den.q},${den.r}`, q: den.q, r: den.r, turn: 7, by_raid: 'X Village' }];
+  st = D.denState(seed, den, broke);
+  assert.equal(st.broken?.turn, 7);
+  assert.match(D.denCardText(seed, den, broke), /BROKEN on turn 7 by the raid of X Village/);
+  assert.match(D.denCardText(seed, den, []), /guardians lair here/);
+  // R8 towers
+  const tw = { q: 10, r: -3 };
+  const hits = [{ id: 'vtwr:10,-3#30:a', d: 1, at: 30 }, { id: 'vtwr:10,-3#30:a', d: 1, at: 30 }, { id: 'vtwr:10,-3#31:b', d: 1, at: 31 }, { id: 'vtwr:9,-3#31:b', d: 1, at: 31 }];
+  assert.equal(V.towerHits(hits, 10, -3), 2, 'a duplicate id counts once, another tower apart');
+  assert.equal(V.towerHp(hits, 10, -3), V.TOWER_HP - 2);
+  assert.equal(V.towerHp([...hits, { id: 'made:10,-3', at: 40 }], 10, -3), V.TOWER_HP, 'a rebuilt tower: full HP');
+  assert.equal(V.towerHp([...hits, ...[32, 33, 34].map(a => ({ id: `vtwr:10,-3#${a}:c`, d: 1, at: a }))], 10, -3), 0, 'clamped at 0');
+  const T = (id, q, r, life) => ({ id, q, r, life });
+  assert.equal(V.towerTarget(tw, [T('peer:b', 12, -3, 3), T('peer:a', 13, -3, 1)])?.id, 'peer:b', 'the nearest');
+  assert.equal(V.towerTarget(tw, [T('peer:b', 12, -3, 3), T('peer:a', 12, -4, 1)])?.id, 'peer:a', 'a tie: the weaker');
+  assert.equal(V.towerTarget(tw, [T('peer:b', 12, -3, 2), T('peer:a', 12, -4, 2)])?.id, 'peer:a', 'then the smaller id');
+  assert.equal(V.towerTarget(tw, [T('peer:b', 10 + V.TOWER_RANGE + 1, -3, 2)]), null, 'out of range');
+  assert.equal(V.towerTarget(tw, [T('peer:b', 11, -3, 0)]), null, 'the dead');
+  // R6 raids
+  const cfg = R.raidCfg(v);
+  assert.equal(cfg.cooldown_turns, 30); assert.equal(cfg.respawn_turns, 50); assert.equal(cfg.max_party, 6);
+  assert.equal(R.raidCfg(v, { wait_turns: 2, den_radius: undefined }).wait_turns, 2); assert.equal(R.raidCfg(v, { den_radius: undefined }).den_radius, 50);
+  const units = L.villageUnits(seed, v, { turn: 100, founded: 0, gone: new Map(), broken: new Set() });
+  assert.equal(R.villageFull(seed, v, units, new Map()), true, 'every resident slot alive');
+  const resid = V.villageResidents(seed, v), lost = resid.find(x => x.post !== 'gate').label;
+  const less = units.filter(u => L.homeLabel(u.label) !== lost);
+  assert.equal(R.villageFull(seed, v, less, new Map([[lost, 98]])), false, 'one fallen');
+  assert.equal(R.villageFull(seed, v, less, new Map([[lost, null]])), true, 'one led away by a hero does not block');
+  const party = R.raidParty(seed, v, units, [], cfg);
+  assert.ok(party.length >= 1 && party.length <= cfg.max_party);
+  assert.equal(party[0].role, 'quest_giver', 'the quest giver + guard leads');
+  assert.ok(party.every(x => x.label !== resid.find(y => y.post === 'gate').label && cat.npcs[x.npc]?.role !== 'dragon' && x.role !== 'siege'), 'no GateKeeper, dragon or engine');
+  const wl = V.villageWanderers(seed, v)[0];
+  if (wl) assert.ok(R.raidParty(seed, v, units, [{ id: `vhome:${wl.label}` }], cfg).some(x => x.label === `${wl.label}_h` && x.rescued), 'a rescued wanderer marches');
+  const tgt = R.pickRaidTarget(seed, v, [], [], cfg);
+  const far = dens.find(d => d.dist > (v.clear_radius ?? 6));
+  assert.equal(tgt?.kind, 'den'); assert.deepEqual([tgt.q, tgt.r], [far.q, far.r], 'the nearest den past the clearing');
+  assert.equal(R.pickRaidTarget(seed, v, [], [], cfg, () => false), null, 'an unknown den is no target');
+  const nxt = R.pickRaidTarget(seed, v, [{ id: `dden:${far.q},${far.r}`, turn: 1 }], [], cfg);
+  assert.ok(!nxt || nxt.q !== far.q || nxt.r !== far.r, 'a broken den is no target');
+  const vid = v.id, rec = { id: `vrd:${vid}:1`, v: vid, n: 1, turn: 10, at: 30, target: tgt, party: party.map(x => x.label), lead: party[0].label };
+  let raids = R.raidsOf([rec], vid);
+  assert.equal(raids.length, 1); assert.equal(R.openRaid(raids)?.n, 1); assert.equal(R.nextRaidNo(raids), 2);
+  assert.equal(R.raidSlotFree(raids, 12, cfg), 'a raid is out', 'one at a time');
+  assert.equal(R.raidOfUnit([rec], party[0].label)?.vid, vid); assert.equal(R.raidOfUnit([rec], 'nobody'), null);
+  assert.equal(R.raidPhase(seed, raids[0], [rec], 11, cfg), 'gather', 'waits for a hero');
+  assert.equal(R.raidPhase(seed, raids[0], [rec], 10 + cfg.wait_turns, cfg), 'march', 'goes without one after wait_turns');
+  const join = { id: `vrj:${vid}:1`, v: vid, n: 1, turn: 11, by: 'peer:h' };
+  raids = R.raidsOf([rec, join], vid);
+  assert.ok(raids[0].joiners.has('peer:h')); assert.equal(R.raidPhase(seed, raids[0], [rec, join], 11, cfg), 'march', 'a hero joined: it marches');
+  const dead = party.map(x => ({ id: `vgone:${x.label}`, v: vid, turn: 14, raid: `${vid}:1` }));
+  assert.equal(R.raidPhase(seed, R.raidsOf([rec], vid)[0], [rec, ...dead], 11 + cfg.wait_turns, cfg), 'failed', 'every raider fell, no hero');
+  assert.equal(R.raidPhase(seed, raids[0], [rec, join, ...dead], 16, cfg, () => true), 'march', 'the joined hero fights on');
+  assert.equal(R.raidPhase(seed, raids[0], [rec, join], 10 + cfg.max_turns, cfg), 'timeout');
+  const brk = { id: `dden:${tgt.q},${tgt.r}`, q: tgt.q, r: tgt.r, turn: 20 };
+  assert.equal(R.raidPhase(seed, raids[0], [rec, join, brk], 20, cfg), 'success', 'the den broken');
+  assert.equal(R.raidSuccess(seed, rec, [{ ...brk, turn: 5 }]), false, 'broken before the raid: not its success');
+  const end = { id: `vrde:${vid}:1`, v: vid, n: 1, turn: 21, result: 'success' };
+  raids = R.raidsOf([rec, join, brk, end], vid);
+  assert.equal(R.openRaid(raids), null); assert.equal(R.raidPhase(seed, raids[0], [], 21, cfg), 'success');
+  assert.match(String(R.raidSlotFree(raids, 21 + cfg.cooldown_turns - 1, cfg)), /turns' rest/); assert.equal(R.raidSlotFree(raids, 21 + cfg.cooldown_turns, cfg), true);
+  // a village target: its GateKeeper killed
+  const others = villagesNear(seed, v.q, v.r, 400).filter(x => x.id !== v.id && !cat.villages[x.template]?.size);
+  assert.ok(others.length >= 1, 'a neighbour village');
+  const o = others[0], og = V.villageResidents(seed, o).find(x => x.post === 'gate');
+  const vrec = { ...rec, target: { kind: 'village', id: o.id, q: o.q, r: o.r, name: o.team } };
+  assert.equal(R.raidSuccess(seed, vrec, [{ id: `vgone:${og.label}`, turn: 12 }]), true); assert.equal(R.raidSuccess(seed, vrec, []), false);
+  // the +10 of a joined survivor; a raider's slot ready respawn_turns later
+  const led = (edits, by = 'peer:h') => [{ peer_id: by, world_edits_json: JSON.stringify(edits) }];
+  assert.equal(V.villageRep(seed, v, 'peer:h', led([{ id: `vraid:${vid}:1`, v: vid, n: 1, d: 10 }])) - V.villageRep(seed, v, 'peer:h', []), 10, 'vraid +10');
+  const g2 = new Map([[lost, 100]]); g2.delays = new Map([[lost, 50]]);
+  const at140 = L.villageUnits(seed, v, { turn: 140, founded: 0, gone: g2, broken: new Set() }), at151 = L.villageUnits(seed, v, { turn: 151, founded: 0, gone: g2, broken: new Set() });
+  assert.ok(!at140.some(u => L.homeLabel(u.label) === lost) && at151.some(u => L.homeLabel(u.label) === lost), 'a fallen raider is back 50 turns later');
+  // R7 allies: the diplomat calls a found village at peace; the price −10 lands on the two villages' relation
+  const B = others[others.length > 1 ? 1 : 0];
+  const vf = led([{ id: `vfound:${B.id}`, v: B.id, turn: 1 }], 'peer:x');
+  assert.equal(R.allyVillage(seed, v, units.filter(u => !V.npcHasRole(cat.npcs[u.npc], 'diplomat')), vf, tgt, cfg), null, 'no diplomat, no allies');
+  const rel0 = V.villageRelations(seed, v, vf)[0]?.relation;
+  const al = R.allyVillage(seed, v, units, vf, tgt, cfg);
+  if (rel0 - cfg.ally_price >= V.WAR_BELOW && Math.round(Math.max(Math.abs(B.q - tgt.q), Math.abs(B.r - tgt.r), Math.abs(B.q + B.r - tgt.q - tgt.r))) <= cfg.ally_radius) assert.equal(al?.village.id, B.id, 'the village at peace comes');
+  const paid = [...vf, ...led([{ id: `vally:${vid}:1`, v: vid, v2: B.id, d: -10 }])];
+  assert.equal(rel0 - V.villageRelations(seed, v, paid)[0].relation, Math.min(10, rel0), 'the price: −10 between the two');
+  // the agenda: a raider marches (after `fight`); the GateKeeper never
+  const at2 = (role) => cat.npcs[V.villageTemplate(v).residents.find(x => cat.npcs[x.npc]?.role === role)?.npc];
+  const me = { life: 3, life_max: 3, q: v.q, r: v.r, dist_home: 0, role: 'x', dist_wall: 0 };
+  const raidCtx = { dist: 20, lead: 0, phase: 'march', kind: 'den', to: { q: tgt.q, r: tgt.r }, leader: null };
+  for (const role of ['smith', 'wizard', 'quest_giver', 'storyteller']) {
+    const npc = at2(role);
+    if (!npc) continue;
+    assert.deepEqual(agendaGoal(npc.agenda, { me, village: { id: vid, rep: {} }, raid: raidCtx, turn: 3 })?.goal, { do: 'raid' }, `${npc.id}: marches with the raid`);
+    assert.notDeepEqual(agendaGoal(npc.agenda, { me, village: { id: vid, rep: {} }, raid: null, turn: 3 })?.goal, { do: 'raid' }, `${npc.id}: no raid, no march`);
+  }
+  const gk = cat.npcs[V.villageTemplate(v).residents.find(x => x.post === 'gate').npc];
+  assert.notDeepEqual(agendaGoal(gk.agenda, { me, village: { id: vid, rep: {} }, raid: raidCtx, turn: 3 })?.goal, { do: 'raid' }, 'the GateKeeper never leaves');
+  assert.ok(gk.lines?.raid?.length, 'the GateKeeper has its raid lines');
+  console.log(`R5–R8: dens (${gs.length} guardians, broken), towers (HP from edits, targets), raids (phases, party of ${party.length}, target ${tgt.name} at ${tgt.dist}, +10, 50-turn respawn, allies −10)`);
 }
 console.log(`villages: ${villages} placed over 40 seeds × 49 cells, all ≥ ${MIN_APART} apart, all ${races.size} races used`);
 console.log('all gamemodels checks passed');

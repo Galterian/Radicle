@@ -64,6 +64,24 @@ func _with_meta(node: Node, meta: String, out: Array) -> Array:
 	return out
 
 
+## The author row as read on screen: its labels' texts with "★" where the star is drawn (PvStar).
+func _author_text(node: Node) -> String:
+	if node == null:
+		return "-"
+	var out := ""
+	for c in node.get_children():
+		if c is Label:
+			out += (c as Label).text
+		elif c.has_meta("pv_star"):
+			out += "★"
+	return out
+
+
+## No Label / Button under `node` shows a ★ (the bundled font has no such glyph: it would render as a box).
+func _no_star_glyph(node: Node) -> bool:
+	return not _texts(node, []).any(func(t): return String(t).contains("★"))
+
+
 func _texts(node: Node, out: Array) -> Array:
 	if node is Label:
 		out.append((node as Label).text)
@@ -100,6 +118,19 @@ func _fixture(path: String) -> void:
 		ok(_norm_eq(PV.normalize_tags(c["in"]), c["out"]), "normalize_tags %s" % JSON.stringify(c["in"]))
 	for c in fx["slugs"]:
 		ok(PV.handle_slug(c["in"]) == c["out"], "handle_slug %s: gd %s js %s" % [c["in"], PV.handle_slug(c["in"]), c["out"]])
+	var rt: Dictionary = fx["ratings"]
+	ok(_norm_eq([PV.RATING_PRIOR_VOTES, PV.RATING_PRIOR_MEAN], rt["prior"]), "rating prior = browser")
+	ok(rt["star"] == PV.AUTHOR_STAR and PV.NEW_AUTHOR_TEXT == rt["new_author"] and PV.UNVERIFIED_TEXT == rt["unverified"], "author line words = browser (★ drawn as an icon)")
+	for c in rt["scores"]:
+		ok(PV.rating_score(int(c["n"]), float(c["sum"])) == int(c["score"]), "rating_score(%s, %s): gd %d js %s" % [c["n"], c["sum"], PV.rating_score(int(c["n"]), float(c["sum"])), c["score"]])
+	for c in rt["lines"]:
+		var r := PV.author_rating_of(c["who"], rt["sets"])
+		ok(_norm_eq(r, c["rating"]), "author_rating_of %s: gd %s js %s" % [c["who"], JSON.stringify(r), JSON.stringify(c["rating"])])
+		var l := PV.author_line(c["who"], r)
+		ok(l.get("text", "") == String(c["line"]["text"]) and l.get("title", "") == c["line"]["title"],
+			"author_line %s
+  gd %s
+  js %s" % [c["who"], JSON.stringify(l), JSON.stringify(c["line"])])
 	var t: Dictionary = fx["texts"]
 	ok("⚑ " + PV.REWORK_TEXT == t["rework"] and "✓ " + PV.PUBLISHABLE_TEXT == t["publishable"], "flag texts = browser minus the glyph")
 	ok(_norm_eq(PV.TAGS, t["tags"]) and _norm_eq(PV.TAG_LABELS, t["tag_labels"]), "tag list + labels = browser")
@@ -144,8 +175,13 @@ func _init() -> void:
 	var cols := {}
 	cols[k_fire] = {"n": 12, "mean": 2.5, "positive": 9, "tags": {"fun": 5, "overpowered": 2, "weak": 2, "buggy": 1}}
 	cols[k_frost] = {"n": 11, "mean": -4, "positive": 1, "tags": {}}
+	var ratings := {"ana": {"author": "ana", "score": 75, "n": 10, "mean": 6, "proposals": 2, "versions": 3, "publishable": 1, "rework": 0},
+		"moonguard": {"author": "moonguard", "score": 58, "n": 4, "mean": 2, "proposals": 1, "versions": 1, "publishable": 0, "rework": 0}}
+	ok(pv.my_rating().is_empty(), "no my_rating before the hello")
 	pv.on_message({"kind": "proposal_votes", "mine": {}, "me": {"voter": "z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH", "handles": ["Moonblade", "MoonGuard"]}, "collections": cols,
+		"ratings": ratings, "my_author": "moonguard",
 		"tags": PV.TAGS.map(func(id): return {"id": id, "label": PV.TAG_LABELS[id]})})
+	ok(int(pv.my_rating().get("score", -1)) == 58, "my_rating from hello my_author + ratings")
 	ok(pv.popup_node().visible and pv.popup_key() == k_fire, "popup for the first foreign card after the hello")
 	var pt := " | ".join(PackedStringArray(_texts(pv.popup_node(), [])))
 	ok(pt.contains("New player-made effect in testing — your vote −6 … +6"), "popup title: " + pt.left(200))
@@ -153,6 +189,11 @@ func _init() -> void:
 	ok(pt.contains("tags: Fun ×5 · Overpowered ×2 · Weak ×2"), "top 3 tags (ties in tag order)")
 	ok(pt.contains("players +2.5 (12)"), "players mean (n)")
 	ok(pt.contains("branch ana/fire-whip"), "source badge as words")
+	var auth: Control = _find(pv.popup_node(), "PvAuthor")
+	var star: Control = _find(pv.popup_node(), "PvStar")
+	ok(auth != null and _author_text(auth) == "by ana ★75" and auth.tooltip_text.begins_with("10 votes on 2 proposals, 1 publishable, 0 needing rework"),
+		"author line + tooltip: %s / %s" % [_author_text(auth), auth.tooltip_text if auth else "-"])
+	ok(star != null and star.custom_minimum_size.x > 0 and star.get_parent() == auth and _no_star_glyph(pv.popup_node()), "the star is drawn (PvStar), never a ★ glyph in a label")
 	# a second card queues: "+1 more" only when the popup is rebuilt; the queue order is first-seen
 	pv.on_message({"kind": "effect_source", "event": "learned", "ref": frost})
 	ok(pv.can_vote("effect_frost"), "learned notice registers the source (inspect view Vote button)")
@@ -189,6 +230,15 @@ func _init() -> void:
 	ok(pv.popup_key() == k_frost, "after the vote the next card's popup opens (%s)" % pv.popup_key())
 	pt = " | ".join(PackedStringArray(_texts(pv.popup_node(), [])))
 	ok(pt.contains("needs rework — not playable"), "needs rework header for mean ≤ −3, n ≥ 10")
+	ok(_author_text(_find(pv.popup_node(), "PvAuthor")) == "by bo ★50 new author", "unrated author: ★50 new author (%s)" % _author_text(_find(pv.popup_node(), "PvAuthor")))
+	# verification (user 2026-11-29): " unverified" + the tooltip note; a rating with votes not counted
+	var unv := PV.author_line("ana", {"author": "ana", "score": 60, "n": 3, "proposals": 1, "publishable": 0, "rework": 0, "verified": false})
+	ok(unv["text"] == "by ana ★60 unverified" and unv["title"].contains("unverified: this device has no copy of the chaosD6-Profiles team list"), "unverified rating: %s" % JSON.stringify(unv))
+	var cnt := PV.author_line("ana", {"author": "ana", "score": 50, "n": 0, "proposals": 0, "publishable": 0, "rework": 0, "verified": true, "unverified": 4})
+	ok(cnt["text"] == "by ana ★50 new author" and cnt["title"].ends_with(" — 4 votes on unsigned/foreign-signed proposals not counted"), "votes not counted: %s" % JSON.stringify(cnt))
+	var row := PV.author_row(unv)
+	ok(_author_text(row) == "by ana ★60 unverified" and row.tooltip_text == unv["title"], "author_row of an unverified rating")
+	row.free()
 	ok(pv.button_text() == "Test votes (1)", "pending count after a vote: " + pv.button_text())
 	# Later: not asked again this session
 	var later: Button = _find(pv.popup_node(), "PvLater")

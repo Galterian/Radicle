@@ -46,6 +46,14 @@ export const PUBLISH_MIN_VOTES = 10, PUBLISH_POSITIVE_SHARE = 0.6;   // ruling (
 export const TAGS = Object.freeze(['overpowered', 'weak', 'too_simple', 'out_of_theme', 'duplicate', 'confusing', 'buggy', 'fun', 'well_themed', 'creative']);
 export const TAG_LABELS = Object.freeze({ overpowered: 'Overpowered', weak: 'Weak', too_simple: 'Too simple', out_of_theme: 'Too out of theme',
   duplicate: 'Duplicating another', confusing: 'Confusing', buggy: 'Buggy / does not work', fun: 'Fun', well_themed: 'Fits the theme', creative: 'Creative' });
+// Author rating (ruling 9, user 2026-11-28: "once someone adding an NPC gets more positive votes its Profile Rating get
+// increased. The other people will see the author's profile rating"): per author = the team slug of the proposal branch
+// players/<team>/<slug>, over every vote on every version of every proposal of that team (all kinds). A Bayesian mean
+// (RATING_PRIOR_VOTES votes of RATING_PRIOR_MEAN added) so 3 lucky votes do not beat 300 good ones, shown 0..100
+// (−6 → 0, 0 → 50, +6 → 100). Derived from the signed public votes only — the author's own profile never sets it.
+export const RATING_PRIOR_VOTES = 10, RATING_PRIOR_MEAN = 0;
+export const authorOf = (v) => handleSlug(branchWho(v?.branch)) || null;
+export const ratingScore = (n, sum) => Math.round((((sum + RATING_PRIOR_MEAN * RATING_PRIOR_VOTES) / ((n | 0) + RATING_PRIOR_VOTES)) - VALUE_MIN) / (VALUE_MAX - VALUE_MIN) * 100);
 export const normalizeTags = (x) => [...new Set((Array.isArray(x) ? x : []).map(s => String(s || '').trim().toLowerCase()).filter(s => TAGS.includes(s)))].sort();
 // gamemodels (2026-11-25): a GameModels bundle on players/<team>/<id> of chaosD6-GameModels (an NPC + its quests, a
 // building, a monster — editor-publish.mjs publishGameModels); id = the bundle's main definition (npc_ / bld_ / mon_)
@@ -191,6 +199,33 @@ export const reviewFlag = (agg) => !!agg && (agg.n | 0) >= REVIEW_MIN_VOTES && t
 export const needsRework = reviewFlag;
 /** Ruling (8): n ≥ 10 and more than 60 % of the votes positive (never while it needs rework). */
 export const publishableFlag = (agg) => !!agg && (agg.n | 0) >= PUBLISH_MIN_VOTES && Number.isFinite(agg.positive) && agg.positive / agg.n > PUBLISH_POSITIVE_SHARE && !reviewFlag(agg);
+/** { <author>: { author, score, n, mean, proposals, versions, publishable, rework } } over every vote (deduped).
+ *  User 2026-11-29 ("the rating counts only proposals signed by the team's own devices"): `verified` = a Set of vote
+ *  keys whose def version is signed (Chaosd6-Signature) by an owner device of the branch's team (proposal-votes-
+ *  publish.mjs verifiedVersions) → only those votes count; each rating gets verified: true, unverified: <votes not
+ *  counted> and unverified_why: { unsigned|foreign|missing: n } (`why` = { <key>: reason }). verified === false: the
+ *  owners could not be read (no chaosD6-Profiles in the local storage) → every vote counts, each rating verified: false.
+ *  Omitted: the plain count (no verification fields). */
+export function authorRatings(votes, { verified, why = {} } = {}) {
+  const check = verified instanceof Set ? verified : null;
+  const vs = dedupeVotes(votes), by = new Map();
+  for (const v of vs) {
+    const a = authorOf(v); if (!a) continue;
+    const r = by.get(a) || { author: a, n: 0, sum: 0, proposals: new Set(), keys: new Set(), unverified: 0, uwhy: {} };
+    by.set(a, r);
+    if (check && !check.has(v.key)) { r.unverified++; const w = why[v.key] || 'unsigned'; r.uwhy[w] = (r.uwhy[w] || 0) + 1; continue; }
+    r.n++; r.sum += v.value; r.proposals.add(`${v.kind}|${v.branch}|${v.id}`); r.keys.add(v.key);
+  }
+  const cols = aggregateAll(vs);
+  return Object.fromEntries([...by.values()].sort((x, y) => x.author.localeCompare(y.author)).map(r => [r.author, {
+    author: r.author, score: ratingScore(r.n, r.sum), n: r.n, mean: r.n ? Math.round(r.sum / r.n * 100) / 100 : null,
+    proposals: r.proposals.size, versions: r.keys.size,
+    publishable: [...r.keys].filter(k => publishableFlag(cols[k])).length, rework: [...r.keys].filter(k => reviewFlag(cols[k])).length,
+    ...(verified === undefined ? {} : { verified: !!check }),
+    ...(check ? { unverified: r.unverified, ...(r.unverified ? { unverified_why: r.uwhy } : {}) } : {}) }]));
+}
+/** The rating of an author nobody voted on yet: the prior (50). */
+export const unratedAuthor = (a) => ({ author: a, score: ratingScore(0, 0), n: 0, mean: null, proposals: 0, versions: 0, publishable: 0, rework: 0 });
 /** { <key>: collection } for every key present. */
 export function aggregateAll(votes) {
   const vs = dedupeVotes(votes);
@@ -431,14 +466,25 @@ export function loadCollections(file = collectedFile()) {
   try { const s = JSON.parse(fs.readFileSync(file, 'utf8')); if (s && s.collections && typeof s.collections === 'object') return s; } catch {}
   return { version: 1, at: null, collections: {} };
 }
-export function saveCollections(votes, file = collectedFile(), now = new Date()) {
-  writeJsonAtomic(file, { version: 1, at: now.toISOString(), collections: aggregateAll(votes) });
+/** `rating` = authorRatings options ({ verified, why }); the file also says whether the ratings were verified. */
+export function saveCollections(votes, file = collectedFile(), now = new Date(), rating = {}) {
+  writeJsonAtomic(file, { version: 1, at: now.toISOString(), collections: aggregateAll(votes), ratings: authorRatings(votes, rating),
+    ...(rating.verified === undefined ? {} : { ratings_verified: rating.verified instanceof Set }) });
 }
 /** The collection of one def version (ref) from the cache: { n, mean, review, … } or the empty collection. */
 export function collectionOf(ref, profileFile = '') {
   let key; try { key = voteKey(normalizeTarget(ref)); } catch { return aggregate([]); }
   const a = loadCollections(collectedFile(profileFile)).collections[key];
   return a ? { ...a, review: reviewFlag(a), publishable: publishableFlag(a) } : aggregate([]);   // flags re-derived: never trust a cached flag
+}
+/** Author ratings as last collected: { <author>: rating }. */
+export function ratingsForUI(profileFile = '') {
+  const r = loadCollections(collectedFile(profileFile)).ratings;
+  return r && typeof r === 'object' ? r : {};
+}
+export function ratingOf(author, profileFile = '') {
+  const a = handleSlug(author); if (!a) return null;
+  return ratingsForUI(profileFile)[a] || unratedAuthor(a);
 }
 /** HUD summary: { <key>: { n, mean, positive, review, publishable, tags } }. */
 export function collectionsForUI(profileFile = '') {
@@ -485,7 +531,7 @@ export function pvHello(ctx = {}, { retry = true } = {}) {
   else if (retry) _phoneCollectOnce(ctx);   // phone: collect once per run even without a publish (the HUD shows the collections)
   const me = whoAmI({ ...ctx, create: false });
   return { kind: 'proposal_votes', mine, me: { voter: me.voter, nid: me.nid, handles: me.handles }, publish: publishMode(),
-    collections: collectionsForUI(ctx.profileFile),
+    collections: collectionsForUI(ctx.profileFile), ratings: ratingsForUI(ctx.profileFile), my_author: handleSlug(ctx.team) || null,
     limits: { min: VALUE_MIN, max: VALUE_MAX, comment_max: COMMENT_MAX, review_min_votes: REVIEW_MIN_VOTES, review_mean_max: REVIEW_MEAN_MAX,
       publish_min_votes: PUBLISH_MIN_VOTES, publish_positive_share: PUBLISH_POSITIVE_SHARE }, tags: TAGS.map(id => ({ id, label: TAG_LABELS[id] })) };
 }

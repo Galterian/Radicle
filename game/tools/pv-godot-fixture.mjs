@@ -1,5 +1,6 @@
 // Oracle for godot/tools/pv_check.gd (proposal votes, Godot HUD parity of js/proposal_vote_ui.js, 2026-11-28):
-// runs the browser's pure helpers (normalizeSource, pvKey, pvIsMine, handleSlug, flags, topTags, normalizeTags) on a
+// runs the browser's pure helpers (normalizeSource, pvKey, pvIsMine, handleSlug, flags, topTags, normalizeTags,
+// ratingScore / authorRatingOf / authorLine — the author rating, 2026-11-28) on a
 // fixed fixture and writes cases + expected answers as JSON; pv_check.gd recomputes them with ProposalVotes.gd.
 //   node tools/pv-godot-fixture.mjs [out.json]   (default: stdout)
 import fs from 'node:fs';
@@ -28,6 +29,15 @@ const cols = [{ n: 9, mean: 3, positive: 9 }, { n: 10, mean: 2, positive: 7 }, {
 const tagSets = [{ weak: 2, fun: 5, overpowered: 2, buggy: 1 }, { creative: 1, fun: 1, weak: 0 }, {}];
 const tagLists = [[' Weak', 'bogus', 'fun', 'weak'], ['CREATIVE', 'too_simple'], []];
 const slugs = ['Ána', 'P-Larkin', 'Moon Guard', '--x__y--', 'Zoë Čapek'];
+const scores = [[0, 0], [10, 60], [1, 6], [10, -60], [3, -18], [25, 40], [7, 5], [2, 3]];
+const ratingSets = { ana: { author: 'ana', score: 75, n: 10, mean: 6, proposals: 2, versions: 3, publishable: 1, rework: 0 },
+  'p-larkin': { author: 'p-larkin', score: 55, n: 1, mean: 6, proposals: 1, versions: 1, publishable: 0, rework: 1 },
+  bo: { author: 'bo', score: 23, n: 14, mean: -3.2, proposals: 4, versions: 6, publishable: 0, rework: 2 },
+  // verification (2026-11-29): votes on unsigned / foreign-signed versions not counted; no Profiles repo → unverified
+  cy: { author: 'cy', score: 58, n: 4, mean: 4, proposals: 1, versions: 1, publishable: 0, rework: 0, verified: true, unverified: 3, unverified_why: { foreign: 2, unsigned: 1 } },
+  dee: { author: 'dee', score: 50, n: 0, mean: null, proposals: 0, versions: 0, publishable: 0, rework: 0, verified: true, unverified: 1, unverified_why: { unsigned: 1 } },
+  eve: { author: 'eve', score: 63, n: 5, mean: 3.2, proposals: 2, versions: 2, publishable: 0, rework: 0, verified: false } };
+const whos = ['ana', 'P-Larkin', 'bo', 'Moon Guard', 'zed', 'cy', 'dee', 'eve'];
 const out = {
   sources: refs.map(r => { const n = ES.normalizeSource(r); return { ref: r, norm: pick(n), key: n ? UI.pvKey(n) : null }; }),
   mine: refs.map(r => ES.normalizeSource(r)).filter(Boolean).map(src => ({ src, me, mine: UI.pvIsMine(src, me) })),
@@ -35,6 +45,9 @@ const out = {
   top: tagSets.map(t => ({ tags: t, top: UI.topTags(t) })),
   norm_tags: tagLists.map(l => ({ in: l, out: UI.normalizeTags(l) })),
   slugs: slugs.map(s => ({ in: s, out: UI.handleSlug(s) })),
+  ratings: { prior: [UI.RATING_PRIOR_VOTES, UI.RATING_PRIOR_MEAN], star: UI.AUTHOR_STAR, new_author: UI.NEW_AUTHOR_TEXT, unverified: UI.UNVERIFIED_TEXT, sets: ratingSets,
+    scores: scores.map(([n, sum]) => ({ n, sum, score: UI.ratingScore(n, sum) })),
+    lines: whos.map(who => { const rating = UI.authorRatingOf(who, ratingSets); return { who, rating, line: UI.authorLine(who, rating) }; }) },
   texts: { rework: UI.REWORK_TEXT, publishable: UI.PUBLISHABLE_TEXT, tags: UI.TAGS, tag_labels: UI.TAG_LABELS,
     limits: [UI.VALUE_MIN, UI.VALUE_MAX, UI.COMMENT_MAX, UI.REVIEW_MIN_VOTES, UI.REVIEW_MEAN_MAX, UI.PUBLISH_MIN_VOTES, UI.PUBLISH_POSITIVE_SHARE] },
 };

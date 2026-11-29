@@ -115,7 +115,7 @@ const POWER_HINTS = [
 ];
 // These names always get their power (user ruling 2026-11-12): temples mend, schools teach.
 const POWER_ALWAYS = [[/temple/i, 'mend'], [/universit|school|academ|college|library/i, 'learn']];
-export const DUNGEON = /dungeon|lair|cave|crypt|catacomb|cavern|grotto|\bden\b/i;
+export const DUNGEON = /dungeon|lair|cave|crypt|catacomb|cavern|grotto|\bden\b|hive|\bnest\b|burrow|warren/i;   // + hive / nest / burrow / warren: the dens (js/dens.js, 2026-11-29)
 export const DUNGEON_REARM_TURNS = 5;
 export const LEARN_REARM_TURNS = 60;   // a school teaches once, then is explored for 60 turns
 const POWER_WEIGHTS = [['skill', 18], ['stance', 12], ['mend', 14], ['teleport', 10], ['walls', 9], ['explore', 10], ['draw', 9], ['fortress', 10]];

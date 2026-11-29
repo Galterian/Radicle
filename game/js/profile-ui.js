@@ -293,7 +293,8 @@ export const assetUrl = (p) => p ? `/${String(p).replace(/\\/g, '/').replace(/^\
 const S = { profile: null, limits: DEFAULT_LIMITS, catalog: null, error: null, busy: false, body: null, sync: null,
   // Dimensions section: GET /api/dimensions items (null = loading), its error, "show more"; saved dims (GET /api/dimensions/local).
   dims: null, dimsError: null, dimsAll: false, dimsLoading: false, local: [], dimName: null, teamCount: null, teamTier: 'strong',
-  editor: undefined };   // GET /rules/api/editor/session (undefined = checking, null = unavailable)
+  editor: undefined,   // GET /rules/api/editor/session (undefined = checking, null = unavailable)
+  rating: null };      // my team's author rating (GET /api/profile/rating)
 const DIMS_SHOWN = 10, DOORS_SHOWN = 8, UNITS_SHOWN = 10;
 
 function h(tag, props = {}, ...kids) {
@@ -331,7 +332,36 @@ async function reloadProfile() {
   S.profile = out.profile || { team_name: '', team_order: [], characters: [] };
   S.limits = { ...DEFAULT_LIMITS, ...(out.limits || {}) };
   S.error = null;
+  loadRating();
   return S.profile;
+}
+// "Your author rating" (user 2026-11-28): GET /api/profile/rating → { team, rating, authors } (profile.mjs), in the
+// background; an older peer without the route just shows nothing.
+function loadRating() {
+  api('GET', '/api/profile/rating').then(r => { S.rating = r?.rating || null; }).catch(() => { S.rating = null; })
+    .then(() => { const el = document.getElementById('pp-rating'); if (el) renderRating(el); });
+}
+const _plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** The profile's author-rating line: { text, why } for a rating { score, n, proposals, publishable, rework }, or null. */
+export function ratingSummary(r) {
+  if (!r || typeof r !== 'object') return null;
+  const n = r.n | 0, score = Number.isFinite(r.score) ? r.score : 50;
+  const unv = r.verified === false ? ' unverified' : '', u = r.unverified | 0;
+  return {
+    text: n ? `Your author rating ★${score}${unv} — ${_plural(n, 'vote')} on ${_plural(r.proposals | 0, 'proposal')}, ${r.publishable | 0} publishable, ${r.rework | 0} needing rework`
+      : `Your author rating ★${score} new author${unv} — no test votes on your proposals yet`,
+    why: "It comes from other players' test votes on your proposals, and everyone sees it next to your work."
+      + (u ? ` ${_plural(u, 'vote')} on proposals not signed by your team's own devices are not counted.` : '')
+      + (unv ? " Unverified: this device has no copy of the chaosD6-Profiles team list yet, so the signatures could not be checked." : ''),
+  };
+}
+function renderRating(el) {
+  el.replaceChildren();
+  const r = ratingSummary(S.rating);
+  if (!r) { el.hidden = true; return; }
+  el.hidden = false;
+  el.append(h('span', { text: r.text, style: 'color:#ffd77b' }), ' ', h('span', { text: r.why, style: 'opacity:.8' }));
+  el.title = 'score 0..100: −6 votes → 0, 0 → 50, +6 → 100; a few votes move it a little, many votes a lot (10 neutral votes are added to every author)';
 }
 async function getCatalog() {
   if (!S.catalog) S.catalog = await api('GET', '/api/profile/catalog');
@@ -495,6 +525,9 @@ function renderPanel() {
     root.append(h('div', { class: 'pp-status', text: has
       ? `${team ? `${team} team` : 'No team name yet'} · ${chars.length} character${chars.length === 1 ? '' : 's'} · top: ${top.name} (joins on links)`
       : 'No characters yet — create one to play as yourself.' }));
+    const ratingEl = h('div', { id: 'pp-rating', class: 'pp-status pp-rating' });
+    root.append(ratingEl);
+    renderRating(ratingEl);
     // Cards won from kills, until the player opens them in the editor.
     const fresh = chars.filter(c => newCards(c));
     // The team's own published custom card (rules editor → Generate, gen-api.mjs): one glowing line per new type.

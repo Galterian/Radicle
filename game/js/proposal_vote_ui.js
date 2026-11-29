@@ -7,7 +7,10 @@
 // WS (peer.mjs, PV hunks of tools/out/_pv_hunks.py):
 //   → { kind: 'proposal_vote', ref, value, comment, tags }
 //   ← { kind: 'proposal_vote_saved', ok, key, mine?, error?, code? }
-//   ← { kind: 'proposal_votes', mine, me, collections, limits, publish, tags: [{id,label}] }   (on hello, and again after each publish run)
+//   ← { kind: 'proposal_votes', mine, me, collections, ratings, my_author, limits, publish, tags: [{id,label}] }   (on hello, and again after each publish run)
+// User 2026-11-28 (author rating): every vote control names its author — "by <team> ★<score>" (score 0..100 from every
+// test vote on all that team's proposals, proposal-votes.mjs authorRatings; unrated "★50 new author") with a tooltip
+// "<n> votes on <p> proposals, <k> publishable, <r> needing rework".
 // User answers 2026-11-28: every vote may carry TAGS (toggle chips; any kind); ⚑ review now means NEEDS REWORK — that
 // version is not playable until its author pushes a new one (0 votes again); ✓ PUBLISHABLE = n ≥ 10 and > 60 % positive.
 //
@@ -28,6 +31,11 @@ import { effectSource, normalizeSource, sourceBadgeHtml, setEffectSource } from 
 export const VALUE_MIN = -6, VALUE_MAX = 6, COMMENT_MAX = 500;   // mirror of game/proposal-votes.mjs (the peer re-validates)
 export const REVIEW_MIN_VOTES = 10, REVIEW_MEAN_MAX = -3;
 export const PUBLISH_MIN_VOTES = 10, PUBLISH_POSITIVE_SHARE = 0.6;
+// Author rating: mirror of proposal-votes.mjs RATING_PRIOR_* / ratingScore (a Bayesian mean shown 0..100; checked
+// identical by tools/proposal-votes-check.mjs). The peer computes the ratings; this only formats / fills the unrated.
+export const RATING_PRIOR_VOTES = 10, RATING_PRIOR_MEAN = 0;
+export const ratingScore = (n, sum) => Math.round((((sum + RATING_PRIOR_MEAN * RATING_PRIOR_VOTES) / ((n | 0) + RATING_PRIOR_VOTES)) - VALUE_MIN) / (VALUE_MAX - VALUE_MIN) * 100);
+export const AUTHOR_STAR = '★', NEW_AUTHOR_TEXT = 'new author', UNVERIFIED_TEXT = 'unverified';
 // Fallback copy of proposal-votes.mjs TAGS / TAG_LABELS (the hello's `tags` wins when present).
 export const TAGS = Object.freeze(['overpowered', 'weak', 'too_simple', 'out_of_theme', 'duplicate', 'confusing', 'buggy', 'fun', 'well_themed', 'creative']);
 export const TAG_LABELS = Object.freeze({ overpowered: 'Overpowered', weak: 'Weak', too_simple: 'Too simple', out_of_theme: 'Too out of theme',
@@ -53,6 +61,35 @@ export function pvIsMine(src, me) {
   const who = /^players\/([^/]+)\//.exec(String(src.branch || ''))?.[1] || null;
   return [who, src.author].some(a => a && (ids.has(a) || hs.has(handleSlug(a))));
 }
+const _plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** The rating of author `who` (a branch's <who> / a team name) in `ratings` ({ <slug>: rating }), else the unrated prior. */
+export function authorRatingOf(who, ratings = {}) {
+  const a = handleSlug(who); if (!a) return null;
+  const r = ratings && typeof ratings === 'object' ? ratings[a] : null;
+  return r && typeof r === 'object' ? r : { author: a, score: ratingScore(0, 0), n: 0, mean: null, proposals: 0, versions: 0, publishable: 0, rework: 0 };
+}
+/** The verification note of a rating's tooltip (user 2026-11-29: only proposals signed by the team's own devices count),
+ *  '' when there is nothing to say. Mirrored by editor/author.js, js/profile-ui.js, godot ProposalVotes.gd. */
+export function ratingVerifyNote(r) {
+  if (!r || typeof r !== 'object') return '';
+  const parts = [];
+  if (r.verified === false) parts.push("unverified: this device has no copy of the chaosD6-Profiles team list yet, so the proposals' signatures could not be checked");
+  const u = r.unverified | 0;
+  if (u) parts.push(`${_plural(u, 'vote')} on unsigned/foreign-signed proposals not counted`);
+  return parts.length ? ` — ${parts.join('; ')}` : '';
+}
+/** "by <who> ★<score>" (+ " new author" when nobody voted yet, + " unverified" when the signatures could not be checked)
+ *  and its tooltip; who as written on the branch. */
+export function authorLine(who, rating) {
+  if (!who) return null;
+  const r = rating || authorRatingOf(who), n = r.n | 0;
+  const score = Number.isFinite(r.score) ? r.score : ratingScore(0, 0);
+  return {
+    text: `by ${who} ${AUTHOR_STAR}${score}${n ? '' : ` ${NEW_AUTHOR_TEXT}`}${r.verified === false ? ` ${UNVERIFIED_TEXT}` : ''}`,
+    title: (n ? `${_plural(n, 'vote')} on ${_plural(r.proposals | 0, 'proposal')}, ${r.publishable | 0} publishable, ${r.rework | 0} needing rework — the author rating (0..100) comes from every player's test votes on this team's proposals`
+      : `no test votes on ${who}'s proposals yet — every author starts at ${ratingScore(0, 0)}`) + ratingVerifyNote(r),
+  };
+}
 export const reviewFlag = (c) => !!c && (c.n | 0) >= REVIEW_MIN_VOTES && typeof c.mean === 'number' && c.mean <= REVIEW_MEAN_MAX;
 export const needsRework = reviewFlag;
 export const publishableFlag = (c) => !!c && (c.n | 0) >= PUBLISH_MIN_VOTES && Number.isFinite(c.positive) && c.positive / c.n > PUBLISH_POSITIVE_SHARE && !reviewFlag(c);
@@ -73,6 +110,12 @@ const _seen = new Map();      // key → { src, name, first_at }
 let _mine = {};               // key → { value, comment, tags, at, pub, pub_error? }
 let _me = null;               // { voter, nid, handles } from hello
 let _collections = {};        // key → { n, mean, positive, review, publishable, tags: {tag: count} }
+let _ratings = {};            // author slug → { author, score, n, mean, proposals, versions, publishable, rework } (hello)
+let _myAuthor = null;         // my team's slug (hello my_author)
+/** My own author rating (hello my_author + ratings), or null before the hello / without a team. */
+export const pvMyRating = () => (_myAuthor ? authorRatingOf(_myAuthor, _ratings) : null);
+/** The author line of a normalized source (null for a built-in). */
+export const pvAuthorLine = (src) => { const who = /^players\/([^/]+)\//.exec(String(src?.branch || ''))?.[1]; return who ? authorLine(who, authorRatingOf(who, _ratings)) : null; };
 let _helloAt = 0, _initAt = 0;
 const _own = new Set();       // keys the peer refused as my own (code 'author')
 const _status = new Map();    // key → { ok, text }
@@ -117,6 +160,7 @@ function _injectStyle() {
 .pv-pub-pending{color:#ffc46b}.pv-pub-published{color:#7bff9b}
 .pv-review{color:#ff9b5b;font-weight:bold;margin-left:4px}
 .pv-publishable{color:#7bff9b;font-weight:bold;margin-left:4px}
+.pv-author{display:block;font-size:11px;color:#ffd77b;margin-top:1px}
 .pv-toptags{display:block;font-size:11px;opacity:.85;margin-top:2px}
 .pv-tags{display:flex;flex-wrap:wrap;gap:3px;margin-top:4px}
 .pv-tag{padding:1px 7px;border-radius:10px;border:1px solid #555;background:#1d1b2e;color:#cfc8ff;font:11px sans-serif;cursor:pointer}
@@ -136,6 +180,8 @@ export function voteControl(src, { name = '', extra = [] } = {}) {
   const nm = document.createElement('span'); nm.className = 'pv-name'; nm.textContent = name || src.name || src.id;
   head.append(nm);
   head.insertAdjacentHTML('beforeend', sourceBadgeHtml(src, { compact: true }));   // escaped in effect_source.js
+  const al = pvAuthorLine(src);
+  if (al) { const a = document.createElement('span'); a.className = 'pv-author'; a.textContent = al.text; a.title = al.title; head.append(a); }
   const col = key ? _collections[key] : null;
   if (col && col.n) {
     const c = document.createElement('span'); c.className = 'pv-mine'; c.textContent = ` · players ${col.mean > 0 ? '+' : ''}${col.mean} (${col.n})`;
@@ -237,7 +283,7 @@ function _render(force = false) {
   _btn.title = pending ? `${pending} player-made card(s) you are testing still need your vote` : 'player-made cards you tested — your votes';
   if (_panel.hidden) return;
   // Rebuild only when the list / my votes / statuses change (keeps slider + comment edits alive).
-  const sig = JSON.stringify([keys, _mine, [..._status], _collections]);
+  const sig = JSON.stringify([keys, _mine, [..._status], _collections, _ratings]);
   if (!force && sig === _sig) return;
   if (!force && _panel.contains(document.activeElement)) return;   // do not yank a control the player is using
   _sig = sig;
@@ -271,6 +317,8 @@ export function pvOnMessage(m) {
   if (!m) return;
   if (m.kind === 'proposal_votes') {
     _mine = m.mine || {}; _me = m.me || _me; _collections = m.collections || _collections; _helloAt = Date.now();
+    if (m.ratings && typeof m.ratings === 'object') _ratings = m.ratings;
+    if (m.my_author !== undefined) _myAuthor = m.my_author || null;
     if (Array.isArray(m.tags) && m.tags.length) {
       const tl = m.tags.map(t => (typeof t === 'string' ? { id: t } : t)).filter(t => t && /^[a-z0-9_]{1,40}$/.test(String(t.id || '')))
         .map(t => ({ id: String(t.id), label: String(t.label || TAG_LABELS[t.id] || t.id).slice(0, 60) }));

@@ -16,10 +16,14 @@
 import { villageResidents, villageWanderers, villagesNear, compass, villageCatalog, personName, villageTemplate } from './js/villages.js';
 
 const dist = (a, b) => (Math.abs(a.q - b.q) + Math.abs(a.r - b.r) + Math.abs(a.q + a.r - b.q - b.r)) / 2;
-export const ROLE_PRIORITY = { dragon: -0.5, quest_giver: 0, storyteller: 1, trader: 2, builder: 3, engineer: 3.5, diplomat: 3.7, siege: 3.8, smith: 4, wizard: 5, mercenary: 6, guard: 7, healer: 8, fighter: 8.5, villager: 9, wanderer: 10 };   // + diplomat, fighter (2026-11-25)   // the builder before the guards: it is for hire (2026-11-24); the dragon always out, the engineer for hire too (2026-11-25)
+// The village roster in slot order (user 2026-11-29: 11 units, roles merged into one NPC each): 1 the gate unit (post
+// "gate", ranked first by activeUnits), 2 the dragon, 3 quest giver + guard, 4 storyteller + healer, 5 trader + diplomat,
+// 6 builder (+ mason), 7 engineer, 8 wizard, 9 smith, 10 mercenary, 11 the wanderer (out in the land). The siege
+// engines (only at war / under attack) after them; the absorbed roles and the dropped fighters (outposts keep theirs) last.
+export const ROLE_PRIORITY = { guard: 0, dragon: 1, quest_giver: 2, storyteller: 3, trader: 4, builder: 5, engineer: 6, wizard: 7, smith: 8, mercenary: 9, wanderer: 10, siege: 10.5, healer: 11, diplomat: 11.2, fighter: 11.5, villager: 12 };
 export const MAX_PRODUCED = 64;   // safety bound on the production timeline
 
-export const RESPAWN_TURNS = 20, FIGHTER_RESPAWN_TURNS = 50;
+export const RESPAWN_TURNS = 20, FIGHTER_RESPAWN_TURNS = 50;   // fighters: the outposts' (a full village has none since 2026-11-29)
 export const respawnDelay = (npc) => npc?.role === 'fighter' ? FIGHTER_RESPAWN_TURNS : RESPAWN_TURNS;
 // The resident slot label of a unit label: '<vid>_r3_g2' → '<vid>_r3' (a follower's '<label>_f' too).
 export const homeLabel = (label) => String(label || '').replace(/_f$/, '').replace(/_g\d+$/, '');
@@ -48,7 +52,8 @@ export function villageUnits(seed, v, { turn, founded, gone = new Map(), broken 
       if (g === undefined) { events.push({ ...r0, label, born, kind: 'resident', life, ...(life ? { name: personName(seed, v, `${r0.label}_g${life}`, r0.npc) } : {}) }); break; }
       const site = rebirthSite(v, r0.npc);
       if (!Number.isFinite(g) || !site || broken.has(`${site.q},${site.r}`)) break;   // waits for its building (or never)
-      const next = g + respawnDelay(cat.npcs[r0.npc]);
+      // a raider who fell on a raid (R6, 2026-11-29: `vgone:` { raid }): ready RAID_RESPAWN_TURNS (50) later
+      const next = g + (gone instanceof Map && gone.delays?.get(label) || respawnDelay(cat.npcs[r0.npc]));
       if (next > turn) break;
       life = n + 1; label = `${r0.label}_g${life}`; born = next;
     }
@@ -81,6 +86,41 @@ export function activeUnits(units, max) {
   return [...units].sort((a, b) => rank(a) - rank(b) || a.born - b.born || (a.label < b.label ? -1 : 1)).slice(0, Math.max(0, max));
 }
 export const wanderersOf = (seed, v, gone = new Set()) => villageWanderers(seed, v).filter(w => !gone.has(w.label));
+
+// Is a village ATTACKED right now (user 2026-11-29: its catapults / ballista roll out, its dragon roars)? Pure: the
+// live snapshots and the world-edit ledger every peer has. → { why, by } or null. Its threat area: the threat radius
+// around the centre, at least 3 hexes past the wall. Attacked when, in that area, stands
+//   a wild monster  ·  a hero (or a unit of one) a villager of it is hostile to (its hostile_to_csv)  ·  a villager
+//   of a village at war with it (`war(vidA, vidB)`, js/villages.js atWar)
+// or when one of its people was hurt / killed or its wall rammed or a tower hit in the last 2 turns (`vhit:` / `vgone:` / `vwall:` / `vtwr:`
+// edits naming it; `at` = the global action, 3 a turn).
+export const ATTACK_MEMORY_TURNS = 2;
+export function villageAttack(v, peers, edits, { turn = 0, war = null } = {}) {
+  if (!v) return null;
+  const threat = Math.max(v.reputation?.threat_radius ?? v.clear_radius ?? 9, (v.wall?.radius ?? v.radius ?? 0) + 3);
+  const near = (p) => Number.isInteger(p?.tile_q) && (p.life ?? 1) > 0 && dist({ q: p.tile_q, r: p.tile_r }, v) <= threat;
+  const live = (peers || []).filter(near);
+  const hostile = new Set();
+  for (const p of peers || []) if (isVillagerSnap(p) && p.village_id === v.id) for (const h of String(p.hostile_to_csv || '').split(',')) if (h) hostile.add(h);
+  for (const p of [...live].sort((a, b) => (a.peer_id < b.peer_id ? -1 : 1))) {
+    if (isWildMonsterSnap(p)) return { why: 'monster', by: p.name || p.creature_id || 'a monster' };
+    if ([p.peer_id, p.owner_peer_id, p.shadow_of].some(k => k && hostile.has(k))) return { why: 'hostile', by: p.name || p.peer_id };
+    if (isVillagerSnap(p) && p.village_id !== v.id && war && war(v.id, p.village_id)) return { why: 'war', by: p.name || p.village_id };
+  }
+  for (const e of edits || []) {
+    const id = String(e?.id || '');
+    if (e?.v !== v.id || !/^v(hit|gone|wall|twr):/.test(id)) continue;
+    if (id.startsWith('vgone:') && e.raid) continue;   // a raider who fell far away on a raid is no attack on the village
+    const t = Number.isInteger(e.turn) ? e.turn : Math.floor((e.at ?? -99) / 3);
+    if (t >= turn - ATTACK_MEMORY_TURNS) return { why: id.startsWith('vwall:') ? 'wall' : id.startsWith('vtwr:') ? 'tower' : id.startsWith('vgone:') ? 'killed' : 'hit', by: e.by || '' };
+  }
+  return null;
+}
+// The posted siege engines walk out only for a war party (the village is at war with a village found) or while the
+// village is attacked (user 2026-11-29) — not always.
+export const siegeWanted = (atWarNow, attack) => !!atWarNow || !!attack;
+// Within this many hexes of an attacked village a hero hears its dragon roar (user 2026-11-29).
+export const ROAR_RADIUS = 100;
 
 // A line of an NPC: `kind` (greet / quest / thanks / lore / warn) rotated by `n`, placeholders filled from `vars`.
 export function npcLine(npc, kind, n, vars = {}) {

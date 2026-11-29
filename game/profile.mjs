@@ -32,7 +32,7 @@ import { playableEffects, EFFECT_RULES, builtinEffectCatalog } from './effects.m
 import { fancyLabel } from './js/names.js';
 import { readCollection } from './defs-collection.mjs';
 import { SKILLS_IMPLEMENTED, NEGATING_SKILLS, TRANCE, builtinSkillCatalog } from './skills.mjs';   // S1; skill isolation: + builtinSkillCatalog
-import { collectionOf } from './proposal-votes.mjs';   // a met / custom proposal whose votes say "needs rework" is not offered (2026-11-28)
+import { collectionOf, ratingOf, ratingsForUI } from './proposal-votes.mjs';   // a met / custom proposal whose votes say "needs rework" is not offered (2026-11-28)
 
 // S1: the skills the resolver plays, the negating ones and Battle Trance come from skills.mjs (SKILL_RULES).
 export const PROFILE_SKILLS = [...SKILLS_IMPLEMENTED];
@@ -486,6 +486,8 @@ export async function handleProfileApi(req, res, urlPath, { file = profilePath()
     const cat = loadCatalog(dataDir);
     const m = req.method;
     if (m === 'GET' && urlPath === '/api/profile') return send(200, { profile: loadProfile(file), limits: LIMITS, file }), true;
+    // my team's author rating (user 2026-11-28) + every author's, as last collected from the public votes
+    if (m === 'GET' && urlPath === '/api/profile/rating') { const p = loadProfile(file); return send(200, { team: p.team_name || '', rating: p.team_name ? ratingOf(p.team_name, file) : null, authors: ratingsForUI(file) }), true; }
     if (m === 'GET' && urlPath === '/api/profile/catalog') return send(200, catalogForUI(cat, loadProfile(file), { file })), true;
     if (m === 'POST' && urlPath === '/api/profile/draft') return send(200, { character: newDraft(cat, loadProfile(file)) }), true;
     if (m === 'POST' && urlPath === '/api/profile/characters') { const b = await readBody(req); return send(200, { profile: updateProfile(p => createCharacter(p, b.character, cat, { file }), file) }), true; }

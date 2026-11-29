@@ -30,6 +30,7 @@ body { display: flex; flex-direction: column; }
 .pill { background: #1a2130; color: #c9d4e3; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pill.phase { background: #3a2c66; color: #e0d7ff; }
 .pill.village { background: #33291a; color: #f0dcb0; cursor: pointer; }   /* the nearest village (2026-11-25) */
+.pill.raid { background: #3a1d1d; color: #f4c8b8; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* R6 raid status (2026-11-29) */
 .pill.timer { background: #2a1a1a; color: #ffb0b0; min-width: 56px; text-align: center; }
 
 /* Two columns, two rows. The side panel is a single grid cell that spans
@@ -882,7 +883,7 @@ html.mobile #hud .pill.timer { color: #ffb0b0; font-weight: 600; }
 /* Telemetry pill (RAM · hexes held · share) — tappable even though the mobile HUD passes taps through. */
 .pill.telem { cursor: pointer; color: #9fd3ff; white-space: nowrap; }
 html.mobile #hud .pill.telem { pointer-events: auto; color: #9fd3ff; }
-#telem-pop { position: fixed; z-index: 60; max-width: min(300px, 92vw); padding: 6px 8px; background: #0f131bf2; color: #c9d4e3; border: 1px solid #2a3550; border-radius: 6px; font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; box-shadow: 0 4px 14px #000a; }
+#telem-pop { position: fixed; z-index: 60; max-width: min(360px, 96vw); max-height: 60vh; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; -webkit-overflow-scrolling: touch; scrollbar-width: thin; padding: 6px 8px; background: #0f131bf2; color: #c9d4e3; border: 1px solid #2a3550; border-radius: 6px; font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; box-shadow: 0 4px 14px #000a; }
 #telem-pop[hidden] { display: none; }
 #telem-pop .tp-opt { display: block; margin-top: 4px; white-space: normal; cursor: pointer; }
 

@@ -104,6 +104,28 @@ let uid = 0;
 const nextId = (p) => `au-${p}-${++uid}`;
 
 /** Team name → the id infix: teamSlug (profile-auth) lowered, '-' → '_' ("Gold-Team" → "gold_team"). */
+// Author rating (user 2026-11-28): a team's score 0..100 from every player's test votes on all its proposals
+// (game/proposal-votes.mjs authorRatings; the node sends it: definitions/mine my_rating, GET proposals author_rating).
+// Same words as the game HUD (js/proposal_vote_ui.js authorLine).
+const _plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** { text: "by <who> ★<score>[ new author]", title } for a rating { score, n, proposals, publishable, rework }. */
+export function authorRatingText(who, r) {
+  const n = (r && r.n) | 0, score = r && Number.isFinite(r.score) ? r.score : 50;
+  return {
+    text: `${who ? `by ${who} ` : ''}★${score}${n ? '' : ' new author'}${r && r.verified === false ? ' unverified' : ''}`,
+    title: (n ? `${_plural(n, 'vote')} on ${_plural(r.proposals | 0, 'proposal')}, ${r.publishable | 0} publishable, ${r.rework | 0} needing rework — the author rating (0..100) comes from every player's test votes on this team's proposals`
+      : `no test votes on ${who ? `${who}'s` : 'these'} proposals yet — every author starts at 50`) + ratingVerifyNote(r),
+  };
+}
+/** = js/proposal_vote_ui.js ratingVerifyNote (user 2026-11-29: only proposals signed by the team's own devices count). */
+export function ratingVerifyNote(r) {
+  if (!r || typeof r !== 'object') return '';
+  const parts = [];
+  if (r.verified === false) parts.push("unverified: this device has no copy of the chaosD6-Profiles team list yet, so the proposals' signatures could not be checked");
+  const u = r.unverified | 0;
+  if (u) parts.push(`${_plural(u, 'vote')} on unsigned/foreign-signed proposals not counted`);
+  return parts.length ? ` — ${parts.join('; ')}` : '';
+}
 export function idSlug(team) {
   return String(team || '').normalize('NFKD').replace(/[^\x20-\x7e]/g, '').trim().toLowerCase()
     .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'team';
@@ -757,10 +779,19 @@ async function openFork(c, entry) {
 async function openMine() {
   if (!loggedIn()) return signInPane();
   const list = h('div', { class: 'au-list' });
+  const myRating = h('div', { class: 'au-meta au-rating' });
   const reload = h('button', { class: 'au-btn', type: 'button', text: 'Reload' });
   const load = () => busy(reload, async () => {
     const r = await C.api('definitions/mine');
     const items = Array.isArray(r) ? r : [].concat((r && (r.definitions || r.items || r.mine)) || []);
+    // my author rating at the top (user 2026-11-28): what the other players see next to every proposal of my team
+    clear(myRating);
+    if (r && r.my_rating) {
+      const mr = r.my_rating, n = mr.n | 0;
+      add(myRating, [h('b', { text: `Your author rating ${authorRatingText('', mr).text}` }),
+        h('span', { text: (n ? ` — ${_plural(n, 'vote')} on ${_plural(mr.proposals | 0, 'proposal')}, ${mr.publishable | 0} publishable, ${mr.rework | 0} needing rework` : ' — no test votes on your proposals yet') + ratingVerifyNote(mr) + '.' }),
+        h('div', { class: 'au-hint', text: "It comes from other players' test votes on your proposals, and everyone sees it next to your work." })]);
+    }
     clear(list);
     if (!items.length) list.appendChild(h('div', { class: 'au-hint', text: `${teamName()} has not published any definitions yet.` }));
     for (const it of items) list.appendChild(mineItem(it));
@@ -818,7 +849,7 @@ async function openMine() {
   await load();
   return pane(`${teamName()}'s definitions`, [
     h('p', { class: 'au-hint', text: `Skills, effects, classes and GameModels (NPCs, buildings, monsters) ${teamName()} committed on its players/${team().slug || '<team>'}/… branches, with the players' votes on each version. With at least 10 votes and more than 60 % of them positive a version is publishable: "Publish to main" merges it (a delegate of the repo) or opens a patch for the maintainer.` }),
-    list, h('div', { class: 'au-bar' }, reload,
+    myRating, list, h('div', { class: 'au-bar' }, reload,
       h('button', { class: 'au-btn', type: 'button', text: 'New …', title: 'New skill, effect or class', onclick: () => C.navigate('#/new/') })),
   ]);
 }

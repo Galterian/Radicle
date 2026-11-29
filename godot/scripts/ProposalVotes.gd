@@ -9,7 +9,12 @@ extends Control
 ## WS (same messages as the browser, NetBridge.message_received → on_message / send_requested → NetBridge.send_cmd):
 ##   → { kind: 'proposal_vote', ref, value, comment, tags }
 ##   ← { kind: 'proposal_vote_saved', ok, key, mine?, error?, code? }
-##   ← { kind: 'proposal_votes', mine, me, collections, limits, publish, tags: [{id,label}] }  (hello / after a publish)
+##   ← { kind: 'proposal_votes', mine, me, collections, ratings, my_author, limits, publish, tags: [{id,label}] }  (hello / after a publish)
+## Author rating (user 2026-11-28): every vote control names its author "by <team> ★<score>" like the browser — the
+## bundled font has no ★, so the panel DRAWS the star (author_row: "by <team> " + a drawn star icon + "<score>", 2026-11-29)
+## — score 0..100 over every test vote on all that team's proposals (proposal-votes.mjs authorRatings), unrated
+## "★50 new author", " unverified" when the signatures could not be checked; tooltip "<n> votes on <p> proposals, …"
+## (+ the verification note: only proposals signed by the team's own devices count, user 2026-11-29).
 ##   ← { kind: 'effect_source' | 'skill_source' | 'class_source', event, ref }   (a foreign def learned / shared)
 ##   → { kind: 'gm_met', id, name, ref }   (a GameModels proposal in sight: kept in my profile)
 ##
@@ -51,6 +56,13 @@ const REPOS := {"effect": "chaosD6-Effects", "skill": "chaosD6-Skills", "class":
 const KINDS := ["effect", "skill", "class", "gamemodels"]
 const VERDICT_ALIAS := {"ok": "ok", "pass": "ok", "nerf": "nerf", "nerfed": "nerf", "boost": "boost", "boosted": "boost", "buff": "boost", "reject": "reject", "rejected": "reject"}
 const VERDICT_LABEL := {"ok": "ok", "nerf": "nerfed", "boost": "boosted", "reject": "rejected"}
+# author rating: mirror of proposal-votes.mjs / proposal_vote_ui.js (RATING_PRIOR_*, ratingScore, authorLine)
+const RATING_PRIOR_VOTES := 10
+const RATING_PRIOR_MEAN := 0
+const AUTHOR_STAR := "★"             # browser '★' — never shown as text (the font has none): author_row draws it
+const UNVERIFIED_TEXT := "unverified"
+const STAR_COLOR := Color(1.0, 0.84, 0.48)
+const NEW_AUTHOR_TEXT := "new author"
 const PANEL_W := 340.0
 const POP_W := 360.0
 
@@ -67,6 +79,8 @@ var _order := 0
 var _mine: Dictionary = {}           # key -> { value, comment, tags, at, pub, pub_error? }
 var _me: Dictionary = {}             # { voter, nid, handles } from the hello
 var _collections: Dictionary = {}    # key -> { n, mean, positive, review, publishable, tags }
+var _ratings: Dictionary = {}        # author slug -> { author, score, n, mean, proposals, versions, publishable, rework }
+var _my_author := ""                 # my team's slug (hello my_author)
 var _own: Dictionary = {}            # keys the peer refused as my own (code 'author')
 var _status: Dictionary = {}         # key -> { ok, text }
 var _registry: Dictionary = {}       # catalog id -> normalized source (learned notices; effect_source.js registry)
@@ -357,6 +371,120 @@ static func publishable_flag(c: Variant) -> bool:
 	return n >= PUBLISH_MIN_VOTES and not is_nan(pos) and pos / n > PUBLISH_POSITIVE_SHARE and not review_flag(c)
 
 
+## proposal_vote_ui.js ratingScore: the Bayesian mean (RATING_PRIOR_VOTES votes of RATING_PRIOR_MEAN added) as 0..100.
+static func rating_score(n: int, sum: float) -> int:
+	var m := (sum + RATING_PRIOR_MEAN * RATING_PRIOR_VOTES) / float(n + RATING_PRIOR_VOTES)
+	return int(floor((m - VALUE_MIN) / float(VALUE_MAX - VALUE_MIN) * 100.0 + 0.5))   # Math.round
+
+
+## proposal_vote_ui.js authorRatingOf: `who`'s rating in `ratings` ({ slug: rating }), else the unrated prior; {} for no author.
+static func author_rating_of(who: String, ratings: Dictionary) -> Dictionary:
+	var a := handle_slug(who)
+	if a == "":
+		return {}
+	var r: Variant = ratings.get(a, null)
+	if typeof(r) == TYPE_DICTIONARY:
+		return r
+	return {"author": a, "score": rating_score(0, 0.0), "n": 0, "mean": null, "proposals": 0, "versions": 0, "publishable": 0, "rework": 0}
+
+
+static func _plural(n: int, w: String) -> String:
+	return "%d %s%s" % [n, w, "" if n == 1 else "s"]
+
+
+static func _int_of(d: Dictionary, k: String) -> int:
+	var v := _num(d, k)
+	return 0 if is_nan(v) else int(v)
+
+
+## verified: false = the ratings could not be checked against the team's devices (no chaosD6-Profiles copy).
+static func _unverified(r: Dictionary) -> bool:
+	var v: Variant = r.get("verified", null)
+	return typeof(v) == TYPE_BOOL and v == false
+
+
+## proposal_vote_ui.js ratingVerifyNote: the verification part of the tooltip, "" when there is nothing to say.
+static func rating_verify_note(r: Dictionary) -> String:
+	var parts: Array[String] = []
+	if _unverified(r):
+		parts.append("unverified: this device has no copy of the chaosD6-Profiles team list yet, so the proposals' signatures could not be checked")
+	var u := _int_of(r, "unverified")
+	if u > 0:
+		parts.append("%s on unsigned/foreign-signed proposals not counted" % _plural(u, "vote"))
+	return (" — " + "; ".join(parts)) if parts.size() > 0 else ""
+
+
+## proposal_vote_ui.js authorLine: { text: "by <who> ★<score>[ new author][ unverified]", title } ({} without an author).
+static func author_line(who: String, rating: Dictionary = {}) -> Dictionary:
+	if who == "":
+		return {}
+	var r: Dictionary = rating if not rating.is_empty() else author_rating_of(who, {})
+	var n := _int_of(r, "n")
+	var sc := _num(r, "score")
+	var score := rating_score(0, 0.0) if is_nan(sc) else int(sc)
+	var text := "by %s %s%d%s%s" % [who, AUTHOR_STAR, score, "" if n > 0 else " " + NEW_AUTHOR_TEXT, " " + UNVERIFIED_TEXT if _unverified(r) else ""]
+	var title := ""
+	if n > 0:
+		title = "%s on %s, %d publishable, %d needing rework — the author rating (0..100) comes from every player's test votes on this team's proposals" % [
+			_plural(n, "vote"), _plural(_int_of(r, "proposals"), "proposal"), _int_of(r, "publishable"), _int_of(r, "rework")]
+	else:
+		title = "no test votes on %s's proposals yet — every author starts at %d" % [who, rating_score(0, 0.0)]
+	return {"text": text, "title": title + rating_verify_note(r)}
+
+
+## The author line as a row: Label "by <who> " + a DRAWN star (the font has no ★) + Label "<score>[ new author]…",
+## one tooltip. Node "PvAuthor" (HBoxContainer) > "PvAuthorBy", "PvStar" (Control), "PvAuthorScore".
+static func author_row(al: Dictionary, size: int = 11, col: Color = STAR_COLOR) -> HBoxContainer:
+	var text := _s(al, "text")
+	var at := text.find(AUTHOR_STAR)
+	var row := HBoxContainer.new()
+	row.name = "PvAuthor"
+	row.add_theme_constant_override("separation", 1)
+	row.mouse_filter = Control.MOUSE_FILTER_STOP
+	row.tooltip_text = _s(al, "title")
+	var before := text if at < 0 else text.substr(0, at)
+	var after := "" if at < 0 else text.substr(at + AUTHOR_STAR.length())
+	var by := _lbl(before, size, col)
+	by.name = "PvAuthorBy"
+	row.add_child(by)
+	if at >= 0:
+		row.add_child(star_icon(float(size), col))
+		var sc := _lbl(after, size, col)
+		sc.name = "PvAuthorScore"
+		row.add_child(sc)
+	return row
+
+
+## A five-pointed star drawn with draw_colored_polygon (no glyph, no texture file), `px` wide, centred on the text line.
+static func star_icon(px: float = 11.0, col: Color = STAR_COLOR) -> Control:
+	var c := Control.new()
+	c.name = "PvStar"
+	c.custom_minimum_size = Vector2(px + 1.0, px)
+	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.set_meta("pv_star", true)
+	c.draw.connect(func() -> void:
+		var ctr := c.size * 0.5
+		var ro := minf(c.size.x, c.size.y) * 0.5
+		var pts := PackedVector2Array()
+		for i in 10:
+			var a := -PI / 2.0 + i * PI / 5.0
+			pts.append(ctr + Vector2(cos(a), sin(a)) * (ro if i % 2 == 0 else ro * 0.42))
+		c.draw_colored_polygon(pts, col))
+	return c
+
+
+## The author line of a normalized source (from the hello's ratings), {} for a built-in.
+func author_line_of(src: Dictionary) -> Dictionary:
+	var who := _branch_who(_s(src, "branch"))
+	return author_line(who, author_rating_of(who, _ratings)) if who != "" else {}
+
+
+## My own author rating (hello my_author + ratings), {} before the hello / without a team.
+func my_rating() -> Dictionary:
+	return author_rating_of(_my_author, _ratings) if _my_author != "" else {}
+
+
 ## The `n` most frequent tags of a collection: [[tag, count], …] (count desc, then tag order).
 static func top_tags(tags: Variant, n: int = 3, tag_ids: Array = TAGS) -> Array:
 	var out: Array = []
@@ -541,6 +669,10 @@ func on_message(m: Dictionary) -> void:
 			_me = m["me"]
 		if typeof(m.get("collections", null)) == TYPE_DICTIONARY:
 			_collections = m["collections"]
+		if typeof(m.get("ratings", null)) == TYPE_DICTIONARY:
+			_ratings = m["ratings"]
+		if m.has("my_author"):
+			_my_author = _s(m, "my_author")
 		_hello_at = Time.get_ticks_msec()
 		var tl: Variant = m.get("tags", null)
 		if typeof(tl) == TYPE_ARRAY and (tl as Array).size() > 0:
@@ -789,6 +921,9 @@ func vote_control(src: Dictionary, title: String = "", extra: Array = []) -> VBo
 	var bl := _lbl(badge, 11, Color(0.62, 0.82, 1.0))
 	bl.tooltip_text = "Player %s — from %s branch %s%s" % [_s(src, "kind"), _s(src, "repo"), _s(src, "branch"), ("\nauthor: " + _s(src, "author")) if _s(src, "author") != "" else ""]
 	head.add_child(bl)
+	var al := author_line_of(src)
+	if not al.is_empty():
+		head.add_child(author_row(al))
 	var col: Variant = _collections.get(key, null) if key != "" else null
 	if typeof(col) == TYPE_DICTIONARY and int(_num(col, "n") if not is_nan(_num(col, "n")) else 0.0) > 0:
 		var cd: Dictionary = col
@@ -1019,7 +1154,7 @@ func _render(force: bool = false) -> void:
 	if not _panel.visible:
 		return
 	# Rebuild only when the list / my votes / statuses change (keeps slider + comment edits alive).
-	var sig := JSON.stringify([keys, _mine, _status, _collections])
+	var sig := JSON.stringify([keys, _mine, _status, _collections, _ratings])
 	if not force and sig == _sig:
 		return
 	var f := get_viewport().gui_get_focus_owner() if is_inside_tree() else null

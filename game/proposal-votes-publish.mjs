@@ -24,10 +24,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson } from './defs-repo.mjs';
+import crypto from 'node:crypto';
+import { canonicalJson, sha256Hex, SHA_RE, COMMIT_RE } from './defs-repo.mjs';
 import { loadVotes, votesFile, votesDir, voterIdentity, dedupeVotes, verifyVote, ridOf, voteBranch, votePath, publishVotesCommit,
-  loadPublishStatus, savePublishStatus, publishFile, OCI_SEED_NID, NID_RE, DEFAULT_RIDS, collectVotesFromGit,
-  saveCollections, collectedFile } from './proposal-votes.mjs';
+  loadPublishStatus, savePublishStatus, publishFile, OCI_SEED_NID, NID_RE, DEFAULT_RIDS, REPO_NAMES, collectVotesFromGit,
+  saveCollections, collectedFile, branchWho } from './proposal-votes.mjs';
+import { rawPublicKeyFromId, ownerIds } from './profile-auth.mjs';
+import { PROFILES_RID, OCI_NID as PROFILES_DELEGATE_NID } from './profile-sync.mjs';
 
 const ridBare = (rid) => String(rid).replace(/^rad:/, '');
 export const defaultRemoteUrl = (rid, nid) => `rad://${ridBare(rid)}${nid ? `/${nid}` : ''}`;
@@ -133,11 +136,14 @@ export async function publishAll({ profileFile = '', nid = null, via = process.e
 }
 
 /** Everyone's votes from the local Radicle storage of the def repos (author votes dropped) + my local votes →
- *  <profile dir>/proposal_votes.collected.json. → { votes, rejected, repos }.
+ *  <profile dir>/proposal_votes.collected.json. → { votes, rejected, repos, verification }.
  *  engine 'git' (default, desktop: git CLI, synchronous) | 'iso' (the phone: isomorphic-git, no git binary — returns a
- *  Promise of the same result; use storageDirFor: phoneStorageDir there). */
-export function collectAll({ profileFile = '', rids = Object.values(DEFAULT_RIDS), storageDirFor = defaultStorageDir, now = new Date(), engine = 'git' } = {}) {
-  if (engine === 'iso') return _collectAllIso({ profileFile, rids, storageDirFor, now });
+ *  Promise of the same result; use storageDirFor: phoneStorageDir there).
+ *  The author ratings count only votes on versions signed by the team's own devices (verifiedVersions below): the
+ *  owners come from chaosD6-Profiles in the same local storage (profilesDir, default storageDirFor(PROFILES_RID)). */
+export function collectAll({ profileFile = '', rids = Object.values(DEFAULT_RIDS), storageDirFor = defaultStorageDir, now = new Date(), engine = 'git',
+  profilesDir = storageDirFor(PROFILES_RID), profilesDelegate = defaultProfilesDelegate() } = {}) {
+  if (engine === 'iso') return _collectAllIso({ profileFile, rids, storageDirFor, now, profilesDir, profilesDelegate });
   const votes = [...loadVotes(votesFile(profileFile)).filter(verifyVote)];
   const rejected = [], repos = [];
   for (const rid of [...new Set(rids)]) {
@@ -147,10 +153,11 @@ export function collectAll({ profileFile = '', rids = Object.values(DEFAULT_RIDS
     catch (e) { rejected.push({ ref: rid, path: '', why: errText(e) }); }
   }
   const all = dedupeVotes(votes);
-  saveCollections(all, collectedFile(profileFile), now);
-  return { votes: all, rejected, repos };
+  const ver = verifiedVersions({ votes: all, rids: repos, storageDirFor, profilesDir, profilesDelegate });
+  saveCollections(all, collectedFile(profileFile), now, ratingOpts(ver));
+  return { votes: all, rejected, repos, verification: verSummary(ver) };
 }
-async function _collectAllIso({ profileFile, rids, storageDirFor, now }) {
+async function _collectAllIso({ profileFile, rids, storageDirFor, now, profilesDir, profilesDelegate }) {
   const votes = [...loadVotes(votesFile(profileFile)).filter(verifyVote)];
   const rejected = [], repos = [];
   for (const rid of [...new Set(rids)]) {
@@ -160,8 +167,177 @@ async function _collectAllIso({ profileFile, rids, storageDirFor, now }) {
     catch (e) { rejected.push({ ref: rid, path: '', why: errText(e) }); }
   }
   const all = dedupeVotes(votes);
-  saveCollections(all, collectedFile(profileFile), now);
-  return { votes: all, rejected, repos };
+  const ver = await verifiedVersions({ votes: all, rids: repos, storageDirFor, profilesDir, profilesDelegate, engine: 'iso' });
+  saveCollections(all, collectedFile(profileFile), now, ratingOpts(ver));
+  return { votes: all, rejected, repos, verification: verSummary(ver) };
+}
+// no owners readable → the ratings stay computed over every vote, marked verified: false (the UI says "unverified")
+const ratingOpts = (ver) => (ver.available ? { verified: ver.verified, why: ver.why } : { verified: false });
+const verSummary = (ver) => ({ available: ver.available, teams: ver.teams, verified: ver.verified ? ver.verified.size : 0,
+  unverified: Object.values(ver.why).reduce((o, w) => { o[w] = (o[w] || 0) + 1; return o; }, {}) });
+
+// ---------------------------------------------------------------------------------------------
+// Signed proposals only (user 2026-11-29: "the rating counts only proposals signed by the team's own devices").
+// Anyone can push players/<team>/… from their OWN Radicle namespace under another team's name, so the author rating
+// (proposal-votes.mjs authorRatings) counts a vote only when the version it names carries a Chaosd6-Signature
+// (editor-publish.mjs: ed25519 over the UTF-8 hex sha256 of the definition / of the GameModels bundle's signed content)
+// whose Chaosd6-Author is listed in `owners` of the team's profile branch teams/<team> of chaosD6-Profiles, read
+// OFFLINE from the local Radicle storage — the delegate's namespace only (refs/namespaces/<OCI NID>/refs/heads/teams/*,
+// promoted there by the push service that enforces "only a listed owner moves the branch"; a plain refs/heads/teams/*
+// too, for a non-Radicle repo). teams/* in any other namespace is ignored: anyone can write those.
+//   vote naming sha256 S on branch B: some commit within VERIFY_DEPTH of a tip of B (any namespace) signs S by an
+//     owner of B's team. The signature binds S, so a copied trailer verifies only on the owner's own content.
+//   vote naming only a commit C: C is on B and the def file at C (<subdir>/<id>.json) hashes to what C's trailer signs
+//     (GameModels votes always carry the bundle sha256 — gm-proposals.mjs — so a commit-only one does not verify).
+// Why a version does not verify: 'missing' (branch / commit / repo not in the storage), 'unsigned' (no valid
+// signature), 'foreign' (a valid signature, by a device that is not an owner of that team).
+// One generator for both engines: it yields reader calls [op, gitdir, …args]; the git CLI answers them synchronously,
+// isomorphic-git asynchronously — the same walk, the same answer.
+export const VERIFY_DEPTH = 64;
+const DEF_SUBDIRS = { effect: 'effects', skill: 'skills', class: 'classes' };   // = editor-publish.mjs SUBDIRS
+const SIG_PREFIX = 'ed25519:';                                                   // = editor-publish.mjs SIG_PREFIX
+const trailersOf = (msg) => Object.fromEntries(String(msg || '').split('\n').map(l => /^([A-Za-z0-9-]+): (.+)$/.exec(l.trim())).filter(Boolean).map(m => [m[1], m[2]]));
+const ridKey = (rid) => `rad:${ridBare(rid)}`;
+const KIND_OF_RID = () => Object.fromEntries(Object.entries(DEFAULT_RIDS).map(([k, r]) => [ridKey(r), k]));
+export const defaultProfilesDelegate = () => process.env.PROFILES_NAMESPACE || PROFILES_DELEGATE_NID;
+
+/** = editor-publish.mjs verifyDefinitionSignature, given the content sha256 (hex) instead of the def. */
+export function verifyShaSignature(sha, signature, authorId) {
+  try {
+    if (!SHA_RE.test(String(sha)) || !String(signature || '').startsWith(SIG_PREFIX)) return false;
+    const key = crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), rawPublicKeyFromId(authorId)]), format: 'der', type: 'spki' });
+    return crypto.verify(null, Buffer.from(String(sha), 'utf8'), key, Buffer.from(String(signature).slice(SIG_PREFIX.length), 'base64'));
+  } catch { return false; }
+}
+
+/** teams/<team> → Set(owner device ids), from the Profiles storage (delegate namespace, else plain refs/heads). */
+function* _teamOwnersGen(gd, delegate) {
+  const cands = new Map();
+  for (const r of (yield ['refs', gd]) || []) {
+    const m = /^(?:refs\/namespaces\/([^/]+)\/)?refs\/heads\/teams\/([^/]+)$/.exec(r);
+    if (!m || (m[1] && m[1] !== delegate)) continue;
+    if (!cands.has(m[2]) || m[1]) cands.set(m[2], r);   // the delegate's copy wins over a plain one
+  }
+  const owners = new Map();
+  for (const [team, ref] of [...cands].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const oid = yield ['resolve', gd, ref]; if (!oid) continue;
+    const text = yield ['file', gd, oid, 'profile.json']; if (text == null) continue;
+    let p; try { p = JSON.parse(text); } catch { continue; }
+    owners.set(team, new Set(ownerIds(p).filter(id => NID_RE.test(String(id)))));
+  }
+  return owners;
+}
+
+function* _verifyRepoGen(gd, kind, votes, owners, depth) {
+  const tipsOf = new Map();
+  for (const r of (yield ['refs', gd]) || []) {
+    const m = /^(?:refs\/namespaces\/[^/]+\/)?refs\/heads\/(players\/[^/]+\/[^/]+)$/.exec(r);
+    if (m) { if (!tipsOf.has(m[1])) tipsOf.set(m[1], []); tipsOf.get(m[1]).push(r); }
+  }
+  const commits = new Map(), onBranch = new Map(), ok = new Set(), why = {};
+  const keys = new Map(); for (const v of votes) if (!keys.has(v.key)) keys.set(v.key, v);
+  for (const [key, v] of keys) {
+    let seen = onBranch.get(v.branch);
+    if (!seen) {
+      seen = new Set();
+      for (const ref of tipsOf.get(v.branch) || []) {          // breadth first from every tip, ≤ depth commits each
+        const tip = yield ['resolve', gd, ref]; if (!tip) continue;
+        const queue = [tip]; let k = 0;
+        while (queue.length && k < depth) {
+          const oid = queue.shift(); if (seen.has(oid)) continue;
+          let c = commits.get(oid);
+          if (c === undefined) { c = (yield ['commit', gd, oid]) || null; if (c) c.tr = trailersOf(c.message); commits.set(oid, c); }
+          seen.add(oid); k++;
+          if (c) queue.push(...c.parents);
+        }
+      }
+      onBranch.set(v.branch, seen);
+    }
+    if (!seen.size) { why[key] = 'missing'; continue; }
+    let sha = SHA_RE.test(String(v.sha256 || '')) ? v.sha256 : null, cand = [...seen];
+    if (!sha) {
+      if (!COMMIT_RE.test(String(v.commit || '')) || !seen.has(v.commit)) { why[key] = 'missing'; continue; }
+      cand = [v.commit];
+      const text = DEF_SUBDIRS[kind] ? yield ['file', gd, v.commit, `${DEF_SUBDIRS[kind]}/${v.id}.json`] : null;
+      try { sha = text == null ? null : sha256Hex(canonicalJson(JSON.parse(text))); } catch { sha = null; }
+      if (!sha) { why[key] = 'unsigned'; continue; }
+    }
+    const own = owners.get(branchWho(v.branch)) || new Set();
+    let res = 'unsigned';
+    for (const oid of cand) {
+      const tr = commits.get(oid)?.tr, a = tr?.['Chaosd6-Author'];
+      if (!a || !verifyShaSignature(sha, tr['Chaosd6-Signature'], a)) continue;
+      if (own.has(a)) { res = 'ok'; break; }
+      res = 'foreign';
+    }
+    if (res === 'ok') ok.add(key); else why[key] = res;
+  }
+  return { ok, why };
+}
+
+function* _verifiedGen({ votes, rids, storageDirFor, profilesDir, profilesDelegate, depth }) {
+  const none = { available: false, teams: 0, verified: null, why: {} };
+  if (!profilesDir || !fs.existsSync(profilesDir)) return none;
+  const owners = yield* _teamOwnersGen(profilesDir, profilesDelegate);
+  if (!owners.size) return none;   // no team branch readable (delegate namespace not fetched yet): same as no repo
+  const verified = new Set(), why = {}, kinds = KIND_OF_RID();
+  for (const rid of [...new Set(rids.map(ridKey))]) {
+    const kind = kinds[rid], gd = storageDirFor(rid);
+    const vs = votes.filter(v => kind && v.repo === REPO_NAMES[kind]);
+    if (!vs.length || !gd || !fs.existsSync(gd)) continue;
+    const r = yield* _verifyRepoGen(gd, kind, vs, owners, depth);
+    for (const k of r.ok) verified.add(k);
+    Object.assign(why, r.why);
+  }
+  for (const v of votes) if (!verified.has(v.key) && !why[v.key]) why[v.key] = 'missing';
+  return { available: true, teams: owners.size, verified, why };
+}
+
+// the reader calls of _verifiedGen: refs → [refname] sorted | resolve → oid | commit → { message, parents } | file → text; null on a failure
+const _gitRead = {
+  refs: (gd) => execFileSync('git', ['--git-dir', gd, 'for-each-ref', '--format=%(refname)', 'refs/namespaces/', 'refs/heads/'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).split('\n').filter(Boolean).sort(),
+  resolve: (gd, ref) => execFileSync('git', ['--git-dir', gd, 'rev-parse', '--verify', '-q', `${ref}^{commit}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(),
+  commit: (gd, oid) => {
+    const raw = execFileSync('git', ['--git-dir', gd, 'cat-file', 'commit', oid], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 << 20 });
+    const i = raw.indexOf('\n\n');
+    const head = i < 0 ? raw : raw.slice(0, i);
+    return { message: i < 0 ? '' : raw.slice(i + 2), parents: head.split('\n').map(l => /^parent ([0-9a-f]{40})$/.exec(l)?.[1]).filter(Boolean) };
+  },
+  file: (gd, oid, p) => execFileSync('git', ['--git-dir', gd, 'cat-file', 'blob', `${oid}:${p}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 << 20 }),
+};
+async function _isoRead() {
+  const iso = (await import('isomorphic-git')).default;
+  const o = (gd) => ({ fs, gitdir: gd });
+  return {
+    refs: async (gd) => [...(await iso.listRefs({ ...o(gd), filepath: 'refs/namespaces' }).catch(() => [])).map(r => `refs/namespaces/${r}`),
+      ...(await iso.listRefs({ ...o(gd), filepath: 'refs/heads' }).catch(() => [])).map(r => `refs/heads/${r}`)].sort(),
+    resolve: async (gd, ref) => { const oid = await iso.resolveRef({ ...o(gd), ref }); return (await iso.readCommit({ ...o(gd), oid })).oid; },
+    commit: async (gd, oid) => { const { commit: c } = await iso.readCommit({ ...o(gd), oid }); return { message: c.message, parents: c.parent || [] }; },
+    file: async (gd, oid, p) => Buffer.from((await iso.readBlob({ ...o(gd), oid, filepath: p })).blob).toString('utf8'),
+  };
+}
+const _call = (rd, [op, ...args]) => { try { return rd[op](...args); } catch { return op === 'refs' ? [] : null; } };
+
+/** Which voted versions are signed by an owner device of their team: { available, teams, verified: Set(key) | null,
+ *  why: { <key>: 'missing'|'unsigned'|'foreign' } }. available false = no owners readable (no chaosD6-Profiles). */
+export function verifiedVersions({ votes, rids = Object.values(DEFAULT_RIDS), storageDirFor = defaultStorageDir, profilesDir = storageDirFor(PROFILES_RID),
+  profilesDelegate = defaultProfilesDelegate(), depth = VERIFY_DEPTH, engine = 'git' }) {
+  const gen = _verifiedGen({ votes: dedupeVotes(votes), rids, storageDirFor, profilesDir, profilesDelegate, depth });
+  if (engine !== 'iso') {
+    let r = gen.next();
+    while (!r.done) r = gen.next(_call(_gitRead, r.value));
+    return r.value;
+  }
+  return (async () => {
+    const rd = await _isoRead();
+    let r = gen.next();
+    while (!r.done) {
+      const [op] = r.value;
+      let val; try { val = await _call(rd, r.value); } catch { val = op === 'refs' ? [] : null; }
+      r = gen.next(val);
+    }
+    return r.value;
+  })();
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -174,7 +350,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     for (const [rid, r] of Object.entries(st.repos)) console.log(`${rid} ${r.state}${r.error ? ` — ${r.error}` : ''}`);
     pending = Object.values(st.repos).some(r => r.state === 'pending');
   }
-  try { const c = collectAll({ profileFile }); console.log(`collected ${c.votes.length} vote(s) from ${c.repos.length} repo(s), ${c.rejected.length} rejected`); }
+  try { const c = collectAll({ profileFile }); console.log(`collected ${c.votes.length} vote(s) from ${c.repos.length} repo(s), ${c.rejected.length} rejected; ratings ${c.verification.available
+    ? `count ${c.verification.verified} signed version(s), not ${JSON.stringify(c.verification.unverified)}` : 'unverified (no chaosD6-Profiles team branches in the local storage)'}`); }
   catch (e) { console.log(`collect failed: ${errText(e)}`); }
   process.exit(pending ? 1 : 0);
 }

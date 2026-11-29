@@ -7,7 +7,8 @@ import { hexDistance as hexDistanceQR, stepToward, findPath } from './hex.js';
 import { createKnownMap, initialBlock, HERO_SIGHT_RADIUS, ALLY_SIGHT_RADIUS, DEFAULT_REVEAL_RADIUS, featureAt as worldItemAt } from './map.js';   // worldItemAt: the seed's bonus items (Shrine, Crystal …), NOT features.js featureAt (buildings / walls)
 import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged } from './sprites.js';
 import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, setPlacedBuildings } from './features.js';
-import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP } from './villages.js';
+import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE } from './villages.js';
+import { denAt, denCardText } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
 import { ledgerUnits } from './world-ledger.js';
 // Buildings created during play (Animator copy / Priest Shrine, 2026-11-14): everyone's world_edits_json
 // `made:q,r` → the features.js overlay (renderer + object cards repaint through onFeaturesChanged).
@@ -322,7 +323,18 @@ function brokenBuildings() {
   _broken = new Set([...brokenHexes(all)].map(k => `bld:${k}`));   // a village building the mason mended stands again (2026-11-25)
   return _broken;
 }
-// Dungeon edits (`dng:q,r` { explored: turn }) from everyone's world edits — latest per dungeon.
+// Every peer's world edits, one per id (the latest `at`) — the den / tower cards (R5 / R8) read them.
+let _allEdKey = null, _allEd = [];
+function allWorldEdits() {
+  const key = state.entities.map(p => p.world_edits_json || '').join('|');
+  if (key === _allEdKey) return _allEd;
+  _allEdKey = key;
+  const m = new Map();
+  for (const p of state.entities) { let list = []; try { list = JSON.parse(p.world_edits_json || '[]'); } catch {} for (const e of list) if (e && typeof e.id === 'string' && !(m.has(e.id) && (m.get(e.id).at ?? 0) > (e.at ?? 0))) m.set(e.id, e); }
+  _allEd = [...m.values()];
+  return _allEd;
+}
+// Dungeon edits (`dng:q,r` { explored: turn }) from everyone's world edits — latest per dungeon.)
 function dungeonEdits() {
   const out = new Map();
   for (const p of state.entities) { let list = []; try { list = JSON.parse(p.world_edits_json || '[]'); } catch {} for (const e of list) if (/^(dng|lrn):/.test(String(e.id)) && Number.isInteger(e.explored) && !(out.get(e.id)?.explored >= e.explored)) out.set(e.id, e); }
@@ -1557,7 +1569,7 @@ function unattendedTagsHtml(e) {
   if (e?.npc_id) {
     const n = villageCatalog()?.npcs?.[e.npc_id];
     const hostile = String(e.hostile_to_csv || '').split(',').includes(state.myPeerId);
-    out.push(`<span class="ros-village${hostile ? ' hostile' : ''}" title="${escHtml(`${e.team_name || 'village'} — ${n?.role?.replace('_', ' ') || 'villager'}${e.follower ? ', follows its hero' : hostile ? ', hostile to you' : ', neutral'}`)}">🏘 ${escHtml(e.follower ? 'follower' : n?.role === 'quest_giver' ? 'quests' : n?.role?.replace('_', ' ') || 'villager')}</span>`);
+    out.push(`<span class="ros-village${hostile ? ' hostile' : ''}" title="${escHtml(`${e.team_name || 'village'} — ${npcRoleWords(n)}${e.follower ? ', follows its hero' : hostile ? ', hostile to you' : ', neutral'}`)}">🏘 ${escHtml(e.follower ? 'follower' : n?.role === 'quest_giver' ? 'quests' : n?.role?.replace('_', ' ') || 'villager')}</span>`);
     if (e.siege_class) { const k = n?.siege || {}; out.push(`<span class="ros-builder" title="${escHtml(`${e.siege_class}: ${k.kind === 'ram' ? `next to a wall for ${k.rounds || 3} actions in a row breaks it` : `shoots ${k.min}–${k.max} hexes once a turn${k.kind === 'ballista' ? ', hurting every foe on the first ' + k.max + ' hexes of the line' : ''}`}; only Empty Posture / Empty Move`)}">⚙ ${escHtml(e.siege_class)}</span>`); }
     if (n?.unit?.breath) out.push(`<span class="ros-village hostile" title="Breath Attack: each Attack hits every enemy within ${n.unit.breath.range}${(n.unit.tags || []).includes('flying') ? '; flies over walls' : ''}">🔥 breath ${n.unit.breath.range}</span>`);
     if (e.diplomat_spy) out.push('<span class="ros-follow" title="a spy mission: led into the other village it sows mistrust (−5 % between the two)">🗡 spy</span>');
@@ -2290,7 +2302,11 @@ function objectAtBase(q, r) {
     : broken ? `${desc0}\n\nRuins — someone broke this fortress; the way is open.`
     : fz ? `${desc0}\n\nFortress: ${bonusText(bb.bonus)}.`
     : bb ? `${desc0}\n\nWhile you stand here${bb.source !== o.label ? ` (${bb.source})` : ''}: ${bonusText(bb.bonus)}.${scNote}` : desc0;
-  return { ...o, kind, desc: o.village ? `${desc}${villageCardText(o, broken)}` : desc, q, r, fortress: fz && !broken ? fz : null };
+  // R5: a den's guardians / broken; R8: a village tower's HP (its `vtwr:` hits since its last rebuild)
+  const den = dg && denAt(seed, q, r);
+  const denNote = den ? `\n\n${denCardText(seed, den, allWorldEdits(), (g) => state.entities.find(p => p.peer_id === `peer:${g.label}`)?.name || '')}` : '';
+  const towerNote = o.tower && o.village ? `\n\nTower now: ${towerHp(allWorldEdits(), q, r)}/${TOWER_HP} HP (each stone 1 damage, range ${TOWER_RANGE}; at 0 HP it falls — the builder mends it, at full HP).` : '';
+  return { ...o, kind, desc: `${o.village ? `${desc}${villageCardText(o, broken)}` : desc}${towerNote}${denNote}`, q, r, fortress: fz && !broken ? fz : null };
 }
 // A village building's card (chaosD6-GameModels): whose village it is, what it makes, and — on the centre (the
 // relationship building) — my standing, the thresholds and the open quests with who gives them.
@@ -2317,7 +2333,9 @@ function villageCardText(o, broken) {
     const rp = full?.reputation || {};
     const rep = villageRepOf(full, state.myPeerId);
     const standing = rep < rp.hostile ? 'hostile — its people attack you near the village' : rep >= rp.ally_all ? 'ally — every villager fights at your side' : rep >= rp.enter ? 'welcome — the gate is open to you' : 'stranger — the gate stays shut';
-    const kin = sameRace(full, myHeroRace()) ? ` You are of the ${v.race_name}: you started at ${rp.start_same_race}%.` : ` You started at ${rp.start}% (${v.race_name} heroes start at ${rp.start_same_race}%).`;
+    // the start (user 2026-11-29 #2): 65 − |my goodness − the village race's goodness| / 2, my alignment live
+    const myGood = heroAlignment(ledgerUnits(state.entities || []), state.myPeerId, myHeroRace()), raceGood = raceAlignment(full?.race);
+    const kin = ` You start at ${startRelation(full, myGood)}% = ${START_RELATION_TOP} − |you ${myGood}% − ${v.race_name} ${raceGood}% good| / 2 (the same goodness 65, a gap of 50 → 40); your deeds move it from there.${sameRace(full, myHeroRace()) ? ` You are of the ${v.race_name}.` : ''}`;
     const myA = state.entities.find(p => p.peer_id === state.myPeerId)?.alignment_pct, raceA = cat.races[full?.race]?.alignment_pct;
     if (Number.isFinite(myA) && Number.isFinite(raceA)) lines.push(`Alignment: you ${myA}% good (${alignmentWords(myA)}), the ${v.race_name} ${raceA}% — its wanderers turn hostile beyond ${ALIGN_HOSTILE_GAP}% apart. Helping +5%, attacking someone who meant no harm −5%.`);
     lines.push(`Your relationship with ${v.team}: ${rep}% (${standing}).${kin}\nUnder ${rp.hostile}% hostile · ${rp.enter}% opens the gate · ${rp.ally_all}% the whole village joins you.\nQuest +5% · a wanderer walked home +5% · its diplomat led to another village +5% · attacking a villager ${rp.villager_attacked}% (once per villager) · breaking a building ${rp.building_broken}% · walking in below ${rp.enter}% ${rp.trespass}% (each time).`);
@@ -2331,9 +2349,12 @@ const rewardText = (r) => r.kind === 'reputation' ? `+${r.value}% relationship` 
   : r.kind === 'effect' ? `the ${elementlessName(r.id)} effect` : r.kind === 'skill' ? `the ${elementlessName(r.id)} skill` : r.kind === 'enter' ? 'the gates open' : r.kind;
 const elementlessName = (id) => String(id || '').replace(/^(effect|skill)_/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 // My relationship with a village in percent (js/villages.js villageRep over the world-edit ledger: quests, hurt
-// villagers, broken buildings, uninvited entries; 70 % from the start when my character art is of its race).
-const myHeroRace = () => { const me = (state.entities || []).find(e => e.peer_id === state.myPeerId); return resourcesFor(me?.character_id || me?.source_id)?.wbc3_race || ''; };
-const villageRepOf = (v, peerId) => v ? villageRep(state.map.seed, v, peerId, ledgerUnits(state.entities || []), peerId === state.myPeerId ? myHeroRace() : '') : 0;
+// villagers, broken buildings, uninvited entries; from a start of 65 − |its race's goodness − mine| / 2, 2026-11-29 #2).
+const heroRaceOfPeer = (peerId) => { const e = (state.entities || []).find(x => x.peer_id === peerId); return resourcesFor(e?.character_id || e?.source_id)?.wbc3_race || ''; };
+const myHeroRace = () => heroRaceOfPeer(state.myPeerId);
+const villageRepOf = (v, peerId) => v ? villageRep(state.map.seed, v, peerId, ledgerUnits(state.entities || []), heroRaceOfPeer(peerId)) : 0;
+// "quest giver + guard" — an NPC's role and the roles it absorbed (the 11-unit village, 2026-11-29)
+const npcRoleWords = (n) => npcRolesOf(n).map(r => r.replace('_', ' ')).join(' + ') || 'villager';
 // Villages that count me an ally (≥ ally_all): the renderer draws their people in the ally green. Refreshed every 2 s.
 setInterval(() => {
   const s = new Set();
@@ -2405,7 +2426,7 @@ function talkCardOf(t) {
   const qs = (t.quests || []).filter(q => !q.barter);   // a trader's barters are its questions, not quests
   if (qs.length) lines.push(`Quests:\n${qs.map(q => `${q.done ? '✓' : q.ready ? '📜' : '•'} ${q.name} — ${q.done ? 'done' : q.ready ? `you carry ${q.need}: hand it over` : `asks for ${q.need}`}`).join('\n')}`);
   if (t.answer?.text) lines.push(`You: “${t.answer.ask}”\n${t.name || 'They'}: “${t.answer.text}”`);
-  return { label: t.name || e?.name || 'Villager', kind: `${n?.role?.replace('_', ' ') || 'villager'}${v ? ` · ${v.team}` : ''}`, path: n?.resources?.sprites?.info?.path || n?.resources?.sprites?.idle?.path || '',
+  return { label: t.name || e?.name || 'Villager', kind: `${npcRoleWords(n)}${v ? ` · ${v.team}` : ''}`, path: n?.resources?.sprites?.info?.path || n?.resources?.sprites?.idle?.path || '',
     q: e?.tile_q, r: e?.tile_r, id: e?.npc_id || '', desc: lines.filter(Boolean).join('\n\n'), talk: t };
 }
 // Live cards (user 2026-11-24: "my Ivoryglade Tree of Gold relationship should be tracked once I click on the
@@ -2877,6 +2898,44 @@ function telemNetLines(n) {
   out.push(`Gun graph: ${fmtInt(g.nodes)} nodes ~${((g.approx_bytes || 0) / 1048576).toFixed(1)} MB${wr ? `; field writes/min ${wr}` : ''}`);
   return out;
 }
+// Memory per unit (peer telemetry `units`, peer.mjs pollUnitMem, each unit's report ≤ 10 s old): me first, then every
+// other unit this game runs sorted by memory, a total, and on the phone the part of the app process that is not Node.
+// Desktop: every unit is its own Node process (rss its own). Phone: one app process, every unit a worker thread — heap /
+// external are that isolate's, rss is the app's, so the units are sorted and summed by heap_total + external there.
+const NODE_RUNTIME_MB = { base: 30, worker: 8 };   // phone estimate of Node's native memory outside the heaps (binary, libuv; per worker: thread stack + isolate + env)
+function telemUnitLines(m) {
+  const units = Array.isArray(m.units) ? m.units : null;
+  if (!units) return [];   // an older peer
+  const MB = 1048576, heapOf = u => (u.heap_total || 0) + (u.external || 0);
+  // villager / siege: the role says it (smith, catapult); otherwise kind · role
+  const kindTxt = u => [u.kind && !['other', 'villager'].includes(u.kind) && !(u.kind === 'siege' && u.role) ? u.kind : '', u.role || (u.kind === 'villager' ? 'villager' : ''), u.follower ? 'follows' : ''].filter(Boolean).join(' · ') || 'unit';
+  const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const me = { name: m.self?.name || 'me', kind: 'hero', role: m.self?.kind && m.self.kind !== 'hero' ? m.self.kind : '', heap_used: m.mem?.heap_used || 0, heap_total: m.mem?.heap_total || 0, external: m.mem?.external || 0, rss: m.mem?.rss || 0, at: m.at };
+  const key = u => (m.mobile ? heapOf(u) : (u.rss || heapOf(u)));
+  const sorted = units.slice().sort((a, b) => key(b) - key(a) || String(a.name).localeCompare(String(b.name)));
+  const row = (u) => {
+    const stale = m.at && u.at && m.at - u.at > 30_000 ? '~' : '';
+    const heap = `${fmtMB(u.heap_used || 0)}/${fmtMB(u.heap_total || 0)}`;
+    const last = m.mobile ? fmtMB(u.external || 0) : fmtMB(u.rss || 0);
+    const k = cut(kindTxt(u), 17);
+    return `${`${cut(`${stale}${u.name || u.label}`, 32 - k.length - 3)} (${k})`.padEnd(32)}${heap.padStart(9)}${last.padStart(6)}`;
+  };
+  const out = [`Memory by unit, MB (${units.length + 1} unit${units.length ? 's' : ''}${m.mobile ? ', one app process' : ', one process each'}):`,
+    `${'unit'.padEnd(32)}${'heap'.padStart(9)}${(m.mobile ? 'ext' : 'rss').padStart(6)}`, row(me), ...sorted.map(row)];
+  const all = [me, ...units];
+  const sumUsed = all.reduce((a, u) => a + (u.heap_used || 0), 0), sumTot = all.reduce((a, u) => a + (u.heap_total || 0), 0);
+  if (!m.mobile) {
+    out.push(`Total: rss ${fmtMB(all.reduce((a, u) => a + (u.rss || 0), 0))} MB · heaps ${fmtMB(sumUsed)}/${fmtMB(sumTot)} MB`);
+  } else {
+    const heaps = all.reduce((a, u) => a + heapOf(u), 0), runtime = (NODE_RUNTIME_MB.base + NODE_RUNTIME_MB.worker * units.length) * MB;
+    const app = m.mem?.rss || 0, rest = Math.max(0, app - heaps - runtime);
+    out.push(`Total Node heaps + external: ${fmtMB(heaps)} MB (used ${fmtMB(sumUsed)}/${fmtMB(sumTot)})`,
+      `Node runtime ≈ ${fmtMB(runtime)} MB (estimate: ${NODE_RUNTIME_MB.base} + ${NODE_RUNTIME_MB.worker} per worker)`,
+      `Godot + WebView + graphics ≈ ${fmtMB(rest)} MB (estimate: app rss ${fmtMB(app)} − heaps − runtime)`);
+  }
+  if (sorted.some(u => m.at && u.at && m.at - u.at > 30_000)) out.push('~ = no fresh report for 30 s (booting or busy)');
+  return out;
+}
 function renderTelemetry() {
   const m = telemLast; if (!m) return;
   const el = document.getElementById('telem'); if (!el) return;
@@ -2893,6 +2952,7 @@ function renderTelemetry() {
   const lines = [
     `RAM: ${fmtMB(rss)} MB rss — ${rssLabel}; Node heap ${fmtMB(heap)} / ${fmtMB(m.mem?.heap_total || 0)} MB`,
     ui ? `UI (this page) JS heap: ${fmtMB(ui)} MB` : 'UI JS heap: n/a in this browser',
+    ...telemUnitLines(m),
     `Hexes held locally: ${fmtInt(m.map?.tiles)} in ${fmtInt(m.map?.blocks)} blocks`,
     shares.length ? `Share of my hexes they also hold (${all ? 'all nodes' : 'players'}${avg != null ? `, avg ${Math.round(avg)}%` : ''}):` : `No other ${all ? 'node' : 'player'} known in this dimension`,
     ...shares.slice().sort((a, b) => (b.pct ?? -1) - (a.pct ?? -1)).map(s => `  ${s.name}${s.role !== 'player' ? ` (${s.role})` : ''} ${pctTxt(s)}${s.tiles != null ? ` of ⬡ ${fmtInt(s.tiles)}` : ''}${s.source === 'door' ? ' · via Door' : s.fresh ? '' : ' · stale'}`),
@@ -2925,7 +2985,7 @@ function toggleTelemPop(ev) {
   pop.hidden = !pop.hidden;
   if (!pop.hidden) {
     const r = document.getElementById('telem').getBoundingClientRect();
-    pop.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 300))}px`; pop.style.top = `${r.bottom + 4}px`;
+    pop.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 364))}px`; pop.style.top = `${r.bottom + 4}px`;
     telemPopHtml = ''; renderTelemetry();
   }
 }
@@ -3050,6 +3110,7 @@ function connect() {
       if (m.kind === 'skill-fx') playSkillFx(m);
       if (m.kind === 'hand')  {
         state.hand = m.hand || state.hand;
+        if (typeof m.raid_status === 'string') { const rp = document.getElementById('raid-pill'); if (rp) { rp.hidden = !m.raid_status; rp.textContent = m.raid_status; rp.title = m.raid_status; } }   // R6: the raid I joined / am asked to
         if (typeof m.deck_count    === 'number') state.deckCount    = m.deck_count;
         if (typeof m.discard_count === 'number') state.discardCount = m.discard_count;
         if (Array.isArray(m.archive)) state.archive = m.archive;
@@ -3062,7 +3123,7 @@ function connect() {
         const trapNotice = /^⚠ (A hidden trap|You explore the dungeon)/u.test(m.notice || '');
         // A won player-branch skill / effect (🏆 You took <name> from …) carries its source badge on the banner.
         const won = m.notice?.startsWith('🏆') ? [...state.archive].reverse().find(c => (isSkill(c) || isEffect(c)) && m.notice.includes(`took ${c.name} from`)) : null;
-        if (m.notice && (/^(🏆|☠|⚑)/u.test(m.notice) || trapNotice)) profileBanner(m.notice, m.notice.startsWith('☠') || trapNotice ? 'loss' : m.notice.startsWith('🏆') ? 'gain' : 'gate', { badge: won ? effectSourceBadge(won) : '' });
+        if (m.notice && (/^(🏆|☠|⚑|🐉)/u.test(m.notice) || trapNotice)) profileBanner(m.notice, m.notice.startsWith('☠') || trapNotice ? 'loss' : m.notice.startsWith('🏆') ? 'gain' : 'gate', { badge: won ? effectSourceBadge(won) : '' });
         if (Array.isArray(m.queued)) state.queued = m.queued;
         if (Array.isArray(m.queued_skills)) state.queuedSkills = m.queued_skills;
         if (m.queued_extra !== undefined) state.queuedExtra = typeof m.queued_extra === 'number' ? m.queued_extra : null;

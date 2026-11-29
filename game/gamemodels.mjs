@@ -46,6 +46,10 @@ export const ROLES = ['quest_giver', 'storyteller', 'builder', 'healer', 'guard'
 //   catapult — a stone onto a hex min..max away (2..4), flying `speed` hexes an action: 1 damage to an enemy there
 //   ballista — a bolt along a line, hexes 1..max (3): 1 damage to each enemy on its path as it passes
 //   ram      — next to a wall for `rounds` actions in a row (3): the wall hex breaks
+// Merged roles (user 2026-11-29, the 11-unit village): an NPC keeps its primary `role` and may absorb others in
+// `roles: [secondary…]` (a subset of ROLES, never its own role, nor siege / wanderer) — it keeps the abilities of both
+// (talk topics, heal, repair, barter, the diplomat's escort / spy, hire …).
+export const npcHasRole = (n, role) => !!n && (n.role === role || (Array.isArray(n.roles) && n.roles.includes(role)));
 export const SIEGE_KINDS = { catapult: { min: 2, max: 4 }, ballista: { min: 1, max: 3 }, ram: { min: 1, max: 1 } };
 // unit.tags the engine reads: flying (passes over walls and scenery, lands on open ground)
 export const UNIT_TAGS = ['flying'];
@@ -55,7 +59,9 @@ export const BUILD_POWERS = ['stance', 'mend', 'draw', 'explore'];
 export const STATS = ['vitality', 'world', 'matter', 'will'];
 export const REWARDS = ['reputation', 'allies', 'effect', 'skill', 'enter', 'sabotage'];   // sabotage (2026-11-25): the diplomat's price paid — led to a village it spies there (−5 % between the two)
 // talk topic ids the engine gives by role (peer.mjs talkTopics) — an NPC's own `talk` may not reuse them
-export const TALK_RESERVED = ['who', 'news', 'danger', 'villages', 'enter', 'standing', 'magic', 'arms', 'hire', 'wares', 'bye'];
+export const TALK_RESERVED = ['who', 'news', 'danger', 'villages', 'enter', 'standing', 'magic', 'arms', 'hire', 'wares', 'bye', 'raid_join', 'raid_how', 'raid_ally'];   // raid_*: the GateKeeper's raid, the diplomat's allies (2026-11-29)
+// A village's raid (2026-11-29, js village-raid.mjs RAID): integer knobs and the party's roles, the leader first.
+export const RAID_KEYS = { den_radius: [10, 100], cooldown_turns: [0, 200], wait_turns: [0, 50], max_turns: [10, 500], respawn_turns: [1, 200], max_party: [1, 6], reward: [0, 50], ally_price: [0, 50], ally_units: [0, 3], ally_radius: [10, 400] };
 
 const canon = (v) => Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object'
   ? `{${Object.keys(v).filter(k => v[k] !== undefined).sort().map(k =>`${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v);
@@ -116,7 +122,7 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     for (const b of r.buildings || []) if (m.building[b]?.race !== id) e(id, `building ${b} missing or of another race`);
     for (const n of r.npcs || []) if (m.npc[n]?.race !== id) e(id, `npc ${n} missing or of another race`);
     if (!(r.village_names?.prefix?.length && r.village_names?.suffix?.length)) e(id, 'village_names.prefix/suffix needed');
-    if (r.wbc3_race !== undefined && typeof r.wbc3_race !== 'string') e(id, 'wbc3_race: the WBC3 race name a hero character art must carry to start at start_same_race');
+    if (r.wbc3_race !== undefined && typeof r.wbc3_race !== 'string') e(id, 'wbc3_race: the WBC3 race name of a hero character art (its race alignment starts the alignment of that hero)');
     if (!r.person_names?.length) e(id, 'person_names needed');
     // alignment in percent of good (user 2026-11-25: High Elves 100 … Undead 0): two villages start at 100 − 2·|gap|
     if (!(Number.isFinite(r.alignment_pct) && r.alignment_pct >= 0 && r.alignment_pct <= 100)) e(id, 'alignment_pct 0..100 (percent of good) needed');
@@ -135,6 +141,8 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
   for (const [id, n] of Object.entries(m.npc)) {
     if (!m.race[n.race]) e(id, `unknown race ${n.race}`);
     if (!ROLES.includes(n.role)) e(id, `role "${n.role}" not in ${ROLES.join('|')}`);
+    if (n.roles !== undefined && !(Array.isArray(n.roles) && n.roles.length && n.roles.every(r => ROLES.includes(r) && r !== n.role && r !== 'siege' && r !== 'wanderer') && new Set(n.roles).size === n.roles.length))
+      e(id, `roles: a non-empty list of other roles (${ROLES.filter(r => r !== 'siege' && r !== 'wanderer').join('|')}), none twice, not its own role`);
     if (n.home && !m.building[n.home]) e(id, `unknown home ${n.home}`);
     agendaCheck(id, n.agenda);
     const u = n.unit || {};
@@ -166,9 +174,9 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if (n.repairs !== undefined) {
       if (n.role !== 'builder') e(id, 'repairs: only a builder mends');
       if (!(Number.isInteger(n.repairs?.rounds) && n.repairs.rounds >= 1 && n.repairs.rounds <= 6)) e(id, 'repairs: { rounds 1..6 } (actions of work in a row)');
-      if (n.builds) e(id, 'repairs: the mason stays home — no builds menu (that is the builder for hire)');
+      // 2026-11-29: the builder repairs the walls AND is for hire (builder + mason merged) — builds and repairs together
     }
-    if (n.role === 'diplomat' && !n.home) e(id, 'a diplomat needs its home (the Ministry of Foreign Affairs that brings it back)');
+    if (npcHasRole(n, 'diplomat') && !n.home) e(id, 'a diplomat needs its home (the Ministry of Foreign Affairs that brings it back)');
     // an engineer's price: consume quests whose allies reward is one siege engine
     if (n.role === 'engineer' && !(n.quests || []).some(q => m.quest[q]?.consume && (m.quest[q].rewards || []).some(r => r.kind === 'allies' && (r.units || []).some(u => m.npc[u]?.role === 'siege'))))
       e(id, 'an engineer needs a consume quest whose allies reward is a siege engine');
@@ -234,7 +242,7 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
       if (r.kind === 'allies') for (const u of r.units || []) if (!m.npc[u]) e(id, `allies: unknown npc ${u}`);
       if (r.kind === 'effect' && known?.effects && !known.effects.has(r.id)) e(id, `reward: unknown effect ${r.id}`);
       if (r.kind === 'skill' && known?.skills && !known.skills.has(r.id)) e(id, `reward: unknown skill ${r.id}`);
-      if (r.kind === 'sabotage' && (m.npc[q.giver]?.role !== 'diplomat' || !q.consume)) e(id, 'reward sabotage: a consume quest of a diplomat');
+      if (r.kind === 'sabotage' && (!npcHasRole(m.npc[q.giver], 'diplomat') || !q.consume)) e(id, 'reward sabotage: a consume quest of a diplomat');
     }
     if (!(q.rewards || []).length) e(id, 'rewards needed');
   }
@@ -291,18 +299,33 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if ((v.residents || []).length > v.cap) e(id, 'more residents than the cap');
     // only two builders (2026-11-25): the one for hire and the mason who stays — and a full village has its Ministry
     if ((v.residents || []).filter(rs => m.npc[rs.npc]?.role === 'builder').length > 2) e(id, 'at most two builders (one for hire, one mason)');
-    if (!v.size && (v.residents || []).some(rs => m.npc[rs.npc]?.role === 'diplomat') && !(v.layout || []).some(l => m.building[l.building]?.role === 'ministry')) e(id, 'a diplomat needs the Ministry of Foreign Affairs in the layout');
+    if (!v.size && (v.residents || []).some(rs => npcHasRole(m.npc[rs.npc], 'diplomat')) && !(v.layout || []).some(l => m.building[l.building]?.role === 'ministry')) e(id, 'a diplomat needs the Ministry of Foreign Affairs in the layout');
     const [a, b] = v.wanderers?.ring || [];
     if (!(a >= 50 && b <= 100 && a < b)) e(id, 'wanderers.ring within [50, 100]');
     for (const w of v.wanderers?.npcs || []) if (m.npc[w]?.role !== 'wanderer') e(id, `wanderer ${w} missing or not a wanderer`);
     const rp = v.reputation || {};
-    // relationship in percent (user 2026-11-24): 0 ≤ hostile < start ≤ start_same_race ≤ 100, start < enter ≤ ally_all ≤ 100
+    // relationship in percent (user 2026-11-24): 0 ≤ hostile < start < enter ≤ ally_all ≤ 100; a hero starts at
+    // 65 − |hero goodness − village race goodness| / 2 (2026-11-29 #2 — neither start nor start_same_race is read for it)
     const pct = (x) => Number.isFinite(x) && x >= 0 && x <= 100;
     if (!(pct(rp.hostile) && pct(rp.start) && pct(rp.enter) && pct(rp.ally_all) && rp.hostile < rp.start && rp.start < rp.enter && rp.enter <= rp.ally_all)) e(id, 'reputation (percent): 0 ≤ hostile < start < enter ≤ ally_all ≤ 100');
     if (rp.start_same_race !== undefined && !(pct(rp.start_same_race) && rp.start_same_race >= rp.start)) e(id, 'reputation.start_same_race: start..100');
     for (const k of ['building_broken', 'villager_attacked', 'trespass']) if (!(Number.isFinite(rp[k]) && rp[k] <= 0)) e(id, `reputation.${k}: a drop (≤ 0)`);
     if (!(Number.isFinite(rp.threat_radius) && rp.threat_radius > 0)) e(id, 'reputation.threat_radius: hexes around the centre where a hostile village attacks');
     for (const q of v.quests || []) if (m.quest[q]?.race !== v.race) e(id, `quest ${q} missing or of another race`);
+    // the GateKeeper's raid (2026-11-29): a full village only; integer knobs in range, the party roles known (the leader first)
+    if (v.raid !== undefined) {
+      const rd = v.raid;
+      if (v.size) e(id, 'raid: a full village only (an outpost has no GateKeeper)');
+      if (!rd || typeof rd !== 'object' || Array.isArray(rd)) e(id, 'raid must be an object');
+      else {
+        for (const [k, x] of Object.entries(rd)) {
+          if (k === 'party_roles') { if (!(Array.isArray(x) && x.length && x.every(r => ROLES.includes(r) && !['siege', 'dragon', 'fighter'].includes(r)) && new Set(x).size === x.length)) e(id, 'raid.party_roles: roles (no siege / dragon / fighter), none twice'); }
+          else if (!RAID_KEYS[k]) e(id, `raid.${k}: unknown (${[...Object.keys(RAID_KEYS), 'party_roles'].join(', ')})`);
+          else if (!(Number.isInteger(x) && x >= RAID_KEYS[k][0] && x <= RAID_KEYS[k][1])) e(id, `raid.${k}: an integer ${RAID_KEYS[k][0]}..${RAID_KEYS[k][1]}`);
+        }
+        if (Array.isArray(rd.party_roles) && Number.isInteger(rd.max_party) && rd.party_roles.length < rd.max_party) e(id, 'raid: fewer party_roles than max_party');
+      }
+    }
   }
   return err;
 }
@@ -317,8 +340,8 @@ export function compileCatalog(m) {
     format: 1, hash: sha.digest('hex'),
     races: Object.fromEntries(Object.entries(m.race).map(([id, r]) => [id, pick(r, ['name', 'temper', 'village', 'village_names', 'person_names', 'wbc3_race', 'alignment', 'alignment_pct'])])),
     buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'produces', 'text']), sprites: b.card.resources.sprites }])),
-    villages: Object.fromEntries(Object.entries(m.village).map(([id, v]) => [id, pick(v, ['race', 'size', 'team', 'radius', 'clear_radius', 'cap', 'layout', 'residents', 'wanderers', 'reputation', 'quests', 'wall'])])),
-    npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
+    villages: Object.fromEntries(Object.entries(m.village).map(([id, v]) => [id, pick(v, ['race', 'size', 'team', 'radius', 'clear_radius', 'cap', 'layout', 'residents', 'wanderers', 'reputation', 'quests', 'wall', 'raid'])])),
+    npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
     monsters: Object.fromEntries(Object.entries(m.monster).map(([id, mo]) => [id, { creature: mo.creature ?? id, agenda: compileAgenda(mo.agenda, lib) }])),
     // the creatures collection (data/index.json creatures → catalog_key): the monster/2 cards as chaosD6 VersionedEntries
     creatures: creaturesCollection(m),

@@ -135,6 +135,13 @@ function logStreamFor(name, env) {
   console.log(`[launcher] log → ${path.relative(__dirname, file)}`);
   return s;
 }
+// The hero's HUD "RAM" drop-down (peer.mjs pollUnitMem) lists every unit of this game: the rest of the roster runs
+// in its own processes here, so player-1 learns their loopback HTTP ports (it polls their /mem, display only).
+function rosterUnitsEnv(peers) {
+  const units = peers.slice(1).map(p => ({ label: p.label, port: p.http, name: p.name,
+    kind: p.creature ? 'other' : p.alliance === 'npc_a' ? 'ally' : 'other', role: p.creature ? 'monster' : p.aiRole || '' }));
+  return { LOCAL_UNITS_JSON: JSON.stringify(units) };
+}
 function spawnChild(name, args, env) {
   const child = spawn(process.execPath, args, {
     cwd: __dirname,
@@ -294,8 +301,17 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
   if (override?.hero && !test) await refuseAliveHere(null, [override.hero, ...(override.allies || [])]);
   const DIM_NAME = (dimensionName || 'Ashfall-Micro').trim();
   const DIM_ID   = test ? privateDimId(DIM_NAME) : `dim-${slug(DIM_NAME)}`;
-  // a fresh dimension: the layout-2 seed (half-size villages, dens — user 2026-11-28); it rides in its Door from here on
-  const MAP_SEED = seedForNewDimension(DIM_ID);
+  // a fresh dimension: the layout-2 seed (half-size villages, dens — user 2026-11-28); it rides in its Door from here on.
+  // A name that already has Doors on Radicle continues THAT world (user 2026-11-28, option 1): its Doors' seed, the one
+  // every joiner reads (mapFromDoors) — else the host and the joiners would play two different maps.
+  let MAP_SEED = seedForNewDimension(DIM_ID);
+  if (!test) {
+    try {
+      const old = (await listPublishedDimensions({ sync: false })).find(d => dimIdOf(d) === DIM_ID && d.doors?.length);
+      const seed = old && mapFromDoors(old).seed;
+      if (seed && seed !== MAP_SEED) { console.log(`[launcher] ${DIM_NAME}: already has ${old.doors.length} Door(s) on Radicle — continuing its world (seed ${seed}), not a new map`); MAP_SEED = seed; }
+    } catch (e) { console.warn(`[launcher] ${DIM_NAME}: cannot read its earlier Doors (${e.message}) — a new map`); }
+  }
   const DOOR_ID  = 'door-primary';
   const ip = test ? '127.0.0.1' : ((publicIp || '').trim() || defaultPublicIp());
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) throw new Error(`"${ip}" is not an IPv4 address`);
@@ -447,6 +463,7 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
       JOIN_SYNC_WAIT_MS: p === peers[0] ? '500' : '8000',
       ...commonPeerEnv(),
       ...netEnv,
+      ...(p === peers[0] ? rosterUnitsEnv(peers) : {}),
       ...(p.profile ? profileEnv(file, p.profile) : {}),
       ...(p === peers[0] ? prio.env : {}),
       AI_ROLE:          ai && p.aiRole ? p.aiRole : '',
@@ -847,6 +864,7 @@ async function restoreDimension({ tmjPath, label }) {
       JOIN_SYNC_WAIT_MS: p === peers[0] ? '500' : '8000',
       ...commonPeerEnv(),
       ...netEnv,
+      ...(p === peers[0] ? rosterUnitsEnv(peers) : {}),
     });
     if (!(await waitForPort(p.http))) throw new Error(`peer-${p.label} did not come up on :${p.http}`);
     try {

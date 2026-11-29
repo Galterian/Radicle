@@ -11,6 +11,7 @@
 // A GameModels draft (npc / building / monster) has no rebalance report: the 8B's review verdict (good / needs work +
 // suggestions; after its test game, or "Ask the 8B for a review") is shown on the draft and in the publish confirm.
 // Nothing here touches `document` at import time.
+import { authorRatingText } from './author.js';   // "by <team> ★<score>" next to every other team's proposal (user 2026-11-28)
 
 const KINDS = ['effect', 'skill', 'class', 'npc', 'building', 'monster'];
 const POLL_MS = 10_000;
@@ -916,6 +917,7 @@ async function routeProposals() {
       const v = p.votes || {};
       return h('div', { class: 'gm-proposal' },
         h('div', { class: 'au-bar' }, h('b', null, p.name || p.id), h('span', { class: 'gm-pill' }, p.kind), h('span', { class: 'gm-pill r' }, `team ${p.team}`),
+          (() => { const t = authorRatingText(p.team, p.author_rating); return h('span', { class: 'gm-pill gm-rating', title: t.title }, t.text); })(),
           p.signature_ok ? h('span', { class: 'gm-pill' }, '✓ signed') : h('span', { class: 'gm-pill e', title: 'the signature does not verify' }, '⚠ unsigned'),
           h('span', { class: 'au-hint' }, `${v.n | 0} vote(s)${v.n ? `, mean ${Number(v.mean).toFixed(1)}` : ''}${v.review ? ' · ⚑ review' : ''} · ${String(p.at || '').slice(0, 10)}`)),
         h('div', { class: 'au-hint au-mono' }, `${p.branch} @${String(p.commit).slice(0, 8)} · ${p.files.join(', ')}`),
