@@ -205,7 +205,7 @@ ADB_BIN="$(resolve_adb)" || {
 }
 echo "[deploy] adb: $ADB_BIN"
 
-DEVICES="$("$ADB_BIN" devices | awk 'NR>1 && $2=="device" {print $1}')"
+DEVICES="$("$ADB_BIN" devices | tr -d '\r' | awk 'NR>1 && $2=="device" {print $1}')"   # adb.exe ends lines with \r
 if [[ -z "$DEVICES" ]]; then
   echo "[deploy] no authorized devices attached. Run: $ADB_BIN devices" >&2
   exit 1

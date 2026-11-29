@@ -86,6 +86,32 @@ export function activeUnits(units, max) {
   return [...units].sort((a, b) => rank(a) - rank(b) || a.born - b.born || (a.label < b.label ? -1 : 1)).slice(0, Math.max(0, max));
 }
 export const wanderersOf = (seed, v, gone = new Set()) => villageWanderers(seed, v).filter(w => !gone.has(w.label));
+// The trap seekers of a village (phase D, user 2026-11-29): a wanderer a hero walked home (`vhome:<label>`) lives in
+// its village from then on as its GameModels trap seeker (npc rescued_from = the wanderer) — label '<label>_h' (the
+// raid party's rescued wanderer), at the centre; for hire like a mercenary. One that fell (`vgone:`) is back
+// RESPAWN_TURNS later ('<label>_h_g<n>'); a hired one (`vrec:`, gone null) leaves its place empty while it lives.
+// `edits`: the ledger edits; `gone`: villageGoneMap (peer.mjs). → [{ label, npc, name, q, r, born, kind: 'rescued' }]
+export function rescuedUnits(seed, v, { turn, edits = [], gone = new Map() }) {
+  const cat = villageCatalog();
+  if (!cat) return [];
+  const homeAt = new Map();
+  for (const e of edits || []) { const m = /^vhome:(.+)$/.exec(String(e?.id || '')); if (m && e.v === v.id) homeAt.set(m[1], Number.isInteger(e.turn) ? e.turn : Math.floor((e.at ?? 0) / 3)); }
+  const out = [];
+  for (const w of villageWanderers(seed, v)) {
+    if (!homeAt.has(w.label)) continue;
+    const npc = Object.keys(cat.npcs || {}).sort().find(id => cat.npcs[id]?.rescued_from === w.npc);
+    const site = npc && rebirthSite(v, npc);
+    if (!site) continue;
+    let label = `${w.label}_h`, born = homeAt.get(w.label), life = 0;
+    for (let n = 0; n <= MAX_PRODUCED; n++) {
+      const g = gone.has(label) ? gone.get(label) : undefined;
+      if (g === undefined) { out.push({ label, npc, name: w.name, q: site.q, r: site.r, born, kind: 'rescued', life }); break; }
+      if (!Number.isFinite(g) || g + RESPAWN_TURNS > turn) break;   // hired (null) or not back yet
+      life = n + 1; label = `${w.label}_h_g${life}`; born = g + RESPAWN_TURNS;
+    }
+  }
+  return out;
+}
 
 // Is a village ATTACKED right now (user 2026-11-29: its catapults / ballista roll out, its dragon roars)? Pure: the
 // live snapshots and the world-edit ledger every peer has. → { why, by } or null. Its threat area: the threat radius

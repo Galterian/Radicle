@@ -23,6 +23,8 @@ export TAPE_MAX_BYTES="${TAPE_MAX_BYTES:-67108864}"
 export RADICLE_DIMS_RID="${RADICLE_DIMS_RID:-code}"
 # NOGUN=1: every peer (launcher A/C, joiners, companions) runs without Gun (P2P rework M6 step 1). Default: Gun on.
 export NOGUN="${NOGUN:-0}"
+# Phase C: every hero starts with a few effect cards in its archive (peer.mjs SWARM_TRADE_ARCHIVE) so the bots can trade.
+export SWARM_TRADE_ARCHIVE="${SWARM_TRADE_ARCHIVE:-3}"
 ps -eo pid,comm,args | grep -E '^ *[0-9]+ +node +.*\.mjs' | grep -v bash | awk '{print $1}' | xargs -r kill 2>/dev/null || true
 sleep 1
 node --check peer.mjs

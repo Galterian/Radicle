@@ -253,7 +253,7 @@ export function editDeck(p, id, { actions, cards, seen }, cat) {
   if (!actions && !Array.isArray(cards)) return p;
   const next = structuredClone(c);
   if (actions) for (const k of ACTION_CODES) if (actions[k] !== undefined) next.actions[k] = Number(actions[k]);
-  if (Array.isArray(cards)) for (const { uid: u, where } of cards) { const x = next.cards.find(y => y.uid === u); if (x && ['deck', 'archive'].includes(where)) x.where = where; }
+  if (Array.isArray(cards)) for (const { uid: u, where } of cards) { const x = next.cards.find(y => y.uid === u); if (x && !x.trade_hold && ['deck', 'archive'].includes(where)) x.where = where; }   // a card in a pending trade stays put
   const err = validateCharacter(next, cat);
   if (err.length) fail(err.join('; '));
   Object.assign(c, { actions: next.actions, cards: next.cards });
@@ -328,11 +328,148 @@ export function removeArchivedCard(file, charId, card) {
   return updateProfile(p => {
     const c = characterOf(p, charId);
     if (!c || !card?.id) return null;
-    const i = c.cards.findIndex(x => x.where === 'archive' && x.kind === card.kind && x.id === card.id);
+    const i = c.cards.findIndex(x => x.where === 'archive' && !x.trade_hold && x.kind === card.kind && x.id === card.id);
     if (i < 0) return null;
     const [x] = c.cards.splice(i, 1);
     return x;
   }, file);
+}
+
+// Hero ↔ hero trades (Phase C, user 2026-11-29: "Trade me <their archive card> for <my archive card>"; ANY archive card —
+// built-in, won, met proposal cards — keeps its ref). The archive cards a character may trade: [{ kind, id, ref?, met?,
+// custom? }]. tradeArchivedCard applies MY side of trade `tid` once: `give` leaves my archive, `take` enters it (ref
+// kept, `traded`, glowing new). The id is remembered in character.trades (last 100), so a repeated message is a no-op
+// ({ ok: true, dup: true }). → { ok, dup?, gave?, got?, why? }
+export const sameArchiveCard = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id && (a.ref?.sha256 || '') === (b.ref?.sha256 || '');
+export function archiveCardsOf(p, charId) {
+  const c = characterOf(p, charId);
+  return c ? c.cards.filter(x => x.where === 'archive' && !x.trade_hold && (x.kind === 'skill' || x.kind === 'effect') && x.id)
+    .map(x => ({ ...cardRefOut(x), ...(x.met ? { met: true } : {}), ...(x.custom ? { custom: true } : {}) })) : [];
+}
+export function tradeDone(p, charId, tid) { return !!characterOf(p, charId)?.trades?.includes(tid); }
+export function tradeArchivedCard(file, charId, { tid, give, take, from = '' }) {
+  return updateProfile(p => {
+    const c = characterOf(p, charId);
+    if (!c || !tid) return { ok: false, why: 'no character' };
+    const trades = Array.isArray(c.trades) ? c.trades : [];
+    if (trades.includes(tid)) return { ok: true, dup: true };
+    if (!['skill', 'effect'].includes(take?.kind) || !take.id) return { ok: false, why: 'bad card' };
+    const i = c.cards.findIndex(x => x.where === 'archive' && !x.trade_hold && sameArchiveCard(x, give));
+    if (i < 0) return { ok: false, why: 'the card is no longer in the archive' };
+    const [gone] = c.cards.splice(i, 1);
+    const x = { uid: uid(), kind: take.kind, id: take.id, where: 'archive', from: `trade: ${String(from)}`.slice(0, 60), new: true, traded: true, taken_at: new Date().toISOString() };
+    const ref = foreignRefOf(take);
+    if (ref) { x.ref = ref; x.source = { ...ref, kind: take.kind, ...(take.custom ? { custom: true } : {}) }; }
+    if (take.met) x.met = true;
+    if (take.custom) x.custom = true;
+    c.cards.push(x);
+    trades.push(tid);
+    if (trades.length > 100) trades.splice(0, trades.length - 100);
+    c.trades = trades;
+    return { ok: true, gave: cardRefOut(gone), got: x };
+  }, file);
+}
+
+// Half-done trades (user 2026-11-29: "an unfinished trade either COMPLETES or GIVES THE CARD BACK"): a write-ahead record
+// per trade in character.pending_trades = [{ tid, role: 'offer'|'accept', peer, peer_char, name, give, take, state:
+// 'offered'|'reserved'|'applied', at, gave?, got_uid? }]. The card a record holds carries `trade_hold: tid` — not offered
+// for trade (archiveCardsOf), not movable to the deck (editDeck), not consumed by a quest (removeArchivedCard). Every
+// step is ONE profile write, so a crash leaves either the step before or the step after, never half a step.
+// character.trades = tids whose half was applied; character.trades_void = tids cancelled / reverted / tombstoned (never
+// applied by this character again). The pure step functions work on a character object (the peer's in-memory store for
+// a profile-less game uses the same ones); trade<Op> wrap them in updateProfile.
+const TRADE_KEEP = 100;
+const tPush = (c, key, tid) => { const a = Array.isArray(c[key]) ? c[key] : []; if (!a.includes(tid)) a.push(tid); if (a.length > TRADE_KEEP) a.splice(0, a.length - TRADE_KEEP); c[key] = a; };
+const tRec = (c, tid) => (Array.isArray(c.pending_trades) ? c.pending_trades : []).find(r => r.tid === tid) || null;
+const tDrop = (c, tid) => { c.pending_trades = (c.pending_trades || []).filter(r => r.tid !== tid); };
+const tCard = (x) => (x ? { kind: x.kind, id: x.id, ...(x.ref ? { ref: x.ref } : {}), ...(x.met ? { met: true } : {}), ...(x.custom ? { custom: true } : {}) } : null);
+export function tradeStateOf(c, tid) {
+  const r = c ? tRec(c, tid) : null;
+  if (r) return r.state;
+  if (c?.trades_void?.includes(tid)) return 'void';
+  if (c?.trades?.includes(tid)) return 'settled';
+  return 'none';
+}
+export const pendingTradesOf = (c) => (Array.isArray(c?.pending_trades) ? c.pending_trades : []);
+// Write-ahead: the record + the hold on my card, before anything moves. → { ok, dup?, rec?, why? }
+export function tradeBeginOn(c, { tid, role, peer = '', peer_char = '', name = '', give, take, at = new Date().toISOString() }) {
+  if (!c || !tid || !['offer', 'accept'].includes(role)) return { ok: false, why: 'bad trade' };
+  const old = tRec(c, tid);
+  if (old) return { ok: true, dup: true, rec: old };
+  if (c.trades_void?.includes(tid) || c.trades?.includes(tid)) return { ok: false, why: 'that trade is over' };
+  if (!['skill', 'effect'].includes(take?.kind) || !take.id || !give?.id) return { ok: false, why: 'bad card' };
+  const x = (c.cards || []).find(y => y.where === 'archive' && !y.trade_hold && sameArchiveCard(y, give));
+  if (!x) return { ok: false, why: 'the card is no longer free in the archive' };
+  x.trade_hold = tid;
+  const rec = { tid, role, peer: String(peer).slice(0, 80), peer_char: String(peer_char).slice(0, 80), name: String(name).slice(0, 60), give: tCard(give), take: tCard(take), state: role === 'offer' ? 'offered' : 'reserved', at };
+  (c.pending_trades ||= []).push(rec);
+  return { ok: true, rec };
+}
+// My half: my held card out, theirs in (held until settled), state 'applied' — one step. → { ok, dup?, gave?, got?, why? }
+export function tradeApplyOn(c, tid, { from = '' } = {}) {
+  const r = c ? tRec(c, tid) : null;
+  if (!r) return c?.trades?.includes(tid) ? { ok: true, dup: true } : { ok: false, why: 'no such pending trade' };
+  if (r.state === 'applied') return { ok: true, dup: true };
+  const i = c.cards.findIndex(y => y.trade_hold === tid);
+  if (i < 0) return { ok: false, why: 'the card is no longer in the archive' };
+  const [gone] = c.cards.splice(i, 1);
+  delete gone.trade_hold;
+  const take = r.take;
+  const x = { uid: uid(), kind: take.kind, id: take.id, where: 'archive', from: `trade: ${String(from || r.name)}`.slice(0, 60), new: true, traded: true, taken_at: new Date().toISOString(), trade_hold: tid };
+  const ref = foreignRefOf(take);
+  if (ref) { x.ref = ref; x.source = { ...ref, kind: take.kind, ...(take.custom ? { custom: true } : {}) }; }
+  if (take.met) x.met = true;
+  if (take.custom) x.custom = true;
+  c.cards.push(x);
+  r.gave = gone; r.got_uid = x.uid; r.state = 'applied'; r.applied_at = new Date().toISOString();
+  tPush(c, 'trades', tid);
+  return { ok: true, gave: cardRefOut(gone), got: x };
+}
+// Undo my half (the other side never applied / cannot): their card out, mine back. → { ok, restored?, removed?, why? }
+export function tradeRevertOn(c, tid) {
+  const r = c ? tRec(c, tid) : null;
+  if (!r) return c?.trades_void?.includes(tid) ? { ok: true, dup: true } : { ok: false, why: 'no such pending trade' };
+  if (r.state !== 'applied') return { ok: false, why: 'nothing to give back' };
+  const i = c.cards.findIndex(y => y.uid === r.got_uid);
+  const removed = i >= 0 ? c.cards.splice(i, 1)[0] : null;
+  const back = { ...(r.gave || { uid: uid(), ...r.give, where: 'archive' }), where: 'archive', returned: true, new: true };
+  delete back.trade_hold;
+  c.cards.push(back);
+  tDrop(c, tid);
+  c.trades = (c.trades || []).filter(t => t !== tid);
+  tPush(c, 'trades_void', tid);
+  return { ok: true, restored: cardRefOut(back), removed: removed ? cardRefOut(removed) : null };
+}
+// Cancel a half not applied (or tombstone an unknown id so it is never applied later). → { ok, dup?, why? }
+export function tradeVoidOn(c, tid) {
+  if (!c || !tid) return { ok: false, why: 'no character' };
+  const r = tRec(c, tid);
+  if (r?.state === 'applied') return { ok: false, why: 'my half is applied — revert it' };
+  if (!r && c.trades?.includes(tid)) return { ok: false, why: 'applied and settled already' };
+  const dup = !r && !!c.trades_void?.includes(tid);
+  for (const y of c.cards || []) if (y.trade_hold === tid) delete y.trade_hold;
+  tDrop(c, tid);
+  tPush(c, 'trades_void', tid);
+  return { ok: true, ...(dup ? { dup: true } : {}) };
+}
+// Both halves applied: clear the record, the received card is free. → { ok, dup?, why? }
+export function tradeSettleOn(c, tid) {
+  const r = c ? tRec(c, tid) : null;
+  if (!r) return c?.trades?.includes(tid) ? { ok: true, dup: true } : { ok: false, why: 'no such pending trade' };
+  if (r.state !== 'applied') return { ok: false, why: 'my half is not applied' };
+  for (const y of c.cards || []) if (y.trade_hold === tid) delete y.trade_hold;
+  tDrop(c, tid);
+  return { ok: true };
+}
+const tradeOnFile = (fn) => (file, charId, ...a) => updateProfile(p => { const c = characterOf(p, charId); return c ? fn(c, ...a) : { ok: false, why: 'no character' }; }, file);
+export const tradeBegin = tradeOnFile(tradeBeginOn);
+export const tradeApply = tradeOnFile(tradeApplyOn);
+export const tradeRevert = tradeOnFile(tradeRevertOn);
+export const tradeVoid = tradeOnFile(tradeVoidOn);
+export const tradeSettle = tradeOnFile(tradeSettleOn);
+// The hero's saved ally command (Phase C, user 2026-11-29: "a unit stays in the state last ordered").
+export function setFollowOrder(file, charId, cmd) {
+  return updateProfile(p => { const c = characterOf(p, charId); if (!c) return false; c.follow_cmd = String(cmd).slice(0, 20); return true; }, file);
 }
 
 // The team's published custom classes (gen-api.mjs publish of a class, user 2026-11-23: a class is not a card — a NEW

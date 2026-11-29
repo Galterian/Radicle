@@ -29,6 +29,35 @@ function layoutSpeech(ctx, text, name) {
   const w = Math.min(maxW, Math.max(nameW, textW)) + pad * 2;
   return { lines, w, h: nameH + lines.length * lh + pad * 2, lh, pad, nameH };
 }
+// Phase C trade marks: a small dark pill with a drawn ⇄ icon (two arrows, no font glyph needed) and the text, rising
+// and fading over its last 30 %. Colour by outcome: pending gold, done green, card returned orange, cancelled grey.
+const TRADE_MARK_COLOUR = { pending: '#ffd36e', done: '#7fe08a', returned: '#ffa66e', cancelled: '#b8b8b8' };
+function drawTradeMarks(ctx, labels) {
+  for (const l of labels) {
+    const col = TRADE_MARK_COLOUR[l.kind] || TRADE_MARK_COLOUR.pending;
+    const text = String(l.text || '').replace(/^⇄\s*/, '');
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, l.alpha));
+    ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+    const w = ctx.measureText(text).width, iw = 14, pad = 5, h = 17;
+    const x0 = l.x - (w + iw + pad * 3) / 2, y0 = l.y - h / 2;
+    ctx.fillStyle = 'rgba(11,13,18,0.82)';
+    ctx.strokeStyle = col; ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x0, y0, w + iw + pad * 3, h, 8); else ctx.rect(x0, y0, w + iw + pad * 3, h);
+    ctx.fill(); ctx.stroke();
+    // the ⇄ icon: an arrow right on top, an arrow left below
+    const ix = x0 + pad, iy = l.y;
+    ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ix, iy - 3); ctx.lineTo(ix + iw, iy - 3); ctx.lineTo(ix + iw - 3.5, iy - 6);
+    ctx.moveTo(ix + iw, iy + 3); ctx.lineTo(ix, iy + 3); ctx.lineTo(ix + 3.5, iy + 6);
+    ctx.stroke();
+    ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, ix + iw + pad, l.y + 0.5);
+    ctx.restore();
+  }
+}
 function drawSpeechBalloons(ctx, balloons) {
   const placed = [];
   for (const b of balloons.sort((a, c) => a.startAt - c.startAt)) {   // older first: the newest ends on top
@@ -542,7 +571,8 @@ export function createRenderer(canvas, state) {
     const stillToasts = (state.ui.effectToasts || []).some(f => now - f.startAt < f.duration);
     const stillSpeech = Object.values(state.ui.speech || {}).some(b => now - b.startAt < b.duration);
     const stillBursts = (state.ui.castBursts || []).some(f => now - f.startAt < f.duration);
-    if ((stillMoving || stillFloating || stillIcons || stillBadges || stillToasts || stillSpeech || stillBursts) && !rafId) {
+    const stillTrade = Object.values(state.ui.tradeMarks || {}).some(b => now - b.startAt < b.duration);
+    if ((stillMoving || stillFloating || stillIcons || stillBadges || stillToasts || stillSpeech || stillBursts || stillTrade) && !rafId) {
       rafId = requestAnimationFrame(() => { rafId = 0; render(); scheduleIfAnimating(); });
     }
   }
@@ -947,7 +977,12 @@ export function createRenderer(canvas, state) {
       ctx.textAlign = 'center';
       ctx.globalAlpha = t.mine ? 0.95 : 0.8;
       ctx.fillStyle = t.mine ? '#9fd38a' : '#e3a04a';
-      ctx.fillText('🪤', tx, ty + 4);
+      // phase D: a village's ward (blue ring), one my trap seeker found (orange ring), a wizard laying one (✨)
+      if (t.village === 'laying') ctx.fillText('✨', tx, ty + 4);
+      else {
+        if (t.village === 'village' || t.village === 'found') { ctx.strokeStyle = t.village === 'village' ? '#7fb3ff' : '#ff9a3c'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(tx, ty, 7, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.fillText('🪤', tx, ty + 4);
+      }
       ctx.globalAlpha = 1;
     }
 
@@ -982,6 +1017,7 @@ export function createRenderer(canvas, state) {
     const threats = threatenedBy(state.entities, selfEnt, mySide, journey);
     if (typeof window !== "undefined") window.__chaosThreats = { journey, threats: [...threats] };   // test hook
     const balloons = [];   // speech balloons, drawn after every unit (drawSpeechBalloons)
+    const tradeLabels = [];   // Phase C trade marks, drawn after every unit (drawTradeMarks)
     for (const e of drawOrder) {
       const dead = e.life <= 0;
       // Fog of war: enemies the team can't currently see simply don't paint.
@@ -1155,6 +1191,8 @@ export function createRenderer(canvas, state) {
       const st = sp ? (now - sp.startAt) / sp.duration : 1;
       if (sp && st >= 0 && st < 1 && !dead) balloons.push({ text: sp.text, name: String(e.name || '').replace(/^(Builder|Rival|Ally) — /, ''), startAt: sp.startAt,
         x, yTip: Math.min(top - 26, y - 54), alpha: st < 0.85 ? 1 : 1 - (st - 0.85) / 0.15, foe: sideOf(e.alliance) !== mySide });
+      const tm = e.tradeMark, tt = tm ? (now - tm.startAt) / tm.duration : 1;
+      if (tm && tt >= 0 && tt < 1 && !dead) tradeLabels.push({ text: tm.text, kind: tm.kind, x, y: Math.min(top - 30, y - 58) - 16 * tt, alpha: tt < 0.7 ? 1 : 1 - (tt - 0.7) / 0.3 });
 
       ctx.restore();
     }
@@ -1185,6 +1223,7 @@ export function createRenderer(canvas, state) {
       }
     }
     if (balloons.length) drawSpeechBalloons(ctx, balloons);
+    if (tradeLabels.length) drawTradeMarks(ctx, tradeLabels);
 
     // Threat areas my journey walks into: a ring of tiny red arrows on the hexes
     // THREAT_RADIUS away from each such enemy, pointing out — "step inside and

@@ -53,6 +53,10 @@ var bigfeatures_layer: BigFeatureLayer
 var features_layer: FeatureLayer
 var ents_root: Node2D
 var fx: FxPlayer
+const TradeMarksScript := preload("res://scripts/TradeMarks.gd")
+var trade_marks: Node2D = null
+const VillageTrapsScript := preload("res://scripts/VillageTraps.gd")   # phase D village traps (2026-11-29)
+var village_traps: Node2D = null
 var cam: CameraRig
 var hud: Hud
 var net: NetBridge
@@ -159,6 +163,15 @@ func _ready() -> void:
 	fx.setup(dl)
 	add_child(fx)
 
+	# Phase C trade marks over the trading heroes (TradeMarks.gd, parity of renderer.js drawTradeMarks).
+	trade_marks = TradeMarksScript.new()
+	trade_marks.name = "TradeMarks"
+	add_child(trade_marks)
+	# Phase D: the village traps my peer lets me see (VillageTraps.gd, parity of main.js villageTrapsIn + renderer.js).
+	village_traps = VillageTrapsScript.new()
+	village_traps.name = "VillageTraps"
+	add_child(village_traps)
+
 	cam = CameraRig.new()
 	cam.name = "Camera"
 	add_child(cam)
@@ -205,6 +218,12 @@ func _ready() -> void:
 	# proposal_vote / gm_met out — the browser's WS messages.
 	net.message_received.connect(func(m: Dictionary): hud.pv.on_message(m))
 	hud.pv.send_requested.connect(func(kind: String, payload: Dictionary): net.send_cmd(kind, payload))
+	# Phase C talk / parley (Hud Parley): talk menus, parley_ask popups, balloons in; talk / parley_reply out.
+	net.message_received.connect(func(m: Dictionary): hud.parley.on_message(m))
+	net.message_received.connect(trade_marks.on_message)   # Phase C trade marks (TradeMarks.gd)
+	net.message_received.connect(village_traps.on_message)   # phase D village traps (VillageTraps.gd)
+	village_traps.log_line = func(t: String) -> void: hud.log_line(t, Color(0.75, 0.85, 1.0))
+	hud.parley.send_requested.connect(func(kind: String, payload: Dictionary): net.send_cmd(kind, payload))
 	net.connected.connect(func(): hud.log_line("peer: connected", Color(0.6, 0.9, 0.6)))
 	net.disconnected.connect(func(): hud.log_line("peer: disconnected", Color(0.9, 0.6, 0.6)))
 
@@ -1096,6 +1115,8 @@ func _on_hex_clicked(h: Vector2i, button: int) -> void:
 		return
 	# A click on a proposed NPC's hex = the browser's talk: its first-time vote popup (Hud ProposalVotes).
 	hud.pv.met_at(h)
+	# Phase C: a villager / a unit I lead / a friendly hero on the hex opens its talk card (main.js talkableUnit).
+	hud.parley.talk_at(h)
 	if not gen.has(h):
 		hud.hide_object_card()
 		return

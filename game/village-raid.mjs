@@ -95,7 +95,9 @@ export function raidParty(seed, v, units, edits, cfg) {
     if (out.length >= cfg.max_party) break;
     if (role === 'wanderer') {
       const w = villageWanderers(seed, v).find(x => home.has(x.label));
-      if (w) { const at = v.wall?.outer || v; out.push({ label: `${w.label}_h`, npc: w.npc, role, name: w.name, q: at.q, r: at.r, rescued: true }); }
+      // phase D (2026-11-29): home again it is its village's trap seeker (GameModels npc rescued_from = the wanderer)
+      const ts = w && Object.keys(cat?.npcs || {}).sort().find(id => cat.npcs[id]?.rescued_from === w.npc);
+      if (w && !(edits || []).some(e => e?.id === `vrec:${w.label}_h`)) { const at = v.wall?.outer || v; out.push({ label: `${w.label}_h`, npc: ts || w.npc, role, name: w.name, q: at.q, r: at.r, rescued: true }); }
       continue;
     }
     const ok = (u) => !taken.has(u.label) && u.post !== 'gate' && u.post !== 'siege' && cat?.npcs?.[u.npc]?.role !== 'dragon';

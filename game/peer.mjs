@@ -70,12 +70,14 @@ import { stepToward as hexStepToward, neighbours as hexNeighbours } from './js/h
 import { isLabyrinthWallAt, setFeatureCatalog, featureAt as buildingFeatureAt, isBuildingFeature, placedBuildingsFrom, setPlacedBuildings, catalogSpriteFor, LAB_WALL_PATHS, placedBuildingAt } from './js/features.js';
 import { setBigFeatureCatalog } from './js/bigfeature.js';
 import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageRep, questsDone, isVillageWallAt, compass, villageAround, testCatalogOverrides, gameModelsCatalogTries, brokenHexes, diplomacyLedger, villageRelation, villageRelations, atWar, pairKey, villageHexAt, WAR_BELOW, DIPLOMACY_STEP, heroAlignment, raceAlignment, alignmentWords, ALIGN_STEP, ALIGN_HOSTILE_GAP, npcHasRole, npcRolesOf, startRelation, START_RELATION_TOP, relationGap, villageResidents, towerHp, towerTarget, TOWER_RANGE, TOWER_HP } from './js/villages.js';
-import { denAt, denGuardians, denState, denCardText } from './js/dens.js';   // dens / lairs / hives (R5, 2026-11-29)
+import { denAt, denGuardians, denState, denCardText, densNear } from './js/dens.js';   // dens / lairs / hives (R5, 2026-11-29)
 import { raidCfg, raidsOf, openRaid, raidOfUnit, raidSlotFree, villageFull, pickRaidTarget, raidParty, allyVillage, raidPhase, nextRaidNo } from './village-raid.mjs';   // the GateKeeper's raids (R6 / R7)
 import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet } from './agenda.mjs';
-import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap } from './village-life.mjs';
+import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
+import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile } from './js/village-traps.js';   // phase D: the wizard's village traps (2026-11-29)
+import { villageWanderers } from './js/villages.js';   // phase D: a test game's walked-home wanderer (trapSeekerTestHome)
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
 import { tileInRing, hexWalkableAt } from './join-plan.mjs';
 import { rollDice, placeStatBonusToken, rule24Order, TILE_TOKEN_CHOICE, tokenRetryOwed } from './effects.mjs';
@@ -96,7 +98,8 @@ import { mergeLedger, ledgerUnits, ledgerFor } from './js/world-ledger.js';
 const awakeLast = new Map();   // caster → the Awake plan of its last real (non-quiet) resolution (∀ lend)
 import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallArc, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
 import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/autosave.mjs';
-import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef } from './profile.mjs';
+import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef, archiveCardsOf, profileDir, tradeStateOf, pendingTradesOf, tradeBegin, tradeApply, tradeRevert, tradeVoid, tradeSettle, tradeBeginOn, tradeApplyOn, tradeRevertOn, tradeVoidOn, tradeSettleOn, setFollowOrder } from './profile.mjs';
+import { PARLEY_PROTO, FOLLOW_CMDS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
 import { pvHandle, pvHello } from './proposal-votes.mjs';   // PV: proposal votes on foreign defs (profile side store, never the state hash)
 import { definitionsCollectionText, catalogSourceOf } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { phylacteryConfig, possessArchivePick, phylacteryPick, releasedCompanions } from './possess.mjs';   // Possess / Phylactery (user ruling 2026-11-17)
@@ -340,6 +343,8 @@ const PEER_ID_STRING    = `peer:${PEER_LABEL}`;
 // Hoisted so publishPublicState's broadcastUI calls can safely fire before the
 // WebSocket server comes up later in the file. Client set populates lazily.
 const uiClients = new Set();
+// A UI socket a bot drives (swarm-test sends {kind:'bot_driver'}) is no player watching (Phase C overheard bot talks).
+const hasWatcher = () => { for (const w of uiClients) if (!w.isBot) return true; return false; };
 // Death-card gifts / team gates already handled, and the gate vision my UI still shows (user ruling
 // 2026-11-13). Hoisted for the same reason: an envelope may arrive while the file is still booting.
 const giftsSeen = new Set(), gatesSeen = new Set();
@@ -1238,7 +1243,7 @@ function onSummonEnd(permId) {
 }
 // Owner → companion heartbeat: while I hold its permanent, my creature hears it from me directly.
 setInterval(() => {
-  for (const c of companions) if (entity.permanents.has(c.perm) || c.follower) fetch(`http://127.0.0.1:${c.port}/summon-hold?q=${entity.tile.q}&r=${entity.tile.r}&life=${entity.life}`, { signal: AbortSignal.timeout(1500) }).catch(() => {});
+  for (const c of companions) if (entity.permanents.has(c.perm) || c.follower) fetch(`http://127.0.0.1:${c.port}/summon-hold?q=${entity.tile.q}&r=${entity.tile.r}&life=${entity.life}&cmd=${followCmd}`, { signal: AbortSignal.timeout(1500) }).catch(() => {});
 }, 2000);
 // Bound to `owner` (∀ Summoning took me, or Resurrect raised me): I fight on
 // their side and follow them until the permanent that holds me falls.
@@ -1889,6 +1894,17 @@ if (DIPLOMAT_TO) setInterval(() => {
   const me = UNIT_LABEL.replace(/_f$/, '');
   if (ledgerEdits(villageLedger()).some(e => e.id === `venvoy:${me}`)) vanish(`I stay in ${villageById(MAP_SEED, DIPLOMAT_TO)?.team || DIPLOMAT_TO} as the envoy of my village`);
 }, 5_000).unref?.();
+// Phase D (user 2026-11-29): the village wizard lays up to 20 traps near its village (GameModels npc.traps,
+// js/village-traps.js — world edits `vtrp:`, the resolver springs them on units hostile to the village); the trap seeker (a
+// wanderer a hero walked home, GameModels role trap_seeker) keeps a Super Sense up and, hired and told "Search for traps
+// in front of us", walks next to the hex ahead of its hero and taps its Cleric class (every trap within 3 disabled).
+const WIZARD_TRAPS = !IS_FOLLOWER && !!VILLAGE_ID && NPC_DEF?.role === 'wizard' && NPC_DEF?.traps ? trapCfg(NPC_DEF) : null;
+const TRAP_SEEKER = NPC_DEF?.role === 'trap_seeker';
+let trapOut = false;     // the wizard: inside my wall, its next trap outside — the gateway is kept clear for it (snapshot trap_out, raidLeaving)
+let trapLaying = null;    // the wizard: { slot, gen, q, r, effect_id, mode, n, range, site, since } — laying on that hex (snapshot trap_laying_json)
+let seekTraps = [];       // the trap seeker: what my Super Sense finds around me [{ q, r, effect_id, name, kind }] (snapshot seek_traps_json)
+const trapSearch = new Set();   // a hero: my trap seekers told to search ahead (snapshot trap_search_csv) — until another command
+const trapName = (id) => data.effects?.[id]?.name || String(id || '').replace(/^effect_/, '').replace(/_/g, ' ');
 entity.repair = null;   // { q, r, n, at } — actions of work in a row on that hex (snapshot repair_json)
 // Test Random with other teams' GameModels proposals (2026-11-25, ui-server + gm-proposals.mjs): GAMEMODELS_PROPOSALS
 // = the vote refs { kind: 'gamemodels', id, branch, commit, sha256, ns, author } of the proposals in this game's catalog.
@@ -2059,6 +2075,20 @@ const archive = [...profileArchived];   // a profile character's archive cards s
 for (const cid of String(process.env.FORCE_ARCHIVE || '').split(',').map(s => s.trim()).filter(Boolean)) {
   const c = /^(effect|skill)_/.test(cid) ? cardFromRef({ kind: cid.startsWith('skill_') ? 'skill' : 'effect', id: cid }) : creatureCard(cid);
   if (c) archive.push(c);
+}
+// Swarm coverage (Phase C, user 2026-11-29: "the swarm really covers trade"): SWARM_TRADE_ARCHIVE=<n> gives a hero that
+// has no effect / skill card in its archive n effect cards picked by its label (different heroes → different cards, so
+// a trade pair exists). Cosmetic for the resolver (the archive is in no reveal, plan or state hash); off by default.
+if (Number(process.env.SWARM_TRADE_ARCHIVE) > 0 && CHARACTER_ID && !process.env.OWNER_PEER_ID && !SHADOW_OF && !profileChar && !archive.some(c => c.kind === 'effect' || c.kind === 'skill')) {
+  const pool = [...EFFECTS_IMPLEMENTED].filter(id => /^effect_/.test(id)).sort();
+  let h = 2166136261;
+  for (const ch of PEER_LABEL) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  const want = Math.min(6, Number(process.env.SWARM_TRADE_ARCHIVE));
+  for (let i = 0; i < want * 4 && pool.length && archive.filter(c => c.kind === 'effect').length < want; i++) {
+    const id = pool[(h + i * 7919) % pool.length];
+    if (!archive.some(c => c.effect_id === id)) { const c = cardFromRef({ kind: 'effect', id }); if (c) archive.push(c); }
+  }
+  console.log(`[${PEER_LABEL}] swarm: ${archive.filter(c => c.kind === 'effect').length} effect card(s) in my archive for trades (SWARM_TRADE_ARCHIVE): ${archive.filter(c => c.kind === 'effect').map(c => c.effect_id).join(', ')}`);
 }
 const willArchive = new Set();   // card_ids marked for the archive this action
 const DECK_MIN = 15;
@@ -2402,6 +2432,25 @@ let shadowDeath = null;   // a shadow's death: { killer, killer_name, card, gift
 // Unattended characters (rule_unattended_character): my master (I am unattended — unattendedLeader), and `out` once I
 // left the dimension (alone for VANISH_MS, or Dimension Out) — receivers drop me, the Doors stop counting me alive.
 let ledBy = '';
+// Phase C ally command (parley.mjs): what every unit I lead does — 'follow' | 'hold' | 'fallback' ("Full back!"). Snapshot
+// `follow_cmd` + the /summon-hold heartbeat; my followers' own planning reads it. Outside the state hash. SAVED (user
+// 2026-11-29: "a unit stays in the state last ordered"): a hero's in its profile character (follow_cmd), else in an order
+// file; a follower keeps the last order it received in its own order file. 'follow' only when nothing was ever ordered.
+const ORDER_DIR = path.join(profileDir(), 'orders', DIM_ID);
+const LEADER_ORDER_FILE = path.join(ORDER_DIR, orderFileName(`hero_${PEER_LABEL}`));   // (the dimension dir keeps it per game; a random hero re-rolls its character id)
+const UNIT_ORDER_FILE = path.join(ORDER_DIR, orderFileName(`unit_${process.env.OWNER_PEER_ID || SHADOW_OF || 'x'}_${process.env.NPC_ID || CREATURE_ID || CHARACTER_ID || PEER_LABEL}`));
+let followCmd = entity.kind === 'character' && !IS_COMPANION
+  ? normFollowCmd((profileChar && FOLLOW_CMDS.includes(profileChar.follow_cmd) ? profileChar.follow_cmd : '') || loadOrder(LEADER_ORDER_FILE) || 'follow')
+  : 'follow';
+let tradeMark = null;   // Phase C trade mark over my hero (setTradeMark; declared early: the snapshot reads it at boot)
+let followOrder = IS_COMPANION || SHADOW_OF ? loadOrder(UNIT_ORDER_FILE) : '';   // the follower's last order received ('' = never)
+if (followCmd !== 'follow') console.log(`[${PEER_LABEL}] ally command: ${followCmd} ("${FOLLOW_CMD_ASK[followCmd]}") restored — my followers keep it`);
+if (followOrder) console.log(`[${PEER_LABEL}] ally command: ${followOrder} ("${FOLLOW_CMD_ASK[followOrder]}") — the last order I received, restored`);
+// Phase C hero parley state (declared early: the RPC is attached at boot, its handler may run before the module ends).
+let parleyRequest = null, parleyReady = false;
+const parleyAnswers = new Map(), parleyPending = new Map(), parleyAsks = new Map(), heroInfo = new Map(), heroTrade = new Map();
+const tradesOut = new Map(), tradesIn = new Map(), tradeReserved = new Set(), tradeLive = new Set(), sightings = new Map(), parleyLlmRest = new Map();
+const parleyGate = createRateGate(6, 60_000);
 let outNow = false;
 let dimOut = null;   // Dimension Out in progress: { start_turn, until_turn } (dimOutStart; snapshot dim_out_until_turn)
 const outPeers = new Map();   // peer id → its last (out) record: ignored from now on, kept as a tombstone in my Door
@@ -2448,6 +2497,7 @@ function currentStateSnapshot(slim = false) {
     // Dimension Out (rule_dimension_out): the turn I leave at (-1 = none) — every UI counts it down on my unit.
     dim_out_until_turn: dimOut ? dimOut.until_turn : -1, dim_out_start_turn: dimOut ? dimOut.start_turn : -1,
     ai_role: AI_ROLE,   // AI skirmish: 'builder' lets every resolver raise my Barricades (reveal `build`)
+    ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
     ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO, ...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
     ...(HOMEWARD_TO ? { homeward_to: HOMEWARD_TO } : {}),
     // alignment in percent of good (2026-11-25): a hero's own (race + its deeds), an NPC's its village race's; monsters none
@@ -2460,6 +2510,11 @@ function currentStateSnapshot(slim = false) {
     ...(GM_PROPOSALS.length && IS_HUMAN && !IS_COMPANION ? { gm_proposals_json: JSON.stringify(GM_PROPOSALS) } : {}),
     ...(GM_PROPOSAL_SELF ? { proposal_ref_json: JSON.stringify(GM_PROPOSAL_SELF) } : {}),
     ...(MASON ? { repair_json: JSON.stringify(entity.repair || null) } : {}),
+    // phase D (cosmetic / planning, not hashed): the wizard laying a trap, what my trap seeking found, my seekers searching
+    ...(WIZARD_TRAPS && trapOut ? { trap_out: '1' } : {}),
+    ...(WIZARD_TRAPS ? { trap_laying_json: JSON.stringify(trapLaying ? { q: trapLaying.q, r: trapLaying.r, effect_id: trapLaying.effect_id } : null) } : {}),
+    ...(TRAP_SEEKER ? { seek_traps_json: JSON.stringify(seekTraps.slice(0, 12)) } : {}),
+    ...(trapSearch.size ? { trap_search_csv: [...trapSearch].sort().join(',') } : {}),
     ...(SIEGE ? { siege_class: SIEGE.class, siege_shots_json: JSON.stringify(entity.siegeShots), siege_turn: entity.siegeTurn, ram_json: JSON.stringify(entity.ram) } : {}),
     world_edits_json: JSON.stringify(entity.worldEdits || []),
     world_ledger_json: JSON.stringify(entity.worldLedger || []),
@@ -2778,6 +2833,11 @@ if (AI_ROLE || LLM_SERVE) {
   handle = llmRouter.handle;
   setTimeout(() => llmRouter.refreshTeam().catch(() => {}), 3_000).unref?.();
   setInterval(() => llmRouter.refreshTeam().catch(() => {}), 15_000).unref?.();
+}
+// Phase C parley (parley.mjs): /chaos/<dim>/parley/1 — direct libp2p only (never the nostr bus); a hero's own node.
+if (entity.kind === 'character' && !IS_COMPANION && !SHADOW_OF) {
+  try { parleyRequest = await attachParleyRpc({ libp2p, proto: PARLEY_PROTO(DIM_ID), openConnTo, handle: (m, pid) => parleyHandle(m, pid) }); }
+  catch (e) { console.warn(`[${PEER_LABEL}] parley: rpc not attached (${e.message})`); }
 }
 // FXG: foreign profile cards that were not in the content cache at boot — fetched from the peers that announce
 // them (fx_have / sk_have) or git / httpd; a card that arrives joins my deck (random spot) or archive. Private state.
@@ -3401,7 +3461,7 @@ async function publishPublicState(viaBus = false) {
   // World edits / build orders made outside a resolution (a quest handed in, a builder hired, an order given) ride
   // on no envelope while I stand and talk, and Gun / clock frames carry neither — send the full state now, or the
   // village never learns its builder was hired (2026-11-24: vrec unseen for minutes).
-  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}`;
+  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}|${snap.follow_cmd || ''}|${snap.watcher || ''}|${snap.trade_mark_json || ''}`;
   if (editsSig !== lastEditsSig) {
     if (lastEditsSig && entity.kind === 'character') console.log(`[${PEER_LABEL}] world edits changed (${(entity.worldEdits || []).length}) — full state out`);
     lastEditsSig = editsSig; viaBus = true;
@@ -5808,6 +5868,48 @@ async function doResolution() {
   // peeks, traps lifted / moved / laid, tokens, revivals, a step — judged identically on every peer and
   // applied by whoever owns the piece of state. Deterministic: reveals are sorted by actor, picks by id.
   const trapGone = new Set();           // traps lifted / moved this action — they spring nowhere
+  // Village traps (phase D, user 2026-11-29; js/village-traps.js): the wizards' armed traps in the view's world-edit
+  // ledger (`vtrp:` edits; a gone edit of the same id disarms one). One springs only on a unit HOSTILE to its village,
+  // judged on the view like the towers: a wild monster, a hero (or a unit of one) a villager of it in view is hostile to
+  // (hostile_to_csv), a villager of a village at war with it. damage: like a building's hidden trap (trap power, card →
+  // the victim); lock: n actions lost; banish: thrown `range` hexes away (banishTile, a hash of the trap id). Every
+  // peer logs it; the victim writes the gone edit (trap_spent hook, owner 'world').
+  const vTraps = GAMEMODELS ? armedVillageTraps(worldEditsNow) : [];
+  const vTrapVil = new Map();
+  const vTrapVilOf = (vid) => {
+    if (!vTrapVil.has(vid)) {
+      const h = new Set();
+      for (const o of view.values()) if (isVillagerSnap(o) && o.village_id === vid) for (const x of String(o.hostile_to_csv || '').split(',')) if (x) h.add(x);
+      vTrapVil.set(vid, { npc_id: 'village_trap', village_id: vid, hostile_to_csv: [...h].sort().join(',') });
+    }
+    return vTrapVil.get(vid);
+  };
+  const vTrapHostile = (tp, who) => { const sv = view.get(who); return !!sv && !(isVillagerSnap(sv) && sv.village_id === tp.v) && !villageNeutral(vTrapVilOf(tp.v), sv, villageWarOf(view)); };
+  const vTrapsAt = (q, r, who) => vTraps.filter(tp => tp.q === q && tp.r === r && !trapGone.has(tp.id) && !spentIds.has(`trap:${tp.id}`) && vTrapHostile(tp, who));
+  const vTrapRec = (tp) => ({ ...tp, owner: 'world', trigger: 'enter', elements: [...(data.effects[tp.effect_id]?.data?.element_cost || [])], power: TRAP_POWER, building: 'the village ward', village_trap: true });
+  const villageTrapFx = [];   // { on, kind: 'lock' | 'banish', n, effect_id, id, v, q, r }
+  const springVillageTrap = (tp, who) => {
+    if (spentIds.has(`trap:${tp.id}`)) return;
+    const vName = villageById(MAP_SEED, tp.v)?.team || tp.v;
+    if (tp.mode === 'damage') {
+      springTrap(vTrapRec(tp), who);
+      log(`[${PEER_LABEL}] village trap: ${trapName(tp.effect_id)} (damage) of ${vName} springs on ${view.get(who)?.name || who.slice(0, 14)} at (${tp.q},${tp.r})`);
+      return;
+    }
+    spentIds.add(`trap:${tp.id}`);
+    trapsSpent.push({ owner: 'world', id: tp.id, victim: who, effect_id: tp.effect_id, mode: tp.mode, trigger: 'enter', holder: null, card_id: null });
+    if (untouchable(who, 'world')) { log(`[${PEER_LABEL}] village trap: ${trapName(tp.effect_id)} (${tp.mode}) of ${vName} springs on ${who.slice(0, 14)} at (${tp.q},${tp.r}) — it cannot touch it`); return; }
+    if (tp.mode === 'lock') {
+      villageTrapFx.push({ on: who, kind: 'lock', n: tp.n, effect_id: tp.effect_id, id: tp.id, v: tp.v, q: tp.q, r: tp.r });
+      log(`[${PEER_LABEL}] village trap: ${trapName(tp.effect_id)} (lock) of ${vName} springs on ${view.get(who)?.name || who.slice(0, 14)} at (${tp.q},${tp.r}) → ${tp.n} action(s) lost`);
+      return;
+    }
+    const taken = (q, r) => [...view.keys()].some(id => id !== who && lifeOf(id) > 0 && (() => { const t = postTile(id); return !!t && t.tile_q === q && t.tile_r === r; })());
+    const to = banishTile(MAP_SEED, tp, villageById(MAP_SEED, tp.v), (q, r) => hexWalkableAt(MAP_SEED, q, r) && !labyrinthBlocks(q, r) && !obstacleAt(q, r) && !buildingFeatureAt(MAP_SEED, q, r) && !taken(q, r));
+    if (to) nextTiles.set(who, { q: to.q, r: to.r });
+    villageTrapFx.push({ on: who, kind: 'banish', effect_id: tp.effect_id, id: tp.id, v: tp.v, q: tp.q, r: tp.r, to: to ? { q: to.q, r: to.r } : null });
+    log(`[${PEER_LABEL}] village trap: ${trapName(tp.effect_id)} (banish) of ${vName} springs on ${view.get(who)?.name || who.slice(0, 14)} at (${tp.q},${tp.r}) → ${to ? `thrown to (${to.q},${to.r}), ${hexD(tp, to)} hexes away` : 'no free hex to throw it to'}`);
+  };
   const occupantAt = (q, r) => [...view.keys()].filter(id => lifeOf(id) > 0 && (() => { const t = postTile(id); return !!t && t.tile_q === q && t.tile_r === r; })()).sort()[0] || null;
   const tileNear = (id, t) => { const v = view.get(id); return !!v && !!t && Number.isInteger(t.q) && Number.isInteger(t.r) && hexDistance({ tile_q: v.tile_q, tile_r: v.tile_r }, { tile_q: t.q, tile_r: t.r }) <= 1; };
   const trapsNear = (id, pred = () => true) => allTraps.filter(tp => !trapGone.has(tp.id) && tileNear(id, tp) && pred(tp));
@@ -5861,7 +5963,8 @@ async function doResolution() {
   const disableTrapsNear = (me, here, R) => {
     const laid = trapsInRange(allTraps.filter(tp => tp.owner !== me && !trapGone.has(tp.id) && !spentIds.has(`trap:${tp.id}`)), here, R, hexD);
     const world = trapsInRange(hexesWithin(here, R).flatMap(h => worldTrapsOn(h.q, h.r)), here, R, hexD);
-    return [...laid, ...world].map(tp => disableTrap(tp, me, 'active'));
+    const vil = trapsInRange(vTraps.filter(tp => !trapGone.has(tp.id) && !spentIds.has(`trap:${tp.id}`) && vTrapHostile(tp, me)).map(vTrapRec), here, R, hexD);   // phase D: village traps hostile to me
+    return [...laid, ...world, ...vil].map(tp => disableTrap(tp, me, 'active'));
   };
   // ---- Engine-resolved ability requests (class isolation phase 3, 2026-11-20; user ruling #1: a class chooses from a
   // fixed set of engine placement / ability results). A class program returns one in its ability `out` (class-engine.mjs
@@ -6088,21 +6191,23 @@ async function doResolution() {
     const before = view.get(who);
     if (!before || lifeOf(who) <= 0 || (before.tile_q === t.q && before.tile_r === t.r)) continue;
     const laid = effectHook('trap_enter', trapHookCtx, { who, q: t.q, r: t.r });   // MV: trap_enter — enemy 'enter' traps here, not lifted / spent
+    const vt = vTrapsAt(t.q, t.r, who);   // phase D: the village traps here that spring on me (I am hostile to their village)
     const wt = before.character_id ? worldTrapAt(t.q, t.r) : null;
     const wtrap = wt && !worldEditsNow.has(wt.id) && !spentIds.has(`trap:${wt.id}`) ? wt : null;
     // C1 step: the mover's standing class (Rogue: threat + trap charges; Cleric: building traps disabled).
     const sc = CL_STEPPERS.find(c => classStanding(who, c)) || null;
     const ring = sc ? foesInRing(who, t, sc) : [];
-    const st = classHook('step', sc, clCtx, { threatReady: !!sc && rogueThreatReady(who, sc), ring, trap: laid.length > 0 || !!wtrap, wtrap: !!wtrap, building: !!buildingTileAt(t.q, t.r), trapLeft: sc ? rogueTrapLeft(who, sc) : 0 });
+    const st = classHook('step', sc, clCtx, { threatReady: !!sc && rogueThreatReady(who, sc), ring, trap: laid.length > 0 || !!wtrap || vt.length > 0, wtrap: !!wtrap, building: !!buildingTileAt(t.q, t.r), trapLeft: sc ? rogueTrapLeft(who, sc) : 0 });
     if (st.stealth) { classAbilityOut.stealth.push(who); if (who === PEER_ID_STRING) log(`[${PEER_LABEL}] class ${clShort(sc)}: threat charge — unseen inside the threat ring of ${ring.map(o => o.slice(0, 8)).join(', ')} at (${t.q},${t.r}); no monster wakes or chases me this turn`); if (who === PEER_ID_STRING) log(classEventLine(sc, 'threat_charge')); }
     if (st.trap === 'none') continue;
     if (st.trap === 'dodge') { rogueSpendTrap(who, sc, wtrap ? `the hidden trap in ${wtrap.building || 'the building'}` : `${laid.length} trap(s)`, t.q, t.r); continue; }
     if (st.trap === 'disable') {
-      for (const tp of [...laid, ...(wtrap ? [{ ...wtrap, owner: 'world' }] : [])]) disableTrap(tp, who, 'passive');
+      for (const tp of [...laid, ...(wtrap ? [{ ...wtrap, owner: 'world' }] : []), ...vt.map(vTrapRec)]) disableTrap(tp, who, 'passive');
       continue;
     }
     for (const tp of laid) springTrap(tp, who);
     if (wtrap) springTrap({ ...wtrap, owner: 'world' }, who);
+    for (const tp of vt) springVillageTrap(tp, who);
   }
   // Dungeons (user ruling 2026-11-12): the hero who ends the turn's 3rd action in an unexplored one explores
   // it — its trap springs on them (one hero per dungeon: the lowest peer id), the dungeon stays explored
@@ -6302,7 +6407,7 @@ async function doResolution() {
     wardFired.push({ victim, warder, moved: !!entry && nextTiles.get(victim) === entry });
     if (victim === PEER_ID_STRING || warder === PEER_ID_STRING) log(`[${PEER_LABEL}] death ward: ${victim.slice(0, 8)} would fall — stands at 1 hp${entry ? ` back at (${entry.q},${entry.r})` : ''}`);
   }
-  return { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, skillFx };
+  return { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, skillFx, villageTrapFx };
   };
 
   const sumDmg = list => (list || []).reduce((s, d) => s + d.amount, 0);
@@ -6372,7 +6477,7 @@ async function doResolution() {
     real.lifestealForMe.amount += b.res.lifestealForMe.amount;
     real.disableTriggers.unshift(...b.res.disableTriggers);
     real.wardFired.unshift(...b.res.wardFired);
-    real.trapsSpent.unshift(...b.res.trapsSpent); real.afflictionsOut.unshift(...b.res.afflictionsOut); real.obstacleHits.unshift(...b.res.obstacleHits); real.channelsBroken.unshift(...b.res.channelsBroken); real.relocations.unshift(...b.res.relocations); real.blessFired.unshift(...b.res.blessFired); real.classOutcomes.unshift(...b.res.classOutcomes); for (const k of Object.keys(real.classAbilityOut)) real.classAbilityOut[k].unshift(...(b.res.classAbilityOut[k] || []));
+    real.trapsSpent.unshift(...b.res.trapsSpent); real.villageTrapFx.unshift(...(b.res.villageTrapFx || [])); real.afflictionsOut.unshift(...b.res.afflictionsOut); real.obstacleHits.unshift(...b.res.obstacleHits); real.channelsBroken.unshift(...b.res.channelsBroken); real.relocations.unshift(...b.res.relocations); real.blessFired.unshift(...b.res.blessFired); real.classOutcomes.unshift(...b.res.classOutcomes); for (const k of Object.keys(real.classAbilityOut)) real.classAbilityOut[k].unshift(...(b.res.classAbilityOut[k] || []));
   }
   bonusRuns.reverse();
   real.bonusRuns = bonusRuns;
@@ -6443,7 +6548,7 @@ async function doResolution() {
       broadcastUI({ kind: 'peek', what: 'forced', text: `Manipulator: your ${ms.old} returns to your hand — you play ${ms.new} from your hand instead.` });
     }
   }
-  const { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, bonusRuns, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut } = real;
+  const { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, bonusRuns, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, villageTrapFx } = real;
   resolvedAction = hg.action;   // from here my entity shows this action — every snapshot I publish says so (resolverBase)
   // Combo damage emission (user ruling 2026-11-05): for every actor whose
   // pre-reveal snapshot shows an active combo on its FINAL slot AND whose
@@ -6560,9 +6665,15 @@ async function doResolution() {
         discard.push(c);
         console.log(`[${PEER_LABEL}] I dealt with the ${c.name} trap — its card goes to my discard pile${ts.disabled ? ' (cleric: disabled, no damage)' : ''}`);
         if (x.notice === 'cleric') broadcastUI(handMsg({ notice: `⚜ ${clName(entity.classId)}: the ${c.name} trap ${isDungeon ? 'of the dungeon' : ts.owner === 'world' ? 'hidden in the building' : 'here'} is disabled before it springs — no damage; its card joins your discard pile` }));
-        else if (x.notice === 'dungeon' || x.notice === 'building') broadcastUI(handMsg({ notice: isDungeon ? `⚠ You explore the dungeon — its trap springs: ${c.name}. Its card joins your discard pile; the dungeon re-arms in 5 turns` : `⚠ A hidden trap in the building springs: ${c.name} — its card goes to your discard pile` }));
+        else if (x.notice === 'dungeon' || x.notice === 'building') broadcastUI(handMsg({ notice: isDungeon ? `⚠ You explore the dungeon — its trap springs: ${c.name}. Its card joins your discard pile; the dungeon re-arms in 5 turns` : isVillageTrapId(ts.id) ? `⚠ A ward-trap of the village springs: ${c.name} — its card goes to your discard pile` : `⚠ A hidden trap in the building springs: ${c.name} — its card goes to your discard pile` }));
       },
     });
+  }
+  // Phase D: a village trap's lock / banish that sprang on me (its gone edit: the trap_spent loop above).
+  for (const fx of villageTrapFx || []) if (fx.on === PEER_ID_STRING) {
+    const vName = villageById(MAP_SEED, fx.v)?.team || fx.v;
+    if (fx.kind === 'lock') { entity.lockList.push({ effect_id: fx.effect_id, by: 'world', n: fx.n }); syncLost(); console.log(`[${PEER_LABEL}] village trap: the ${trapName(fx.effect_id)} ward of ${vName} locks me — ${fx.n} action(s) lost`); broadcastUI(handMsg({ notice: `⚠ A ${trapName(fx.effect_id)} ward of ${vName} springs — you lose ${fx.n} action${fx.n === 1 ? '' : 's'}` })); }
+    else { console.log(`[${PEER_LABEL}] village trap: the ${trapName(fx.effect_id)} ward of ${vName} banishes me${fx.to ? ` to (${fx.to.q},${fx.to.r})` : ''}`); broadcastUI(handMsg({ notice: `⚠ A ${trapName(fx.effect_id)} ward of ${vName} springs — you are thrown far from the village` })); }
   }
   // Class cards (user ruling 2026-10-30) — what happened to MY class this action.
   for (const co of classOutcomes) {
@@ -8115,6 +8226,8 @@ function raidLeaving(inside) {
     if (o && raidPhase(MAP_SEED, o, edits, hg.turn, raidCfg(v, RAID_OVER), raidAlive) === 'march')
       out = (o.rec.party || []).some(l => { if (l === UNIT_LABEL) return false; const p = peersPublic.get(`peer:${l}`); return !!p && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && inside(_tq(p)); });
   } catch { out = false; }
+  // phase D: my village's wizard walks out to lay a trap — the gateway is kept clear for it the same way
+  if (!out && !WIZARD_TRAPS) out = livePeers().some(p => p && p.peer_id !== PEER_ID_STRING && p.trap_out === '1' && p.village_id === VILLAGE_ID && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && inside(_tq(p)));
   if (out !== raidOutCache.v) console.log(`[${PEER_LABEL}] raid: ${out ? 'the raid marches out — I keep the gateway clear' : 'the raid is out — back to my post'}`);
   raidOutCache = { action: hg.action, v: out };
   return out;
@@ -8209,7 +8322,7 @@ function agendaContext() {
     home: NPC_HOME || me, foe, friend: unit(friends[0]), stranger, leader: leaderSnap && Number.isInteger(leaderSnap.tile_q) ? unit(leaderSnap) : null,
     village: v ? { id: v.id, name: v.name, q: v.q, r: v.r, radius: v.radius, cap: v.cap, units: peers.filter(p => p.village_id === v.id && !p.follower).length + 1,
       alarm: villageHostile.size > 0 && !!foe && villageHostile.has(foe.id), rep: v.reputation,
-      broken: MASON && masonSite(me) ? 1 : 0 } : null,   // the builder (+ mason, 2026-11-29) mends before it builds
+      broken: MASON && masonSite(me) ? 1 : 0, traps_left: WIZARD_TRAPS ? wizardTrapsLeft(me) : 0 } : null,   // the builder (+ mason, 2026-11-29) mends before it builds
     raid: NPC_DEF && !IS_FOLLOWER ? raidCtx(me) : null,   // R6: I march in my village's raid party
     turn: hg.turn,
   };
@@ -8373,6 +8486,7 @@ function goalPlan(goal, ctx) {
       masonSay(st?.stepTo ? `walking to (${site.q},${site.r})` : `no way to (${site.q},${site.r})`);
       return st?.stepTo ? { code: moveCode, target: st.stepTo } : still;
     }
+    case 'lay_traps': return wizardTrapPlan(me, moveCode) || goalPlan({ do: 'wander', radius: 2 }, ctx);   // phase D: the wizard's next trap
     case 'idle': default: return still;
   }
 }
@@ -8388,6 +8502,171 @@ function masonSite(me) {
   return out.sort((a, b) => _hd(me, a) - _hd(me, b) || a.q - b.q || a.r - b.r)[0] || null;
 }
 // Apply a plan { code, target?, build? } like llmApply does. true when applied.
+// ---- phase D (user 2026-11-29): the wizard lays its village's traps; the trap seeker keeps a Super Sense up and searches ----
+const _trapSiteMemo = new Map();
+const trapFree = (q, r) => hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r) && !isVillageWallAt(MAP_SEED, q, r) && !dungeonAt(MAP_SEED, q, r);
+function villageTrapSites(v) {
+  if (!_trapSiteMemo.has(v.id)) { const s = trapSites(MAP_SEED, v, trapFree, WIZARD_TRAPS?.max ?? 20); if (s.length) _trapSiteMemo.set(v.id, s); return s; }
+  return _trapSiteMemo.get(v.id);
+}
+const wizardSkip = new Map();   // slot → action until which I leave it (no way there / somebody stands on it)
+let wizardWalkLog = -1, wizardSayAt = -99;
+const wizardSites = (v) => villageTrapSites(v).filter(x => !((wizardSkip.get(x.slot) ?? -1) > hg.action));
+function wizardTrapsLeft(me) {
+  const v = villageById(MAP_SEED, VILLAGE_ID);
+  if (!v || !WIZARD_TRAPS) return 0;
+  const edits = ledgerEdits(villageLedger()), sites = wizardSites(v);
+  return nextTrap(MAP_SEED, v, sites, edits, WIZARD_TRAPS, me, hg.turn) ? Math.max(1, trapsLeft(v, sites, edits, WIZARD_TRAPS)) : 0;
+}
+// One action of laying on the site (an Empty Posture, a balloon, the ✨ marker everyone near sees), then the trap is
+// armed: my world edit `vtrp:<vid>:<slot>:<gen>` (persisted by the ledger like every village record).
+function wizardTrapPlan(me, moveCode) {
+  const v = villageById(MAP_SEED, VILLAGE_ID);
+  if (!v || !WIZARD_TRAPS) return null;
+  const edits = ledgerEdits(villageLedger());
+  if (trapLaying && trapLaying.q === me.q && trapLaying.r === me.r && hg.action > trapLaying.since) {
+    const t = trapLaying, id = villageTrapId(v.id, t.slot, t.gen);
+    trapLaying = null;
+    if (!(entity.worldEdits || []).some(e => e.id === id)) {
+      const e = { id, v: v.id, slot: t.slot, gen: t.gen, q: t.q, r: t.r, effect_id: t.effect_id, mode: t.mode, ...(t.mode === 'lock' ? { n: t.n } : {}), ...(t.mode === 'banish' ? { range: t.range } : {}), site: t.site, turn: hg.turn, at: hg.action };
+      entity.worldEdits.push(e); edits.push({ ...e, by: PEER_ID_STRING });
+      _autosave?.markDirty?.();
+      console.log(`[${PEER_LABEL}] wizard: laid a ${trapName(t.effect_id)} trap (${t.mode}) at (${t.q},${t.r}) — the ${t.site} of ${v.team}; ${armedVillageTraps(edits, v.id).length}/${WIZARD_TRAPS.max} armed`);
+      publishPublicState().catch(() => {});
+    }
+  }
+  const nx = nextTrap(MAP_SEED, v, wizardSites(v), edits, WIZARD_TRAPS, me, hg.turn);
+  const wasOut = trapOut;
+  trapOut = false;
+  if (!nx) { trapLaying = null; if (wasOut) publishPublicState().catch(() => {}); return null; }
+  // inside my wall, the site outside: through the gate — the gate post steps aside for me (trap_out → raidLeaving),
+  // never while a stranger the village does not welcome stands within 4 of me
+  const inW = (t) => !!v.wall && _hd(t, v) < v.wall.radius;
+  const sx = agendaCtxCache?.ctx?.stranger, rp = agendaCtxCache?.ctx?.village?.rep;
+  if (inW(me) && !inW(nx) && !(sx && sx.dist <= 4 && rp && sx.rep < rp.enter)) trapOut = true;
+  if (trapOut !== wasOut) publishPublicState().catch(() => {});
+  if (me.q === nx.q && me.r === nx.r) {
+    if (!trapLaying || trapLaying.slot !== nx.slot) {
+      trapLaying = { slot: nx.slot, gen: nx.gen, q: nx.q, r: nx.r, effect_id: nx.kind.effect_id, mode: nx.kind.mode, n: nx.kind.n ?? 2, range: nx.kind.range ?? 15, site: nx.site, since: hg.action };
+      console.log(`[${PEER_LABEL}] wizard: laying a ${trapName(nx.kind.effect_id)} trap (${nx.kind.mode}) at (${nx.q},${nx.r}) — the ${nx.site} of ${v.team}`);
+      if (hg.action - wizardSayAt >= 3) { wizardSayAt = hg.action; pendingSay = { action: hg.action, text: `✨ ${npcLine(NPC_DEF, 'traps', hg.action) || 'This ground is warded now.'}` }; }
+      publishPublicState().catch(() => {});
+    }
+    return { code: 'EP' };
+  }
+  trapLaying = null;
+  const st = npcStepToward(nx) || (trapOut ? npcStepToward(v.wall.inner) : null);
+  if (!st && trapOut) { if (wizardWalkLog !== `gate:${nx.slot}`) { wizardWalkLog = `gate:${nx.slot}`; console.log(`[${PEER_LABEL}] wizard: waiting at the gate of ${v.team} to go out to (${nx.q},${nx.r})`); } return { code: 'EP' }; }
+  if (!st) { wizardSkip.set(nx.slot, hg.action + 30); console.log(`[${PEER_LABEL}] wizard: no way to (${nx.q},${nx.r}) — that trap waits`); return null; }
+  if (wizardWalkLog !== nx.slot) { wizardWalkLog = nx.slot; console.log(`[${PEER_LABEL}] wizard: walking to (${nx.q},${nx.r}) to lay a ${trapName(nx.kind.effect_id)} trap — the ${nx.site} of ${v.team}, ${_hd(me, nx)} hexes`); }
+  return { code: moveCode, target: st };
+}
+// What the trap seeker's Super Sense finds on its hex and the six around it: laid traps of others (traps_json), village
+// traps, buildings' hidden traps — the cards stay where they are; my hero's map shows them (seek_traps_json).
+function seekerSensed(me) {
+  const ring = [me, ...hexNeighbours(me.q, me.r)], key = new Set(ring.map(h => `${h.q},${h.r}`));
+  const out = [];
+  for (const p of livePeers()) if (p && p.peer_id !== PEER_ID_STRING) for (const t of parseJsonArr(p.traps_json)) if (key.has(`${t.q},${t.r}`)) out.push({ q: t.q, r: t.r, effect_id: t.effect_id, name: trapName(t.effect_id), kind: 'laid' });
+  const edits = ledgerEdits(villageLedger());
+  for (const t of armedVillageTraps(edits)) if (key.has(`${t.q},${t.r}`)) out.push({ q: t.q, r: t.r, effect_id: t.effect_id, name: trapName(t.effect_id), kind: 'village', mode: t.mode });
+  const sprung = new Set(edits.filter(e => e.gone && typeof e.id === 'string' && e.id.startsWith('wtrap:')).map(e => e.id));
+  for (const h of ring) { const wt = worldTrapAt(h.q, h.r); if (wt && !sprung.has(wt.id)) out.push({ q: h.q, r: h.r, effect_id: wt.effect_id, name: trapName(wt.effect_id), kind: 'building' }); }
+  return out;
+}
+let seekLogAt = -1, seekTrail = [], seekKnown = new Set();
+const seekSay = (line) => { if (hg.action !== seekLogAt) { seekLogAt = hg.action; console.log(`[${PEER_LABEL}] trap seeker: ${line}`); } };
+function trapSeekerPlan() {
+  if (entity.life <= 0 || casting || typeof queuedEffect === 'number') return false;
+  const here = { tile_q: entity.tile.q, tile_r: entity.tile.r }, me = { q: entity.tile.q, r: entity.tile.r };
+  const adj = npcEnemies().some(p => Number.isInteger(p.tile_q) && hexDistance(here, p) <= 1);
+  const hasSense = [...entity.permanents].some(id => EFFECT_RULES[id]?.sensesTraps);
+  seekTraps = hasSense ? seekerSensed(me) : [];
+  for (const t of seekTraps) { const k = `${t.q},${t.r}:${t.effect_id}`; if (!seekKnown.has(k)) { seekKnown.add(k); console.log(`[${PEER_LABEL}] trap seeker: Super Sense — a ${t.name} trap (${t.kind}) at (${t.q},${t.r})`); } }
+  // 1. keep at least one Super Sense in my permanents (user 2026-11-29): cast one when none stands and nothing is on me
+  if (!hasSense && !adj) {
+    const i = hand.findIndex(c => c.kind === 'effect' && EFFECT_RULES[c.effect_id]?.sensesTraps);
+    if (i >= 0) {
+      const pIdx = hand.findIndex(c => c.kind === 'action' && c.code === 'P');
+      queued = [pIdx >= 0 ? pIdx : 'EMPTY']; queuedSkills = []; queuedExtra = null; queuedDestroy = null; queuedEffect = i; queuedEffect2 = null; queuedChain = []; queuedAura = false; target = null; npcCastAim = null;
+      seekSay(`casting Super Sense (${hand[i].element_cost.join('+')}) — I keep one up`);
+      return true;
+    }
+  }
+  // 2. hired, told to search: next to the hex ahead of my hero (never on it), Cleric tap every action it is ready
+  if (!IS_FOLLOWER || adj) return false;
+  const owner = ownerPeerId ? peersPublic.get(ownerPeerId) : null;
+  if (!owner || !Number.isInteger(owner.tile_q) || !String(owner.trap_search_csv || '').split(',').includes(PEER_ID_STRING)) { seekTrail = []; return false; }
+  const ot = { q: owner.tile_q, r: owner.tile_r }, last = seekTrail[seekTrail.length - 1];
+  if (!last || last.q !== ot.q || last.r !== ot.r) { seekTrail.push(ot); if (seekTrail.length > 4) seekTrail.shift(); }
+  // the hex ahead: my hero's neighbour farthest from where it came from (it faces the way it walks), else from me
+  const from = seekTrail.length > 1 ? seekTrail[seekTrail.length - 2] : me;
+  const front = hexNeighbours(ot.q, ot.r).sort((a, b) => _hd(b, from) - _hd(a, from) || a.q - b.q || a.r - b.r)[0];
+  const occ = new Set(livePeers().filter(p => p && (p.life ?? 0) > 0 && p.peer_id !== PEER_ID_STRING && Number.isInteger(p.tile_q)).map(p => `${p.tile_q},${p.tile_r}`));
+  const free = (q, r) => !occ.has(`${q},${r}`) && !!dimMap?.has(q, r) && hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r);
+  const ready = !!entity.classId && entity.permanents.has(entity.classId) && !entity.classArchived && !entity.classTapped && classKindOf(entity.classId) === 'tap';
+  const slotOf = (code) => hand.findIndex(c => c.kind === 'action' && c.code === code);
+  const onIt = me.q === front.q && me.r === front.r;
+  let via = null;
+  if (onIt || _hd(me, front) !== 1) {
+    const spot = hexNeighbours(front.q, front.r).filter(h => free(h.q, h.r) && !(h.q === ot.q && h.r === ot.r)).sort((a, b) => _hd(me, a) - _hd(me, b) || a.q - b.q || a.r - b.r)[0];
+    via = spot ? (npcStepToward(spot) || (_hd(me, spot) === 1 ? spot : null)) : null;
+  }
+  if (via) { const mi = slotOf('M'); queued = mi >= 0 ? [mi] : ['EM']; target = via; }
+  else { const pi = slotOf('P'); queued = pi >= 0 ? [pi] : ['EMPTY']; target = null; }
+  queuedSkills = []; queuedExtra = null;
+  queuedClassAbility = ready;   // the Cleric's tap: every trap within 3 not mine is disabled (none there → it stays ready)
+  seekSay(`searching ahead of ${owner.name || 'my hero'} — the hex ahead (${front.q},${front.r})${via ? `, stepping to (${via.q},${via.r})` : ', in place'}${ready ? ', Cleric tap' : ''}; ${seekTraps.length ? `${seekTraps.length} trap(s) sensed: ${seekTraps.map(t => `${t.name}@${t.q},${t.r}`).join(' ')}` : 'nothing sensed'}`);
+  return true;
+}
+// Test games (TRAP_SEEKER_TEST=1, private / swarm dimensions only): the first wanderer of a village I found counts as
+// walked home (no relationship bonus unless TRAP_SEEKER_TEST_REP), so its trap seeker lives there at once.
+const TRAP_SEEKER_TEST = process.env.TRAP_SEEKER_TEST === '1' && (DIM_PRIVATE || /^Swarm-/.test(DIM_NAME));
+function trapSeekerTestHome(v, edits) {
+  const w = villageWanderers(MAP_SEED, v)[0];
+  if (!w || edits.some(e => e.id === `vhome:${w.label}`) || (entity.worldEdits || []).some(e => e.id === `vhome:${w.label}`)) return;
+  if (!Object.values(GAMEMODELS?.npcs || {}).some(n => n.rescued_from === w.npc)) return;
+  const e1 = { id: `vrec:${w.label}`, v: v.id, by_homeward: 1, at: hg.action }, e2 = { id: `vhome:${w.label}`, v: v.id, d: Math.max(0, Math.min(60, Number(process.env.TRAP_SEEKER_TEST_REP) || 0)), turn: hg.turn, at: hg.action, test: 1 };   // TRAP_SEEKER_TEST_REP: a relationship bonus for the test (a welcome hero)
+  entity.worldEdits.push(e1, e2); edits.push({ ...e1, by: PEER_ID_STRING }, { ...e2, by: PEER_ID_STRING });
+  console.log(`[${PEER_LABEL}] trap seeker: test — ${w.name} counts as walked home to ${v.team}; it lives there as its trap seeker`);
+}
+// The village traps my hero's map shows (browser + Godot, WS {kind:'village_traps'}): the armed traps of villages that
+// are not hostile to me (relationship ≥ hostile, not on a villager's hostile_to_csv), what my trap seekers found, and
+// the wizards seen laying one. Never the resolver.
+let vtUiSig = '', vtUiAt = 0;
+function villageTrapsForUI() {
+  if (!GAMEMODELS || entity.kind !== 'character' || IS_COMPANION || SHADOW_OF) return [];
+  const me = { q: entity.tile.q, r: entity.tile.r }, ledger = villageLedger(), edits = ledgerEdits(ledger), peers = livePeers().filter(Boolean);
+  const vis = new Map();
+  const visible = (vid) => {
+    if (!vis.has(vid)) {
+      const v = villageById(MAP_SEED, vid);
+      const listed = peers.some(p => isVillagerSnap(p) && p.village_id === vid && String(p.hostile_to_csv || '').split(',').includes(PEER_ID_STRING));
+      vis.set(vid, { ok: !!v && !listed && villageRep(MAP_SEED, v, PEER_ID_STRING, ledger, MY_RACE) >= (v.reputation?.hostile ?? 40), team: v?.team || vid });
+    }
+    return vis.get(vid);
+  };
+  const out = [], seen = new Set();
+  for (const t of armedVillageTraps(edits)) {
+    if (_hd(me, t) > 40) continue;
+    const vv = visible(t.v);
+    if (vv.ok) { seen.add(`${t.q},${t.r}`); out.push({ q: t.q, r: t.r, effect_id: t.effect_id, name: trapName(t.effect_id), mode: t.mode, village: vv.team, kind: 'village' }); }
+  }
+  for (const p of peers) if (p.owner_peer_id === PEER_ID_STRING && p.seek_traps_json) for (const t of parseJsonArr(p.seek_traps_json)) {
+    if (!Number.isInteger(t.q) || seen.has(`${t.q},${t.r}`)) continue;
+    seen.add(`${t.q},${t.r}`); out.push({ q: t.q, r: t.r, effect_id: t.effect_id, name: t.name || trapName(t.effect_id), mode: t.mode || 'damage', kind: 'found', by: p.name || '' });
+  }
+  for (const p of peers) if (p.trap_laying_json && p.village_id && visible(p.village_id).ok) { try { const l = JSON.parse(p.trap_laying_json); if (l && Number.isInteger(l.q) && _hd(me, l) <= 40) out.push({ q: l.q, r: l.r, effect_id: l.effect_id, name: trapName(l.effect_id), kind: 'laying', by: p.name || '' }); } catch {} }
+  return out;
+}
+setInterval(() => {
+  try {
+    if (!GAMEMODELS || entity.kind !== 'character' || IS_COMPANION || SHADOW_OF) return;
+    const list = villageTrapsForUI(), sig = JSON.stringify(list);
+    if (sig === vtUiSig && Date.now() - vtUiAt < 15_000) return;
+    vtUiSig = sig; vtUiAt = Date.now();
+    broadcastUI({ kind: 'village_traps', traps: list });
+  } catch (e) { console.warn(`[${PEER_LABEL}] village traps ui: ${e.message}`); }
+}, 2_500).unref?.();
 function applyNpcPlan(p) {
   if (typeof p.target === 'string' && !livePeers().some(x => x?.peer_id === p.target && (x.life ?? 0) > 0)) return false;
   const empty = p.code === 'EP' || p.code === 'EM';
@@ -8509,7 +8788,7 @@ function villageTick() {
   // the hero who sees it first records it, with the turn (the rebirth clock)
   for (const p of peers) if (p.npc_id && p.village_id && (p.life ?? 1) <= 0 && !p.village_leaving) {
     const label = unitLabelOf(p).replace(/_f$/, '');
-    if (p.follower && !/_[rw]\d+(_g\d+)?$/.test(label)) continue;   // a quest's new recruit is no resident
+    if (p.follower && !/_[rw]\d+(_h)?(_g\d+)?$/.test(label)) continue;   // (_h: a trap seeker, phase D)   // a quest's new recruit is no resident
     if (Number.isFinite(gone.get(label)) || (entity.worldEdits || []).some(e => e.id === `vgone:${label}`)) continue;   // (an envoy that stayed: venvoy, no death)
     // a raider who fell on the raid (R6): `raid` — its slot is ready RAID respawn_turns (50) later
     entity.worldEdits.push({ id: `vgone:${label}`, v: p.village_id, at: hg.action, turn: hg.turn, ...(p.raid_id ? { raid: p.raid_id } : {}) }); gone.set(label, hg.turn);
@@ -8554,6 +8833,9 @@ function villageTick() {
     if (engines !== !!villageSiegeOut.get(v.id)) { villageSiegeOut.set(v.id, engines); if (units.some(u => u.post === 'siege')) console.log(`[${PEER_LABEL}] village: ${v.team} siege engines ${engines ? `roll out (${war ? 'war party' : `attacked: ${attack.why}`})` : 'stand down'}`); }
     const raidParty = new Set(openRaid(raidsOf(edits, v.id))?.rec?.party || []);   // R6: mustered outside the gate by raidRun
     for (const u of pick) if (!livePeer(u.label) && !raidParty.has(u.label)) spawnVillager(v, u);
+    // phase D: the trap seekers (wanderers walked home) live at the centre — out with the rest of the village
+    if (TRAP_SEEKER_TEST) trapSeekerTestHome(v, edits);
+    for (const u of rescuedUnits(MAP_SEED, v, { turn: hg.turn, edits, gone })) if (!livePeer(u.label) && !raidParty.has(u.label) && !villageSpawning.has(u.label)) spawnVillager(v, u);
     const sum = `${units.length}/${v.cap} units, ${out.length} out`;
     if (villageLogged.get(v.id) !== sum) { villageLogged.set(v.id, sum); console.log(`[${PEER_LABEL}] village: ${v.team} — ${sum}`); }
     try { raidSpawnerTick(v, units, gone, edits, ledger, livePeer); } catch (e) { console.warn(`[${PEER_LABEL}] raid tick: ${e.message}`); }
@@ -8985,6 +9267,7 @@ const ROLE_TOPICS = {
   wizard: [['magic', 'Teach me about my magic.']],
   smith: [['arms', 'Can you make me stronger?']],
   mercenary: [['hire', 'Will you fight at my side?']],
+  trap_seeker: [['hire', 'Will you watch my steps on the road?']],   // phase D (2026-11-29)
   trader: [['wares', 'What do you trade?']],
   healer: [['danger', 'Who comes to you wounded?']],
   dragon: [['danger', 'What do you see from up there?']],
@@ -8993,6 +9276,7 @@ const ROLE_TOPICS = {
 function talkTopics(c) {
   const fill = (s) => s.replace(/\{village\}/g, c.v?.name || 'the village');
   const t = [{ id: 'who', ask: 'Who are you?' }];
+  if (c.mine) t.push(...followCmdTopics());   // Phase C: my follower — "Hold the line!" / "Full back!" / "Follow my lead!"
   const seenTopic = new Set();
   for (const [id, ask] of npcRolesOf(c.def).flatMap(r => ROLE_TOPICS[r] || [])) {
     if (seenTopic.has(id) || (id === 'enter' && (!c.v?.wall || c.follower)) || (id === 'hire' && (c.follower || c.hired))) continue;
@@ -9013,6 +9297,7 @@ function talkTopics(c) {
     const busy = (entity.buildOrders || []).find(o => o.to === c.p.peer_id);
     for (const b of c.def.builds || []) t.push({ id: `build:${b.id}`, ask: busy?.b === b.id ? `${b.ask} (building…)` : b.ask, ready: busy?.b === b.id });
   }
+  if (c.mine && c.def.role === 'trap_seeker') t.push({ id: 'seek', ask: `Search for traps in front of us${trapSearch.has(c.p.peer_id) ? ' (searching…)' : ''}`, ready: trapSearch.has(c.p.peer_id) });   // phase D
   if (npcHasRole(c.def, 'diplomat') && c.v) {   // "propose to lead him to another village" (2026-11-25; the trader + diplomat 2026-11-29)
     if (c.mine) t.push({ id: 'mission', ask: 'Where are we going?' });
     else if (!c.follower) {
@@ -9074,11 +9359,20 @@ function talkAnswer(c, topic) {
   // a sentence starts upper-case even when a placeholder opens it ("Pleasure doing business! Take this Haste")
   const line = (kind, q) => npcLine(c.def, kind, n, vars(q)).replace(/(^|[.!?]\s+)([a-z])/g, (_, a, b) => a + b.toUpperCase());
   const rp = c.v?.reputation || {};
+  if (topic === 'seek' && c.mine) {   // phase D (before the hostile check — he is mine): my trap seeker walks ahead, Super Sense up, and unpicks the traps within 3
+    trapSearch.add(c.p.peer_id);
+    console.log(`[${PEER_LABEL}] trap seeker: ${c.p.name || 'my trap seeker'} searches for traps in front of me`);
+    broadcastUI(handMsg({ notice: `🔎 ${c.p.name || 'Your trap seeker'} walks next to the hex ahead of you, Super Sense up, and taps its Cleric class: every trap within 3 hexes is disabled — until you give another command` }));
+    publishPublicState().catch(() => {});
+    return { text: line('traps') || 'Eyes on the ground. Walk behind me.', done: 'seek' };
+  }
   if (c.v && c.rep < rp.hostile && topic !== 'standing') return { text: line('warn') || 'Begone.' };
   const myAlign = heroAlignment(villageLedgerWithMine(), PEER_ID_STRING, MY_RACE);
   if (c.def.role === 'wanderer' && !c.follower && c.v && Math.abs(myAlign - raceAlignment(c.v.race)) > ALIGN_HOSTILE_GAP && topic !== 'standing')
     return { text: `${line('warn') || 'Keep your distance.'} (You are ${myAlign}% good, the ${c.v.race_name} ${raceAlignment(c.v.race)}% — too far apart: this wanderer is hostile to you.)` };
   if (topic === 'who') return { text: `${c.p.name || c.def.name}. ${c.def.persona || ''} ${line('greet')}`.trim() };
+  if (topic.startsWith('cmd:') && c.mine && trapSearch.delete(c.p.peer_id)) { console.log(`[${PEER_LABEL}] trap seeker: ${c.p.name || 'my trap seeker'} stops searching (${topic.slice(4)})`); publishPublicState().catch(() => {}); }   // phase D: another command ends the search
+  if (topic.startsWith('cmd:') && c.mine) return followCmdAnswer(topic.slice(4), 'a hired villager');
   if (topic.startsWith('quest:')) {
     const x = c.quests.find(y => `quest:${y.id}` === topic);
     if (!x) return { text: line('greet') || 'We have nothing more to ask of you.' };
@@ -9263,24 +9557,746 @@ function talkAnswer(c, topic) {
 }
 function talkMenuMsg(npcPeerId, extra = {}) {
   const c = talkCtx(npcPeerId);
-  if (!c) return { kind: 'talk', npc: npcPeerId, topics: [], ...extra };
+  if (!c) { const u = unitTalkCtx(npcPeerId); return u ? unitTalkMenu(u, extra) : { kind: 'talk', npc: npcPeerId, topics: [], ...extra }; }
   const rp = c.v?.reputation || {};
   const why = c.dist > TALK_RANGE ? `come within ${TALK_RANGE} hexes to talk` : c.v && c.rep < rp.hostile ? `${c.v.team} is hostile to you (${c.rep}%)` : '';
   return { kind: 'talk', npc: npcPeerId, name: c.p.name || c.def.name, role: c.def.role, dist: c.dist, range: TALK_RANGE, rep: c.rep, standing: c.v ? standingWords(c.rep, rp) : null,
     village: c.v ? { id: c.v.id, team: c.v.team, ...rp } : null, quests: c.quests.map(x => ({ id: x.id, name: x.q.name, need: x.q.need_text, done: x.done, ready: x.ready, barter: x.barter })),
-    topics: talkTopics(c).map(t => ({ ...t, disabled: why && t.id !== 'bye' ? why : '' })), ...extra };
+    topics: talkTopics(c).map(t => ({ ...t, disabled: why && t.id !== 'bye' && t.id !== 'seek' && !t.id.startsWith('cmd:') ? why : '' })), ...extra };
 }
-function talkTo(npcPeerId, topic) {
+function talkTo(npcPeerId, topic, opts = {}) {
   const c = talkCtx(npcPeerId);
-  if (!c) return talkMenuMsg(npcPeerId);
+  if (!c) { const u = unitTalkCtx(npcPeerId); return u ? unitTalkTo(u, topic, opts) : talkMenuMsg(npcPeerId); }
   const tp = talkTopics(c).find(t => t.id === topic);
   if (!tp) return talkMenuMsg(npcPeerId);
-  if (c.dist > TALK_RANGE && topic !== 'bye') return talkMenuMsg(npcPeerId, { answer: { topic, ask: tp.ask, text: `(${c.p.name || c.def.name} is too far to hear you — come within ${TALK_RANGE} hexes.)` } });
+  if (c.dist > TALK_RANGE && topic !== 'bye' && topic !== 'seek' && !topic.startsWith('cmd:')) return talkMenuMsg(npcPeerId, { answer: { topic, ask: tp.ask, text: `(${c.p.name || c.def.name} is too far to hear you — come within ${TALK_RANGE} hexes.)` } });
   const a = talkAnswer(c, topic);
   const text = String(a.text || '').replace(/\s{2,}/g, ' ').trim();
   console.log(`[${PEER_LABEL}] talk with ${c.p.name || c.def.name}: "${tp.ask}" → "${text}"`);
   broadcastUI({ kind: 'banter', lines: [{ peer_id: PEER_ID_STRING, text: tp.ask }, { peer_id: npcPeerId, text }] });
   return talkMenuMsg(npcPeerId, { answer: { topic, ask: tp.ask, text, done: a.done || null } });
+}
+// ---- Phase C (user 2026-11-29, parley.mjs): commands to the units I lead, and talking with other players' heroes ----
+// Units I lead: hired villagers / mercenaries / engines (owner_peer_id), summons and bound creatures (companion_of /
+// bound_to), team allies that follow me (an unattended character's led_by). One command for all of them.
+const isMyFollower = (p) => !!p && p.peer_id !== PEER_ID_STRING && (p.owner_peer_id === PEER_ID_STRING || p.companion_of === PEER_ID_STRING || p.bound_to === PEER_ID_STRING || (!!p.shadow_of && p.led_by === PEER_ID_STRING));
+const myFollowers = () => livePeers().filter(p => isMyFollower(p) && (p.life ?? 0) > 0);
+function followCmdTopics() {
+  return FOLLOW_CMDS.filter(k => k !== 'follow').concat('follow').map(k => ({ id: `cmd:${k}`, ask: `${FOLLOW_CMD_ASK[k]}${followCmd === k ? ' (now)' : ''}`, ready: followCmd === k }));
+}
+function setFollowCmd(cmd, via = '') {
+  const k = normFollowCmd(cmd), fl = myFollowers();
+  if (k !== followCmd) {
+    followCmd = k;
+    saveFollowCmd(k);
+    console.log(`[${PEER_LABEL}] ally command: ${k} — "${FOLLOW_CMD_ASK[k]}" to ${fl.length} follower(s)${fl.length ? ` (${fl.map(_nameOf).join(', ')})` : ''}${via ? ` via ${via}` : ''}`);
+    publishPublicState().catch(() => {});
+  }
+  return fl;
+}
+function saveFollowCmd(k) {
+  let ok = false;
+  if (profileChar) { try { ok = setFollowOrder(PROFILE_FILE, PROFILE_CHAR_ID, k); } catch (e) { console.warn(`[${PEER_LABEL}] ally command: profile write failed: ${e.message}`); } }
+  if (!ok) saveOrder(LEADER_ORDER_FILE, k, { peer: PEER_ID_STRING });
+}
+// Trade marks (user 2026-11-29): a short vanishing text over my hero for everyone who sees it — snapshot
+// trade_mark_json { s: 'pending'|'done'|'returned'|'cancelled', t, w: the other hero, at } (cosmetic, not hashed);
+// a pending trade shows again on the reconcile tick, at most every TRADE_MARK_EVERY_MS per trade.
+const tradeMarkAt = new Map(), TRADE_MARK_EVERY_MS = 30_000;
+function setTradeMark(st, text, partner = '', tid = '') {
+  if (tid && st === 'pending' && Date.now() - (tradeMarkAt.get(tid) || 0) < TRADE_MARK_EVERY_MS) return;
+  if (tid) tradeMarkAt.set(tid, Date.now());
+  tradeMark = { s: st, t: String(text).slice(0, 70), w: String(partner || ''), at: Date.now() };
+  broadcastUI({ kind: 'trade_mark', peer_id: PEER_ID_STRING, mark: tradeMark });
+  publishPublicState().catch(() => {});
+}
+const tradePendingText = (rec) => `⇄ pending: ${parleyCardName(rec.give)} for ${parleyCardName(rec.take)}`;
+let followCmdN = 0;
+function followCmdAnswer(cmd, who) {
+  const k = normFollowCmd(cmd), fl = setFollowCmd(k, who);
+  const say = FOLLOW_CMD_SAY[k][followCmdN++ % FOLLOW_CMD_SAY[k].length];
+  const what = k === 'hold' ? 'stay where they stand and fight only what comes to them' : k === 'fallback' ? `get behind you when an enemy comes within ${FALLBACK_RADIUS} hexes` : 'attack the enemy near them, else follow you';
+  broadcastUI(handMsg({ notice: `📣 ${FOLLOW_CMD_ASK[k]} — ${fl.length} unit${fl.length === 1 ? '' : 's'} ${what}, until you say otherwise` }));
+  return { text: say, done: `cmd:${k}` };
+}
+// The follower's side (my own planning): my leader's command. true = this action is planned.
+let followCmdSeen = 'follow', followCmdLogAt = -1;
+function followCmdPlan(cmd, owner, enemies) {
+  if (cmd !== followCmdSeen) { followCmdSeen = cmd; console.log(`[${PEER_LABEL}] ally command: ${cmd} ("${FOLLOW_CMD_ASK[cmd]}") from my leader ${_nameOf(owner)}`); }
+  if (cmd === 'follow' || IS_GOLEM || SIEGE || entity.life <= 0) return false;
+  const here = { tile_q: entity.tile.q, tile_r: entity.tile.r }, me = { q: entity.tile.q, r: entity.tile.r };
+  const byDist = enemies.filter(p => Number.isInteger(p.tile_q)).sort((a, b) => hexDistance(here, a) - hexDistance(here, b));
+  const near = byDist.filter(p => hexDistance(here, p) <= 1);
+  const slotOf = (code) => hand.findIndex(c => c.kind === 'action' && c.code === code);
+  const plan = (slot, tgt) => { queued = slot >= 0 ? [slot] : ['EMPTY']; queuedSkills = []; queuedExtra = null; target = tgt ?? null; return true; };
+  const standFight = () => {
+    if (near.length) { const a = slotOf('A'); if (a >= 0) return plan(a, near[0].peer_id); const b = slotOf('B'); return plan(b >= 0 ? b : slotOf('P'), null); }
+    const pi = slotOf('P'); return plan(pi >= 0 ? pi : slotOf('B'), null);
+  };
+  const say = (line) => { if (hg.action !== followCmdLogAt) { followCmdLogAt = hg.action; console.log(`[${PEER_LABEL}] ally command: ${cmd} — ${line}`); } };
+  if (cmd === 'hold') {
+    if (NPC_CASTS && !near.length && byDist[0] && npcCast(enemies, byDist[0])) { say(`holding at (${me.q},${me.r}), casting at ${_nameOf(byDist[0])}`); return true; }
+    say(near.length ? `holding at (${me.q},${me.r}), fighting ${_nameOf(near[0])}` : `holding at (${me.q},${me.r})`);
+    return standFight();
+  }
+  // fall back: only when an enemy is near; else follow as before
+  const threats = byDist.filter(p => hexDistance(here, p) <= FALLBACK_RADIUS);
+  if (!threats.length) return false;
+  const occ = new Set(livePeers().filter(p => p && (p.life ?? 0) > 0 && p.peer_id !== PEER_ID_STRING && Number.isInteger(p.tile_q)).map(p => `${p.tile_q},${p.tile_r}`));
+  const free = (q, r) => !occ.has(`${q},${r}`) && !!dimMap?.has(q, r) && hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r);
+  const hero = { q: owner.tile_q, r: owner.tile_r }, T = threats.map(_tq), foe = T[0];
+  const safe = _hd(me, hero) <= 2 && Math.min(...T.map(t => _hd(me, t))) > _hd(hero, foe);
+  if (safe) { say(`behind ${_nameOf(owner)} at (${me.q},${me.r}), ${_nameOf(threats[0])} ${Math.round(_hd(me, foe))} hexes off`); return standFight(); }
+  const spot = fallbackSpot({ me, hero, threats: T, free }) || stepAway({ me, threats: T, free });
+  if (!spot) { say(`no safer hex — standing at (${me.q},${me.r})`); return standFight(); }
+  const via = npcStepToward(spot) || (_hd(me, spot) === 1 ? spot : null);
+  const mi = slotOf('M');
+  queued = mi >= 0 && via ? [mi] : ['EMPTY']; queuedSkills = []; queuedExtra = null; target = via || spot;
+  say(`falling back toward (${spot.q},${spot.r}) behind ${_nameOf(owner)}, away from ${_nameOf(threats[0])}`);
+  return true;
+}
+
+// ---- hero ↔ hero (parley.mjs) ----
+// A hero to talk to: a player's or a team ally bot's character (not a summon, villager or shadow), alive on the map.
+const parleyHeroSnap = (p) => !!p && !!p.character_id && !p.owner_peer_id && !p.npc_id && !p.shadow_of && !p.out && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q);
+const parleyOk = () => entity.kind === 'character' && !IS_COMPANION && !SHADOW_OF && !!parleyRequest && entity.life > 0;
+function unitTalkCtx(id) {
+  const p = peersPublic.get(id);
+  if (!p || id === PEER_ID_STRING || entity.kind !== 'character' || IS_COMPANION) return null;
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const dist = Number.isInteger(p.tile_q) ? _hd(me, _tq(p)) : Infinity;
+  if (isMyFollower(p) && (p.life ?? 0) > 0) return { kind: 'follower', p, dist };
+  if (!SHADOW_OF && parleyHeroSnap(p) && sideOf(p.alliance) === MY_SIDE) return { kind: 'hero', p, dist };
+  return null;
+}
+// The raid I am joined in (open, gathering or marching) → { v, o, phase, cfg } | null
+function myJoinedRaid() {
+  const edits = ledgerEdits(villageLedgerWithMine());
+  const vids = [...new Set(edits.filter(e => typeof e.id === 'string' && e.id.startsWith('vrd:')).map(e => e.v))].filter(Boolean).sort();
+  for (const vid of vids) {
+    const v = villageById(MAP_SEED, vid);
+    if (!v) continue;
+    const cfg = raidCfg(v, RAID_OVER), o = openRaid(raidsOf(edits, vid));
+    if (!o || !o.joiners.has(PEER_ID_STRING)) continue;
+    const phase = raidPhase(MAP_SEED, o, edits, hg.turn, cfg, raidAlive);
+    if (phase === 'gather' || phase === 'march') return { v, o, phase, cfg };
+  }
+  return null;
+}
+// The archive cards I may trade (profile character: its profile archive; else the in-game archive's skills / effects).
+function myTradableCards() {
+  const named = (x) => { const c = archive.find(y => (y.kind === 'effect' || y.kind === 'skill') && sameCard(cardRefOf(y), x)); return { ...x, name: c?.name || x.ref?.name || talkCardName(x.id) }; };
+  let list = [];
+  if (profileChar) { try { list = archiveCardsOf(loadProfile(PROFILE_FILE), PROFILE_CHAR_ID).map(named); } catch { list = []; } }
+  else list = archive.filter(c => c.kind === 'effect' || c.kind === 'skill').map(c => ({ ...cardRefOf(c), name: c.name }));
+  return list.map(cleanCard).filter(Boolean);
+}
+const heroNameOf = (p) => String(p?.name || p?.peer_id || 'the hero').replace(/^(Builder|Rival|Ally) — /, '');
+function heroTopics(u) {
+  const t = [];
+  const pend = parleyPending.get(u.p.peer_id);
+  const R = myJoinedRaid();
+  if (R && !R.o.joiners.has(u.p.peer_id)) t.push(pend?.kind === 'raid' ? { id: 'p_wait', ask: `Come with us on our Raid on ${R.o.rec.target.name}! (waiting for the answer…)`, disabled: 'waiting for their answer' } : { id: 'p_raid', ask: `Come with us on our Raid on ${R.o.rec.target.name}!`, ready: true });
+  t.push({ id: 'p_search', ask: 'I am searching for …' });
+  const info = heroInfo.get(u.p.peer_id);
+  if (parleyRequest && (!info || Date.now() - info.at > 20_000)) parleyHello(u.p).catch(() => {});
+  if (pend?.kind === 'trade') t.push({ id: 'p_wait', ask: `Trade me ${parleyCardName(pend.take)} for ${parleyCardName(pend.give)} (waiting for the answer…)`, disabled: 'waiting for their answer' });
+  else {
+    let pair = heroTrade.get(u.p.peer_id);
+    if (!pair && info?.archive) { pair = pickTradePair(myTradableCards().filter(c => !tradeReserved.has(cardKey(c))), info.archive); if (pair) heroTrade.set(u.p.peer_id, pair); }
+    if (pair) t.push({ id: 'p_trade', ask: `Trade me ${parleyCardName(pair.take)} for ${parleyCardName(pair.give)}` });
+    else t.push({ id: 'p_trade', ask: 'Trade archive cards?', disabled: !info ? 'asking for their archive…' : info.error ? `no answer from their node (${info.error})` : 'no pair to trade: one of your archives is empty' });
+  }
+  t.push({ id: 'bye', ask: 'Farewell.' });
+  return t;
+}
+function unitTalkMenu(u, extra = {}) {
+  const name = heroNameOf(u.p);
+  const base = { kind: 'talk', npc: u.p.peer_id, name, who: u.kind, dist: Number.isFinite(u.dist) ? Math.round(u.dist) : null, range: TALK_RANGE };
+  if (u.kind === 'follower') {
+    const fl = myFollowers();
+    return { ...base, title: `your follower · command: ${FOLLOW_CMD_ASK[followCmd]}`, follow_cmd: followCmd, followers: fl.length,
+      topics: [...followCmdTopics(), { id: 'bye', ask: 'Carry on.' }], ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
+  }
+  const why = !parleyOk() ? 'only a hero can talk to a hero' : u.dist > TALK_RANGE ? `come within ${TALK_RANGE} hexes to talk` : '';
+  return { ...base, title: `hero${u.p.team_name ? ` · team ${u.p.team_name}` : ''} · friendly`,
+    topics: heroTopics(u).map(t => ({ ...t, disabled: t.disabled || (why && t.id !== 'bye' ? why : '') })), ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
+}
+function parleyAnswer(id, topic, ask, text) {
+  parleyAnswers.set(id, { topic, ask, text });
+  broadcastUI(talkMenuMsg(id));
+}
+const parleySay = (peerId, text) => { const lines = splitBalloon(text).map(t => ({ peer_id: peerId, text: t })); if (lines.length) broadcastUI({ kind: 'banter', lines }); };
+function unitTalkTo(u, topic, { bot = false } = {}) {
+  const name = heroNameOf(u.p);
+  if (u.kind === 'follower') {
+    if (topic === 'bye') return unitTalkMenu(u);
+    if (!topic.startsWith('cmd:')) return unitTalkMenu(u);
+    const a = followCmdAnswer(topic.slice(4), `${name}'s card`);
+    const ask = FOLLOW_CMD_ASK[normFollowCmd(topic.slice(4))];
+    broadcastUI({ kind: 'banter', lines: [{ peer_id: PEER_ID_STRING, text: ask }, { peer_id: u.p.peer_id, text: a.text }] });
+    parleyAnswers.set(u.p.peer_id, { topic, ask, text: a.text, done: a.done });
+    return unitTalkMenu(u);
+  }
+  const tp = heroTopics(u).find(t => t.id === topic);
+  if (!tp || tp.disabled) return unitTalkMenu(u);
+  if (topic === 'bye') { parleyAnswers.delete(u.p.peer_id); return unitTalkMenu(u, { answer: { topic, ask: tp.ask, text: '' } }); }
+  if (!parleyOk() || u.dist > TALK_RANGE) return unitTalkMenu(u, { answer: { topic, ask: tp.ask, text: `(${name} is too far to hear you — come within ${TALK_RANGE} hexes.)` } });
+  parleyAnswers.set(u.p.peer_id, { topic, ask: tp.ask, text: '…' });
+  // a parley a BOT started (swarm driver: talk {bot:true}) uses the templates only — no model (user 2026-11-29)
+  const run = topic === 'p_search' ? parleySearch(u.p, { bot }) : topic === 'p_raid' ? parleyRaidInvite(u.p, { bot }) : topic === 'p_trade' ? parleyTradeOffer(u.p, { bot }) : null;
+  run?.catch(e => { console.warn(`[${PEER_LABEL}] parley: ${topic} failed: ${e.message}`); parleyAnswer(u.p.peer_id, topic, tp.ask, `(${name} does not answer — ${e.message})`); });
+  return unitTalkMenu(u);
+}
+const parleyWhy = (e) => e?.code === 'NO_ROUTE' ? 'no direct link to their node' : e?.code === 'TIMEOUT' ? 'no answer in time' : (e?.message || 'error');
+async function parleyHello(p) {
+  const was = heroInfo.get(p.peer_id);
+  if (was?.busy) return;
+  heroInfo.set(p.peer_id, { ...(was || {}), busy: true, at: was?.at || 0 });
+  try {
+    const rep = await parleyRequest(p.peer_id, { op: 'hello', from: PEER_ID_STRING }, 6000);
+    const archiveIn = Array.isArray(rep?.archive) ? rep.archive.slice(0, 80).map(cleanCard).filter(Boolean) : [];
+    heroInfo.set(p.peer_id, { at: Date.now(), archive: archiveIn, name: rep?.name || '' });
+    const pair = heroTrade.get(p.peer_id);
+    if (pair && !archiveIn.some(c => sameCard(c, pair.take))) heroTrade.delete(p.peer_id);
+  } catch (e) { heroInfo.set(p.peer_id, { at: Date.now(), archive: null, error: parleyWhy(e) }); }
+  broadcastUI(talkMenuMsg(p.peer_id));
+}
+// The asker's own model phrases (the 8B first — llm.json / LLM_BIG_URL, desktop 127.0.0.1:8096 — then the bot model);
+// PARLEY_LLM=0 = templates only. A host that failed rests a minute.
+let _parleyCfgs = null;
+async function parleyLlmConfigs() {
+  if (process.env.PARLEY_LLM === '0') return [];
+  if (_parleyCfgs) return _parleyCfgs;
+  const out = [];
+  try {
+    const { genConfig } = await import('./effect-gen.mjs');
+    const big = genConfig(process.env, { file: path.join(path.dirname(process.env.LLM_PROFILE_FILE || PROFILE_FILE || profilePath()), 'llm.json') });
+    const local = (u) => /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(u);
+    if (big.url) out.push({ url: big.url, key: big.key, signer: big.signer, model: big.model, ms: local(big.url) ? 25_000 : 45_000, tag: local(big.url) ? '8B' : '8B (remote)' });
+    if (big.fallback?.url) out.push({ url: big.fallback.url, key: big.fallback.key, signer: big.signer, model: big.model, ms: 45_000, tag: '8B (remote)' });
+  } catch (e) { console.warn(`[${PEER_LABEL}] parley: no 8B config (${e.message})`); }
+  if (LLM.url) out.push({ url: LLM.url, key: LLM.key, model: LLM.model, ms: 20_000, tag: LLM.model });   // off the planning path: a cold prompt may take a while
+  return (_parleyCfgs = out);
+}
+async function parleyLlm({ bot = false, ...o }) {
+  // a bot's parley: no model at all (parleyModels → []), so it never competes with the bots' llm-brain planning calls
+  for (const c of parleyModels(bot ? [] : await parleyLlmConfigs(), { bot })) {
+    if ((parleyLlmRest.get(c.url) || 0) > Date.now()) continue;
+    const a = await askLine(c, { system: PARLEY_SYSTEM, ...o, timeoutMs: c.ms });
+    if (a?.line) return { ...a, tag: c.tag };
+    parleyLlmRest.set(c.url, Date.now() + 60_000);
+    console.log(`[${PEER_LABEL}] parley: model ${c.tag} — ${a?.error || 'no answer'} (${a?.ms ?? '?'} ms), resting it 60 s`);
+  }
+  return null;
+}
+const parleyWords = { compass: (a, b) => compassOf(a, b), walkWords: (h) => walkWords(h, ROUND_SEC) };
+const elemName = (el) => data.elements?.[el]?.name || String(el || '').replace(/^elem_/, '');
+// What I could be searching for (parley.mjs searchCandidates): my effect cards, the open quests of the villages near me.
+function mySearchSubjects() {
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const done = new Set((entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith('vq:')).map(e => e.id.slice(3).replace(/#\d+$/, '')));
+  const quests = [];
+  if (GAMEMODELS) for (const v of villagesNear(MAP_SEED, me.q, me.r, 200).slice(0, 4)) {
+    for (const [qid, q] of Object.entries(GAMEMODELS.quests || {})) {
+      if (q.race !== v.race || done.has(qid)) continue;
+      const s = questSubject(q, talkCardName);
+      if (s && (!q.consume || s.kind === 'monster')) quests.push(s);
+    }
+  }
+  const cards = [...hand, ...deck, ...discard].filter(c => c?.kind === 'effect' && c.effect_id).map(c => ({ id: c.effect_id, name: c.name || talkCardName(c.effect_id) }));
+  return searchCandidates({ cards, quests, elemsOf: (id) => data.effects?.[id]?.data?.element_cost || [] });
+}
+// What I know (the answering side): the monsters I met (sightings), the dens and the places of power on MY map.
+let placesMemo = { key: '', at: 0, list: [] };
+function myKnowledge() {
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const edits = ledgerEdits(villageLedgerWithMine());
+  const dens = densNear(MAP_SEED, me.q, me.r, 60).filter(d => dimMap?.has(d.q, d.r)).slice(0, 6).map(d => ({ name: d.source || 'den', q: d.q, r: d.r, broken: !!denState(MAP_SEED, d, edits).broken }));
+  const key = `${me.q},${me.r}|${dimMap?.size?.() ?? 0}`;
+  if (placesMemo.key !== key || Date.now() - placesMemo.at > 30_000) {
+    const R = 40, list = [], seen = new Set();
+    for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) {
+      const q = me.q + dq, r = me.r + dr;
+      if (!dimMap?.has(q, r)) continue;
+      const b = buildingBonusAt(MAP_SEED, q, r);
+      if (b?.bonus?.power?.kind === 'learn') { if (!seen.has(`s:${b.source}`)) { seen.add(`s:${b.source}`); list.push({ kind: 'school', name: b.source || 'school', q, r }); } continue; }
+      const w = featureAt(MAP_SEED, q, r);
+      if (w?.world && w.elem && !seen.has(`i:${w.item}`)) { seen.add(`i:${w.item}`); list.push({ kind: 'item', name: w.item, elem: elemName(w.elem), elem_id: w.elem, q, r }); }
+    }
+    placesMemo = { key, at: Date.now(), list };
+  }
+  return { me, turn: hg.turn, sightings: [...sightings.values()], dens, places: placesMemo.list, elemName };
+}
+// Every hero keeps the wild monsters it saw (the newest sighting per kind) — what it can tell a friend later.
+setInterval(() => {
+  try {
+    if (entity.kind !== 'character' || IS_COMPANION || SHADOW_OF || !Number.isInteger(entity.tile?.q)) return;
+    const me = { q: entity.tile.q, r: entity.tile.r };
+    for (const p of livePeers()) {
+      if (!isWildMonsterSnap(p) || (p.life ?? 0) <= 0 || !Number.isInteger(p.tile_q) || _hd(me, _tq(p)) > HERO_SIGHT_RADIUS) continue;
+      const k = p.creature_id || p.name;
+      sightings.delete(k);
+      sightings.set(k, { creature_id: p.creature_id || '', name: p.name || data.creatures[p.creature_id]?.name || 'monster', tags: data.creatures[p.creature_id]?.tags || [], q: p.tile_q, r: p.tile_r, turn: hg.turn });
+    }
+    while (sightings.size > 60) sightings.delete(sightings.keys().next().value);
+  } catch { /* not in a game yet */ }
+}, 5_000).unref?.();
+// "I am searching for …": the model guesses my question from my context (re-rolled each click), their node answers
+// from ITS knowledge (automatic), my model phrases their facts; templates when no model answers.
+let searchN = 0;
+async function parleySearch(p, { bot = false } = {}) {
+  const name = heroNameOf(p);
+  const all = mySearchSubjects();
+  for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
+  const cands = all.slice(0, 6);
+  let pick = cands[Math.floor(Math.random() * cands.length)], question = questionTemplate(pick, elemName, searchN++), qTag = 'template';
+  const q = await parleyLlm({ bot, user: searchQuestionPrompt({ me: { name: ENTITY_NAME, what: data.classes?.[entity.classId]?.name || '' }, them: { name }, candidates: cands.map(c => ({ ...c, elems: (c.elems || []).map(elemName) })) }), choices: cands.length, maxChars: 140 });
+  if (q?.line && cands[q.choice - 1]) { pick = cands[q.choice - 1]; question = q.line; qTag = q.tag; }
+  parleySay(PEER_ID_STRING, question);
+  parleyAnswer(p.peer_id, 'p_search', question, '…');
+  const subject = { kind: pick.kind, name: pick.name, ...(pick.id ? { id: pick.id } : {}), ...(pick.tags?.length ? { tags: pick.tags } : {}), ...(pick.elems?.length ? { elems: pick.elems } : {}), ...(pick.quest ? { quest: pick.quest } : {}) };
+  let rep;
+  try { rep = await parleyRequest(p.peer_id, { op: 'search', from: PEER_ID_STRING, name: ENTITY_NAME, subject, question }, 8000); }
+  catch (e) { parleyAnswer(p.peer_id, 'p_search', question, `(${name} does not hear you — ${parleyWhy(e)})`); return; }
+  if (rep?.op !== 'answer') { parleyAnswer(p.peer_id, 'p_search', question, `(${name}: ${rep?.why || 'no answer'})`); return; }
+  let text = String(rep.text || '').slice(0, 300), aTag = 'their words';
+  const a = await parleyLlm({ bot, user: factsAnswerPrompt({ speaker: name, question, factsText: text }), maxChars: 170 });
+  if (a?.line) { text = a.line; aTag = a.tag; }
+  if (bot) overhearSend(p, [{ id: `s${searchN}:q`, who: PEER_ID_STRING, name: ENTITY_NAME, kind: 'question', text: question }, { id: `s${searchN}:a`, who: p.peer_id, name, kind: 'answer', text }]);
+  console.log(`[${PEER_LABEL}] parley: I ask ${name} "${question}" (${pick.kind}${pick.quest ? `, quest ${pick.quest}` : ''}; ${qTag}) → "${text}" (${(rep.facts || []).length} facts; ${aTag})`);
+  parleySay(p.peer_id, text);
+  parleyAnswer(p.peer_id, 'p_search', question, text);
+}
+// "Come with us on our Raid": their popup; yes = they write their own vrj: edit (as at the gate) and share what they know.
+async function parleyRaidInvite(p, { bot = false } = {}) {
+  const name = heroNameOf(p), R = myJoinedRaid();
+  if (!R) { parleyAnswer(p.peer_id, 'p_raid', 'Come with us on our Raid!', '(You are in no open raid.)'); return; }
+  const t = R.o.rec.target, ask = `Come with us on our Raid on ${t.name}!`;
+  const id = `ri_${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+  parleySay(PEER_ID_STRING, ask);
+  parleyPending.set(p.peer_id, { kind: 'raid', id, at: Date.now(), bot });
+  let rep;
+  try { rep = await parleyRequest(p.peer_id, { op: 'raid_invite', from: PEER_ID_STRING, name: ENTITY_NAME, id, vid: R.v.id, n: R.o.n, team: R.v.team, target: { kind: t.kind, name: t.name, q: t.q, r: t.r } }, 8000); }
+  catch (e) { parleyPending.delete(p.peer_id); parleyAnswer(p.peer_id, 'p_raid', ask, `(${name} does not hear you — ${parleyWhy(e)})`); return; }
+  if (rep?.op !== 'pending') { parleyPending.delete(p.peer_id); parleyAnswer(p.peer_id, 'p_raid', ask, rep?.why || 'Not now.'); parleySay(p.peer_id, rep?.why || 'Not now.'); return; }
+  console.log(`[${PEER_LABEL}] parley: raid invite ${id} → ${name}: raid #${R.o.n} of ${R.v.team} on ${t.name}`);
+  parleyAnswer(p.peer_id, 'p_raid', ask, `(${name} is thinking about it…)`);
+  setTimeout(() => { const x = parleyPending.get(p.peer_id); if (x?.id === id) { parleyPending.delete(p.peer_id); parleyAnswer(p.peer_id, 'p_raid', ask, `(${name} did not answer.)`); } }, 90_000).unref?.();
+}
+// "Trade me <their card> for <my card>": the exact pair goes to their popup; nothing moves before both said yes.
+// Half-done trades (user 2026-11-29): every step is written ahead in my profile (profile.mjs trade*: 'offered' →
+// 'applied' → settled, or void / reverted) and finished or undone when we meet again (tradeReconcile, parley.mjs
+// tradeNext). A profile-less game keeps the same records in memory (this session only).
+const tradeMem = { id: 'mem', cards: [], trades: [], trades_void: [], pending_trades: [] };
+const TRADE_OPS = { begin: [tradeBegin, tradeBeginOn], apply: [tradeApply, tradeApplyOn], revert: [tradeRevert, tradeRevertOn], void: [tradeVoid, tradeVoidOn], settle: [tradeSettle, tradeSettleOn] };
+function tradeStore(op, ...a) {
+  const [onFile, onMem] = TRADE_OPS[op];
+  if (profileChar) { try { return onFile(PROFILE_FILE, PROFILE_CHAR_ID, ...a); } catch (e) { return { ok: false, why: e.message }; } }
+  if (op === 'begin') {   // the shadow of my in-game card, so the same step functions hold it
+    const g = a[0]?.give;
+    if (g && !tradeMem.cards.some(y => !y.trade_hold && sameCard(y, g))) tradeMem.cards.push({ uid: `m_${tradeMem.cards.length}_${Date.now().toString(36)}`, where: 'archive', ...g });
+  }
+  return onMem(tradeMem, ...a);
+}
+const tradeChar = () => { if (!profileChar) return tradeMem; try { return characterOf(loadProfile(PROFILE_FILE), PROFILE_CHAR_ID); } catch { return null; } };
+const tradeState = (tid) => tradeStateOf(tradeChar(), tid);
+const tradeRecOf = (tid) => pendingTradesOf(tradeChar()).find(r => r.tid === tid) || null;
+// The cards my pending trades hold (my card before my half, theirs after it): not tradeable, not playable.
+function syncTradeHolds() {
+  tradeReserved.clear();
+  for (const r of pendingTradesOf(tradeChar())) tradeReserved.add(cardKey(r.state === 'applied' ? r.take : r.give));
+}
+// Same counterpart: its peer id, or (a later game) the same character on my side.
+// (a hero's lasting identity: its team + profile character id — a base character id is shared by many players)
+const partyKeyOf = (p) => (p?.profile_char_id ? `${p.team_name || ''}/${p.profile_char_id}` : '');
+const tradeParty = (rec, from) => !!rec && !!from && (rec.peer === from || rec.to === from || (!!rec.peer_char && partyKeyOf(peersPublic.get(from)) === rec.peer_char));
+async function parleyTradeOffer(p, { bot = false } = {}) {
+  const name = heroNameOf(p), pair = heroTrade.get(p.peer_id);
+  heroTrade.delete(p.peer_id);   // a new random pair after every click
+  if (!pair) { parleyAnswer(p.peer_id, 'p_trade', 'Trade archive cards?', '(No pair to trade.)'); return; }
+  const ask = `Trade me ${parleyCardName(pair.take)} for ${parleyCardName(pair.give)}`;
+  if (!myTradableCards().some(c => sameCard(c, pair.give)) || tradeReserved.has(cardKey(pair.give))) { parleyAnswer(p.peer_id, 'p_trade', ask, `(Your ${parleyCardName(pair.give)} is not free to trade.)`); return; }
+  const tid = newTradeId(PEER_ID_STRING);
+  // write-ahead: the offer and the hold on my card are in my profile before the offer leaves
+  const b = tradeStore('begin', { tid, role: 'offer', peer: p.peer_id, peer_char: partyKeyOf(p), name, give: pair.give, take: pair.take });
+  if (!b.ok) { parleyAnswer(p.peer_id, 'p_trade', ask, `(Your ${parleyCardName(pair.give)} is not free to trade: ${b.why}.)`); return; }
+  tradesOut.set(tid, { to: p.peer_id, peer_char: partyKeyOf(p), name, give: pair.give, take: pair.take, at: Date.now(), state: 'offered', bot });
+  tradeLive.add(tid);
+  syncTradeHolds();
+  parleyPending.set(p.peer_id, { kind: 'trade', id: tid, give: pair.give, take: pair.take, at: Date.now() });
+  parleySay(PEER_ID_STRING, `${ask}?`);
+  const drop = (why) => {
+    const o = tradesOut.get(tid);
+    if (o && o.state === 'offered') { o.state = why; tradeStore('void', tid); syncTradeHolds(); tradeLive.delete(tid); }
+    if (parleyPending.get(p.peer_id)?.id === tid) parleyPending.delete(p.peer_id);
+  };
+  let rep;
+  try { rep = await parleyRequest(p.peer_id, { op: 'trade_offer', from: PEER_ID_STRING, name: ENTITY_NAME, tid, give: pair.give, take: pair.take }, 8000); }
+  catch (e) { drop('failed'); parleyAnswer(p.peer_id, 'p_trade', ask, `(${name} does not hear you — ${parleyWhy(e)})`); return; }
+  if (rep?.op !== 'pending') { drop('refused'); parleyAnswer(p.peer_id, 'p_trade', ask, rep?.why || 'No.'); parleySay(p.peer_id, rep?.why || 'No.'); return; }
+  console.log(`[${PEER_LABEL}] parley: trade offer ${tid} → ${name}: my ${parleyCardName(pair.give)} for their ${parleyCardName(pair.take)}`);
+  setTradeMark('pending', `⇄ pending: ${parleyCardName(pair.give)} for ${parleyCardName(pair.take)}`, p.peer_id, tid);
+  parleyAnswer(p.peer_id, 'p_trade', ask, `(${name} looks at the cards…)`);
+  setTimeout(() => { if (tradesOut.get(tid)?.state === 'offered') { drop('expired'); console.log(`[${PEER_LABEL}] parley: trade ${tid} expired (no answer)`); parleyAnswer(p.peer_id, 'p_trade', ask, `(${name} did not answer.)`); } }, 180_000).unref?.();
+}
+// The in-game archive follows a profile step: `out` leaves it, `inn` enters it (a foreign card is fetched first).
+function tradeArchiveSwap(out, inn, fromName) {
+  const i = out ? archive.findIndex(c => (c.kind === 'effect' || c.kind === 'skill') && sameCard(cardRefOf(c), out)) : -1;
+  if (i >= 0) archive.splice(i, 1);
+  const add = (card) => { if (!card) return; card.from = `trade: ${fromName}`.slice(0, 60); archive.push(card); broadcastUI(handMsg()); };
+  const built = inn ? cardFromRef(inn) : null;
+  if (built) add(built);
+  else if (inn?.ref) foreignCardFromRef(inn, { timeoutMs: 15_000, why: 'trade', quiet: true }).then(fr => { if (fr?.status === 'ready') add(fr.card); else console.warn(`[${PEER_LABEL}] parley: traded ${inn.kind} ${inn.id} ${fr?.status || 'missing'} — in the profile, not in this game`); }).catch(() => {});
+  _autosave?.markDirty?.();
+}
+// My half of trade `tid`, once (its record says the pair). → { ok, dup?, why? }
+function applyTrade(tid, fromName) {
+  const rec = tradeRecOf(tid);
+  const r = tradeStore('apply', tid, { from: fromName });
+  syncTradeHolds();
+  if (!r?.ok || r.dup) return r || { ok: false, why: 'profile' };
+  tradeArchiveSwap(rec.give, rec.take, fromName);
+  console.log(`[${PEER_LABEL}] parley: trade ${tid} my half applied — I gave ${parleyCardName(rec.give)}, got ${parleyCardName(rec.take)} from ${fromName}${profileChar ? ' (profile updated)' : ''}`);
+  broadcastUI(handMsg({ notice: `🤝 Trade with ${fromName}: you gave ${parleyCardName(rec.give)} and got ${parleyCardName(rec.take)} (archive)` }));
+  return { ok: true };
+}
+// One reconcile step on my record (parley.mjs tradeNext). → the action done
+async function tradeAct(rec, act, via) {
+  const tid = rec.tid, who = rec.name || 'the other hero';
+  if (act === 'apply') {
+    const r = applyTrade(tid, who);
+    if (!r.ok) {   // my card is gone after all: I cannot finish — void mine, the other side gets its card back
+      tradeStore('void', tid); syncTradeHolds();
+      console.warn(`[${PEER_LABEL}] parley: trade ${tid} cannot finish on my side (${r.why}) — voided; ${who} gets their card back (${via})`);
+      return 'void';
+    }
+    console.log(`[${PEER_LABEL}] parley: trade ${tid} with ${who} finished on my side (${via})`);
+    return 'apply';
+  }
+  if (act === 'revert') {
+    const r = tradeStore('revert', tid); syncTradeHolds();
+    if (!r.ok) { console.warn(`[${PEER_LABEL}] parley: trade ${tid} revert failed: ${r.why}`); return 'wait'; }
+    if (!r.dup) {
+      tradeArchiveSwap(rec.take, rec.give, who);
+      console.log(`[${PEER_LABEL}] parley: trade ${tid} with ${who} never finished on their side — my ${parleyCardName(rec.give)} is back, their ${parleyCardName(rec.take)} returned (${via})`);
+      broadcastUI(handMsg({ notice: `🤝 The trade with ${who} did not finish — your ${parleyCardName(rec.give)} is back in your archive` }));
+      setTradeMark('returned', `⇄ card returned: ${parleyCardName(rec.give)}`, rec.peer, tid);
+    }
+    return 'revert';
+  }
+  if (act === 'void') {
+    const r = tradeStore('void', tid); syncTradeHolds();
+    if (r.ok && !r.dup) { console.log(`[${PEER_LABEL}] parley: trade ${tid} with ${who} cancelled — nothing changed hands, my ${parleyCardName(rec.give)} is free again (${via})`); setTradeMark('cancelled', '⇄ no trade — nothing changed hands', rec.peer, tid); }
+    return 'void';
+  }
+  if (act === 'settle') {
+    const r = tradeStore('settle', tid); syncTradeHolds();
+    if (r.ok && !r.dup) { console.log(`[${PEER_LABEL}] parley: trade ${tid} with ${who} settled — both halves done (${via})`); setTradeMark('done', `⇄ done: ${parleyCardName(rec.take)} for ${parleyCardName(rec.give)}`, rec.peer, tid); }
+    return 'settle';
+  }
+  if (act === 'drive' && !tradeLive.has(tid)) { tradeAcceptLoop(tid, { take: rec.give, give: rec.take, name: who }, rec.peer).catch(() => {}); return 'drive'; }   // the loop's t is the offer as I received it
+  return 'wait';
+}
+// Reconcile: every pending record not in a live talk, with its counterpart when it is in this game (boot included).
+const tradeTried = new Map(), tradeWaitLog = new Map();
+function tradePartyPeer(rec) {
+  if (rec.peer && peersPublic.has(rec.peer)) return rec.peer;
+  if (rec.peer_char) for (const [id, p] of peersPublic) if (partyKeyOf(p) === rec.peer_char && id !== PEER_ID_STRING && !p.owner_peer_id && !p.shadow_of) return id;
+  return '';
+}
+async function tradeReconcile() {
+  if (!parleyReady || !parleyRequest) return;
+  for (const rec0 of pendingTradesOf(tradeChar())) {
+    const tid = rec0.tid;
+    if (!tradeLive.has(tid)) setTradeMark('pending', tradePendingText(rec0), rec0.peer, tid);
+    if (tradeLive.has(tid) || Date.now() - (tradeTried.get(tid) || 0) < 25_000) continue;
+    tradeTried.set(tid, Date.now());
+    const to = tradePartyPeer(rec0);
+    const waitLog = (why) => { if (Date.now() - (tradeWaitLog.get(tid) || 0) > 600_000) { tradeWaitLog.set(tid, Date.now()); console.log(`[${PEER_LABEL}] parley: trade ${tid} with ${rec0.name || rec0.peer} still pending (${rec0.state}) — ${why}; it finishes or gives the card back when we meet`); } };
+    if (!to) { waitLog('they are not in this game'); continue; }
+    for (let step = 0; step < 4; step++) {
+      const rec = tradeRecOf(tid);
+      if (!rec) break;
+      let theirs = 'unreachable';
+      try { const rep = await parleyRequest(to, { op: 'trade_status', from: PEER_ID_STRING, tid, state: rec.state }, 8000); if (rep?.op === 'status' && typeof rep.state === 'string') theirs = rep.state; }
+      catch (e) { waitLog(`their node does not answer (${parleyWhy(e)})`); break; }
+      const act = tradeNext(rec.state, theirs);
+      if (act === 'wait') { waitLog(`they say ${theirs}`); break; }
+      await tradeAct({ ...rec, peer: to }, act, `reconcile: they say ${theirs}`);
+      if (act === 'drive') break;
+    }
+  }
+}
+// The accepter's half of the talk: trade_accept until the offerer commits (then my half), cancels (void) or is gone
+// (the record stays 'reserved': finished or released when we meet again).
+async function tradeAcceptLoop(id, t, to) {
+  tradeLive.add(id);
+  try {
+    for (let i = 0; i < 12; i++) {
+      let rep = null;
+      try { rep = await parleyRequest(to, { op: 'trade_accept', from: PEER_ID_STRING, tid: id, give: t.take, take: t.give }, 8000); }
+      catch (e) { console.log(`[${PEER_LABEL}] parley: trade ${id} accept not delivered (${parleyWhy(e)}) — retry ${i + 1}/12`); await new Promise(r => setTimeout(r, 5000)); continue; }
+      if (rep?.op === 'trade_commit' && rep.tid === id) {
+        const done = await tradeAct({ ...tradeRecOf(id), tid: id, name: t.name }, 'apply', 'committed');
+        t.state = done === 'apply' ? 'done' : 'failed';
+        // tell the offerer: my half is applied (it settles), or void (it gives back)
+        const rec = tradeRecOf(id);
+        try { const st = await parleyRequest(to, { op: 'trade_status', from: PEER_ID_STRING, tid: id, state: tradeState(id) }, 8000); if (rec && st?.op === 'status' && tradeNext(rec.state, st.state) === 'settle') await tradeAct(rec, 'settle', 'confirmed'); }
+        catch { /* both applied: the next reconcile settles it */ }
+        return;
+      }
+      if (rep?.op === 'trade_wait') { await new Promise(r => setTimeout(r, 2000)); continue; }
+      t.state = 'cancelled';
+      tradeStore('void', id); syncTradeHolds();
+      console.log(`[${PEER_LABEL}] parley: trade ${id} cancelled by ${t.name} (${rep?.why || rep?.op || 'no reply'})`);
+      broadcastUI(handMsg({ notice: `🤝 The trade with ${t.name} fell through (${rep?.why || 'cancelled'}) — nothing changed hands` }));
+      return;
+    }
+    t.state = 'unresolved';
+    console.warn(`[${PEER_LABEL}] parley: trade ${id} UNRESOLVED for now — ${t.name}'s node never confirmed; my ${parleyCardName(t.take)} stays held (pending), finished or released when we meet again`);
+  } finally { tradeLive.delete(id); }
+}
+// A popup on MY side (raid invite / trade offer): my player answers (WS parley_reply); a node nobody plays (a bot hero)
+// answers by itself after a few seconds — lightly random, so the swarm exercises both answers.
+function parleyPrompt(ask) {
+  parleyAsks.set(ask.id, ask);
+  const ui = uiClients.size > 0;
+  if (ui) broadcastUI({ kind: 'parley_ask', id: ask.id, ask: ask.kind, from: ask.from, name: ask.name, text: ask.text, yes: ask.yes, no: ask.no, timeout_s: 60 });
+  ask.timer = setTimeout(() => parleyResolve(ask.id, ui ? false : Math.random() < (ask.kind === 'raid' ? 0.6 : 0.5), ui ? 'no answer in time' : 'bot'), ui ? 60_000 : 2_000 + Math.floor(Math.random() * 4_000));
+  ask.timer.unref?.();
+}
+async function parleyResolve(id, yes, via) {
+  const ask = parleyAsks.get(id);
+  if (!ask) return;
+  parleyAsks.delete(id);
+  clearTimeout(ask.timer);
+  broadcastUI({ kind: 'parley_done', id, yes });
+  console.log(`[${PEER_LABEL}] parley: ${ask.kind === 'raid' ? `raid invite from ${ask.name}` : `trade offer ${id} from ${ask.name}`} → ${yes ? 'YES' : 'no'} (${via})`);
+  if (ask.kind === 'raid') {
+    if (!yes) { parleySay(PEER_ID_STRING, 'No, not interested.'); await parleyRequest(ask.from, { op: 'raid_answer', from: PEER_ID_STRING, id, yes: false }, 6000).catch(() => {}); return; }
+    const v = villageById(MAP_SEED, ask.vid);
+    const R = v ? raidOfVillage(v) : null;
+    const o = R?.raids?.find(x => x.n === ask.n) || null;
+    if (!v || (o && o.end)) { await parleyRequest(ask.from, { op: 'raid_answer', from: PEER_ID_STRING, id, yes: false, text: 'That raid is over already.' }, 6000).catch(() => {}); return; }
+    if (!o?.joiners?.has(PEER_ID_STRING)) {
+      entity.worldEdits.push({ id: `vrj:${v.id}:${ask.n}`, v: v.id, n: ask.n, turn: hg.turn, at: hg.action, invited_by: ask.from });
+      _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+      console.log(`[${PEER_LABEL}] raid: I join raid #${ask.n} of ${v.team} on ${raidTargetWords(ask.target, { q: entity.tile.q, r: entity.tile.r })} — invited by ${ask.name}`);
+      broadcastUI(handMsg({ notice: `⚔ You join the raid of ${v.team} on ${ask.target.name} with ${ask.name}. Come back alive from a success: +${R?.cfg?.reward ?? 10}%` }));
+    }
+    const facts = raidFactsMine(ask.target);
+    const text = `Yes, I'll help! ${facts.map(f => parleyFactWords(f)).filter(Boolean).join(' ')}`.trim();
+    parleySay(PEER_ID_STRING, "Yes, I'll help!");
+    await parleyRequest(ask.from, { op: 'raid_answer', from: PEER_ID_STRING, id, yes: true, facts, text }, 6000).catch(e => console.log(`[${PEER_LABEL}] parley: raid answer to ${ask.name} not delivered (${parleyWhy(e)})`));
+    return;
+  }
+  // a trade offer: re-check the card, write ahead my reservation, then the mirrored pair goes back; I apply my side only on its commit
+  const t = tradesIn.get(id);
+  if (!t) return;
+  const mine = myTradableCards();
+  const b = yes && mine.some(c => sameCard(c, t.take)) && !tradeReserved.has(cardKey(t.take))
+    ? tradeStore('begin', { tid: id, role: 'accept', peer: t.from, peer_char: partyKeyOf(peersPublic.get(t.from)), name: t.name, give: t.take, take: t.give }) : null;
+  if (!b?.ok) {
+    t.state = 'declined';
+    parleySay(PEER_ID_STRING, 'No.');
+    await parleyRequest(t.from, { op: 'trade_decline', from: PEER_ID_STRING, tid: id, ...(yes ? { why: 'that card is no longer free' } : {}) }, 6000).catch(() => {});
+    return;
+  }
+  t.state = 'accepted';
+  syncTradeHolds();
+  setTradeMark('pending', `⇄ pending: ${parleyCardName(t.take)} for ${parleyCardName(t.give)}`, t.from, id);
+  parleySay(PEER_ID_STRING, 'That is a deal.');
+  await tradeAcceptLoop(id, t, t.from);
+}
+function raidFactsMine(t) {
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const out = [{ kind: 'target', name: t.name, q: t.q, r: t.r, hexes: Math.round(_hd(me, t)) }];
+  if (t.kind === 'den') {
+    const den = denAt(MAP_SEED, t.q, t.r);
+    if (den) { const st = denState(MAP_SEED, den, ledgerEdits(villageLedgerWithMine())); out.push({ kind: 'guards', count: st.guardians.length - st.fallen.size, fallen: st.fallen.size }); }
+  }
+  for (const s of [...sightings.values()].reverse()) if (out.length < 4 && _hd(s, t) <= 8) out.push({ kind: 'monster', name: s.name, q: s.q, r: s.r, hexes: Math.round(_hd(me, s)), ago: Math.max(0, hg.turn - s.turn) });
+  return out;
+}
+const parleyFactWords = (f) => factWordsOf(f);
+function factWordsOf(f) {
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  return answerTemplate({ kind: 'any' }, [f], me, parleyWords);
+}
+// The other hero's node asks me (parley.mjs ops). `pid`: the libp2p peer of the stream — it must be `from`'s node.
+const parleyPidOk = (from, pid) => !!from && !!pid && (addrsOf.get(pid)?.peerId === from || String(peersPublic.get(from)?.multiaddrs_csv || '').split(',').some(a => a.endsWith(`/p2p/${pid}`)));
+async function parleyHandle(m, pid) {
+  if (!parleyReady) return { op: 'busy' };
+  const from = String(m?.from || ''), p = peersPublic.get(from);
+  // the closing steps of a talk already begun (an answer, a trade's accept / decline / status) need no living hero
+  const closing = m.op === 'raid_answer' || m.op === 'trade_accept' || m.op === 'trade_decline' || m.op === 'trade_status';
+  if (!closing && !parleyOk()) return { op: 'refused', why: 'I am no hero to talk to' };
+  if (!parleyPidOk(from, pid)) return { op: 'refused', why: 'who are you?' };
+  if (!p || sideOf(p.alliance) !== MY_SIDE) return { op: 'refused', why: 'I do not talk to enemies' };
+  if (!closing && !parleyHeroSnap(p)) return { op: 'refused', why: 'I only talk to heroes I can see' };
+  const name = heroNameOf(p);
+  switch (m.op) {
+    case 'hello': return { op: 'hello', name: ENTITY_NAME, archive: myTradableCards().filter(c => !tradeReserved.has(cardKey(c))).slice(0, 80) };
+    case 'search': {
+      if (!parleyGate(`s:${from}`)) return { op: 'refused', why: 'Enough questions for now.' };
+      const s = m.subject || {};
+      const subject = { kind: ['monster', 'card', 'any'].includes(s.kind) ? s.kind : 'any', name: String(s.name || 'news').slice(0, 60),
+        ...(Array.isArray(s.tags) ? { tags: s.tags.slice(0, 5).map(x => String(x).slice(0, 20)) } : {}), ...(Array.isArray(s.elems) ? { elems: s.elems.slice(0, 4).map(x => String(x).slice(0, 30)) } : {}) };
+      const know = myKnowledge(), facts = answerFacts(subject, know);
+      const text = answerTemplate(subject, facts, know.me, parleyWords);
+      console.log(`[${PEER_LABEL}] parley: ${name} asks me "${String(m.question || subject.name).slice(0, 140)}" — I answer from what I saw: "${text}"`);
+      return { op: 'answer', facts, text };
+    }
+    case 'raid_invite': {
+      if (!parleyGate(`a:${from}`)) return { op: 'refused', why: 'Not now.' };
+      const v = villageById(MAP_SEED, String(m.vid || ''));
+      if (!v || !Number.isInteger(m.n) || !m.target || typeof m.target.name !== 'string') return { op: 'refused', why: 'What raid?' };
+      const R = raidOfVillage(v), o = R.raids.find(x => x.n === m.n);
+      if (o?.end) return { op: 'refused', why: 'That raid is over already.' };
+      if (o?.joiners?.has(PEER_ID_STRING)) return { op: 'refused', why: 'I am with you already!' };
+      if ([...parleyAsks.values()].some(x => x.from === from)) return { op: 'refused', why: 'One thing at a time.' };
+      const target = { kind: m.target.kind === 'village' ? 'village' : 'den', name: String(m.target.name).slice(0, 60), q: Number(m.target.q) | 0, r: Number(m.target.r) | 0 };
+      parleyPrompt({ id: String(m.id || '').slice(0, 40) || `ri_${Date.now().toString(36)}`, kind: 'raid', from, name, vid: v.id, n: m.n, target,
+        text: `${name} asks: "Come with us on our Raid on ${target.name}!" — raid #${m.n} of ${v.team}, ${raidTargetWords(target, { q: entity.tile.q, r: entity.tile.r })}.`, yes: "Yes, I'll help", no: 'No, not interested' });
+      return { op: 'pending' };
+    }
+    case 'raid_answer': {
+      const pend = parleyPending.get(from);
+      if (!pend || pend.kind !== 'raid' || pend.id !== m.id) return { op: 'ok' };
+      parleyPending.delete(from);
+      const R = myJoinedRaid(), ask = `Come with us on our Raid${R ? ` on ${R.o.rec.target.name}` : ''}!`;
+      const heard = (t) => pend.bot && overhearSend(p, [{ id: `${pend.id}:i`, who: PEER_ID_STRING, name: ENTITY_NAME, kind: 'raid', text: ask }, { id: `${pend.id}:a`, who: from, name, kind: 'raid_answer', text: t }]);
+      if (!m.yes) { const t = String(m.text || 'Not interested.').slice(0, 120); console.log(`[${PEER_LABEL}] parley: ${name} will not join my raid ("${t}")`); parleySay(from, t); parleyAnswer(from, 'p_raid', ask, t); heard(t); return { op: 'ok' }; }
+      const facts = Array.isArray(m.facts) ? m.facts.slice(0, 4) : [];
+      let text = String(m.text || "Yes, I'll help!").slice(0, 300), tag = 'their words';
+      const a = await parleyLlm({ bot: !!pend.bot, user: factsAnswerPrompt({ speaker: name, question: ask, factsText: text, mood: 'agreeing to join the raid and sharing what you know about its target' }), maxChars: 170 });
+      if (a?.line) { text = a.line; tag = a.tag; }
+      console.log(`[${PEER_LABEL}] parley: ${name} joins my raid${R ? ` #${R.o.n} on ${R.o.rec.target.name}` : ''} — "${text}" (${facts.length} facts; ${tag})`);
+      parleySay(from, text);
+      parleyAnswer(from, 'p_raid', ask, text);
+      heard(text);
+      return { op: 'ok' };
+    }
+    case 'trade_offer': {
+      const give = cleanCard(m.give), take = cleanCard(m.take), tid = String(m.tid || '');
+      if (!TRADE_ID.test(tid) || !give || !take) return { op: 'refused', why: 'A strange offer.' };
+      if (tradesIn.has(tid)) return { op: 'pending' };
+      if (!parleyGate(`t:${from}`)) return { op: 'refused', why: 'Too many offers — later.' };
+      if (!myTradableCards().some(c => sameCard(c, take))) return { op: 'refused', why: `I have no ${parleyCardName(take)} any more.` };
+      if (tradeReserved.has(cardKey(take))) return { op: 'refused', why: `My ${parleyCardName(take)} is promised to someone else.` };
+      if ([...parleyAsks.values()].some(x => x.from === from)) return { op: 'refused', why: 'One thing at a time.' };
+      tradesIn.set(tid, { from, name, give, take, at: Date.now(), state: 'asked' });
+      parleyPrompt({ id: tid, kind: 'trade', from, name, text: `${name} offers a trade: their ${parleyCardName(give)} for your ${parleyCardName(take)} (archive cards).`, yes: 'That is a deal', no: 'No' });
+      return { op: 'pending' };
+    }
+    case 'trade_accept': {
+      const tid = String(m.tid || '');
+      let o = tradesOut.get(tid);
+      if (!o) {   // an offer from before my restart: its write-ahead record
+        const rec = tradeRecOf(tid);
+        if (rec?.role === 'offer') { o = { to: rec.peer, peer_char: rec.peer_char, name: rec.name, give: rec.give, take: rec.take, at: Date.parse(rec.at) || Date.now(), state: rec.state === 'applied' ? 'done' : 'offered' }; tradesOut.set(tid, o); }
+      }
+      if (!o || !tradeParty(o, from)) {
+        if (TRADE_ID.test(tid) && tradeState(tid) === 'none') tradeStore('void', tid);   // tombstone: never applied later
+        return { op: 'trade_cancel', tid, why: 'unknown trade' };
+      }
+      if (o.state === 'done') return { op: 'trade_commit', tid };
+      if (o.state === 'applying') return { op: 'trade_wait', tid };
+      if (o.state !== 'offered' || tradeState(tid) !== 'offered') return { op: 'trade_cancel', tid, why: `the offer is ${o.state === 'offered' ? tradeState(tid) : o.state}` };
+      if (!sameCard(cleanCard(m.give), o.take) || !sameCard(cleanCard(m.take), o.give)) { o.state = 'failed'; tradeStore('void', tid); syncTradeHolds(); tradeLive.delete(tid); return { op: 'trade_cancel', tid, why: 'not the pair I offered' }; }
+      o.state = 'applying';
+      const r = applyTrade(tid, name);
+      if (parleyPending.get(from)?.id === tid) parleyPending.delete(from);
+      const ask = `Trade me ${parleyCardName(o.take)} for ${parleyCardName(o.give)}`;
+      if (!r.ok) { o.state = 'failed'; tradeStore('void', tid); syncTradeHolds(); tradeLive.delete(tid); parleyAnswer(from, 'p_trade', ask, `(The trade fell through: ${r.why}.)`); return { op: 'trade_cancel', tid, why: r.why }; }
+      o.state = 'done';
+      tradeLive.delete(tid);   // applied: settled by the accepter's status (or the next reconcile)
+      parleySay(from, 'That is a deal.');
+      parleyAnswer(from, 'p_trade', ask, 'That is a deal.');
+      if (o.bot) overhearSend(p, [{ id: `${tid}:o`, who: PEER_ID_STRING, name: ENTITY_NAME, kind: 'trade', text: `${ask}?` }, { id: `${tid}:a`, who: from, name, kind: 'trade_answer', text: 'That is a deal.' }]);
+      return { op: 'trade_commit', tid };
+    }
+    case 'trade_decline': {
+      const tid = String(m.tid || ''), o = tradesOut.get(tid);
+      if (!o || !tradeParty(o, from) || o.state !== 'offered') return { op: 'ok' };
+      o.state = 'declined';
+      tradeStore('void', tid); syncTradeHolds(); tradeLive.delete(tid);
+      if (parleyPending.get(from)?.id === tid) parleyPending.delete(from);
+      const t = m.why ? `No — ${String(m.why).slice(0, 80)}.` : 'No.';
+      console.log(`[${PEER_LABEL}] parley: trade ${tid} declined by ${name}`);
+      setTradeMark('cancelled', '⇄ no deal', from, tid);
+      parleySay(from, t);
+      if (o.bot) overhearSend(p, [{ id: `${tid}:o`, who: PEER_ID_STRING, name: ENTITY_NAME, kind: 'trade', text: `Trade me ${parleyCardName(o.take)} for ${parleyCardName(o.give)}?` }, { id: `${tid}:a`, who: from, name, kind: 'trade_answer', text: t }]);
+      parleyAnswer(from, 'p_trade', `Trade me ${parleyCardName(o.take)} for ${parleyCardName(o.give)}`, t);
+      return { op: 'ok' };
+    }
+    case 'overhear': {   // a bot talk near my hero: its template lines, phrased here in one batched call (overhearBatcher)
+      if (!hasWatcher()) return { op: 'ok', heard: 0 };
+      if (!parleyGate(`o:${from}`)) return { op: 'refused', why: 'Too much chatter.' };
+      const meAt = { q: entity.tile.q, r: entity.tile.r };
+      const lines = (Array.isArray(m.lines) ? m.lines : []).slice(0, 6).map(cleanOverheard).filter(Boolean).filter(l => {
+        const sp = l.who === from ? p : peersPublic.get(l.who);
+        return sp && Number.isInteger(sp.tile_q) && _hd(meAt, { q: sp.tile_q, r: sp.tile_r }) <= OVERHEAR_RADIUS;   // far: not heard, no call
+      });
+      if (!lines.length) return { op: 'ok', heard: 0 };
+      overhearBatcher.add(lines.map(l => ({ ...l, id: `${from.slice(-6).replace(/[^A-Za-z0-9]/g, '')}.${l.id}` })));
+      return { op: 'ok', heard: lines.length };
+    }
+    case 'trade_status': {   // reconcile (parley.mjs tradeNext): their state in, I take my step, my state out
+      const tid = String(m.tid || ''), theirs = String(m.state || '');
+      if (!TRADE_ID.test(tid)) return { op: 'refused', why: 'A strange trade.' };
+      if (tradesIn.get(tid)?.state === 'asked' && tradeState(tid) === 'none') return { op: 'status', tid, state: 'asked' };
+      if (tradeLive.has(tid) && tradesOut.get(tid)?.state === 'offered') return { op: 'status', tid, state: 'offered' };
+      const rec = tradeRecOf(tid);
+      if (rec && !tradeParty(rec, from)) return { op: 'refused', why: 'not your trade' };
+      if (!rec) {
+        if (tradeState(tid) === 'none') { tradeStore('void', tid); console.log(`[${PEER_LABEL}] parley: trade ${tid} unknown to me (asked by ${name}, theirs ${theirs}) — marked void, I never apply it`); }
+        return { op: 'status', tid, state: tradeState(tid) };
+      }
+      const act = tradeNext(rec.state, theirs);
+      if (act !== 'wait') await tradeAct({ ...rec, peer: from }, act, `${name} says ${theirs}`);
+      return { op: 'status', tid, state: tradeState(tid) };
+    }
+    default: return { op: 'error', error: `unknown op ${String(m.op).slice(0, 20)}` };
+  }
+}
+// Bot talks a player overhears (user 2026-11-29). The asking bot: its finished lines (templates, never a prompt) to every
+// watched hero within OVERHEAR_RADIUS of the talk. The watched hero's node: lines arriving within 1.5 s -> ONE model
+// request (8B local, remote, then 1.7B), one entry per line id; the rest (or all, on a failure) stay the templates.
+function overhearSend(partner, lines) {
+  const me = { peer_id: PEER_ID_STRING, q: entity.tile.q, r: entity.tile.r };
+  const them = partner && Number.isInteger(partner.tile_q) ? { peer_id: partner.peer_id, q: partner.tile_q, r: partner.tile_r } : null;
+  const to = watchersNear([...peersPublic.values()], me, them).slice(0, 3);
+  if (!to.length) return 0;
+  const clean = lines.map(cleanOverheard).filter(Boolean);
+  for (const id of to) parleyRequest(id, { op: 'overhear', from: PEER_ID_STRING, lines: clean }, 6000)
+    .then(r => console.log(`[${PEER_LABEL}] parley: bot talk with ${heroNameOf(partner)} overheard by ${heroNameOf(peersPublic.get(id))} — ${r?.heard ?? 0} of ${clean.length} lines sent for phrasing`))
+    .catch(e => console.log(`[${PEER_LABEL}] parley: overheard lines to ${id} not delivered (${parleyWhy(e)})`));
+  return to.length;
+}
+const overhearBatcher = createLineBatcher({
+  windowMs: 1500, maxLines: 12,
+  phrase: async (lines) => {
+    for (const c of parleyModels(await parleyLlmConfigs(), { bot: false })) {
+      if ((parleyLlmRest.get(c.url) || 0) > Date.now()) continue;
+      const a = await askLines(c, { system: PARLEY_SYSTEM, lines, timeoutMs: c.ms });
+      if (a?.texts) { console.log(`[${PEER_LABEL}] parley: overheard ${lines.length} bot line(s) phrased in ONE call — ${c.tag}, ${a.ms} ms, ${a.texts.size}/${lines.length} lines`); return a.texts; }
+      parleyLlmRest.set(c.url, Date.now() + 60_000);
+      console.log(`[${PEER_LABEL}] parley: overheard batch — model ${c.tag}: ${a?.error || 'no answer'} (${a?.ms ?? '?'} ms), resting it 60 s`);
+    }
+    console.log(`[${PEER_LABEL}] parley: overheard ${lines.length} bot line(s) — no model answered, templates`);
+    return null;
+  },
+  emit: (lines) => broadcastUI({ kind: 'banter', lines: lines.flatMap(l => splitBalloon(l.text).map(t => ({ peer_id: l.who, text: t }))) }),
+});
+parleyReady = true;
+// Half-done trades: my held cards from the profile now, then a reconcile pass every 20 s (the first after 8 s).
+if (entity.kind === 'character' && !IS_COMPANION && !SHADOW_OF) {
+  syncTradeHolds();
+  { const pend = pendingTradesOf(tradeChar()); if (pend.length) console.log(`[${PEER_LABEL}] parley: ${pend.length} pending trade(s) from an earlier game: ${pend.map(r => `${r.tid} ${r.role} ${r.state} with ${r.name || r.peer}`).join('; ')} — finished or given back when we meet`); }
+  setTimeout(() => tradeReconcile().catch(e => console.warn(`[${PEER_LABEL}] parley: trade reconcile failed: ${e.message}`)), 8_000).unref?.();
+  setInterval(() => tradeReconcile().catch(e => console.warn(`[${PEER_LABEL}] parley: trade reconcile failed: ${e.message}`)), 20_000).unref?.();
 }
 // → the name of the card handed over (a barter, `consume`), '' otherwise.
 function completeQuest(q, qid, giver, v) {
@@ -9290,7 +10306,7 @@ function completeQuest(q, qid, giver, v) {
   entity.worldEdits.push({ id: q.repeatable ? `vq:${qid}#${n}` : `vq:${qid}`, v: v.id, d, giver: giver.npc_id, turn: hg.turn, at: hg.action });
   let gave = '';
   if (q.consume) {   // the first archive card that meets the need on its own leaves my archive (and my profile)
-    const i = archive.findIndex(card => { const it = archiveItems([card], (id) => data.creatures[id]?.tags || []); return it.length && questMet(q, { archive: it }); });
+    const i = archive.findIndex(card => { if ((card.kind === 'effect' || card.kind === 'skill') && tradeReserved.has(cardKey(cardRefOf(card)))) return false; const it = archiveItems([card], (id) => data.creatures[id]?.tags || []); return it.length && questMet(q, { archive: it }); });
     if (i >= 0) {
       const [card] = archive.splice(i, 1);
       gave = card.name || card.effect_id || card.skill_id || card.creature_id || 'a card';
@@ -9354,6 +10370,7 @@ async function npcPlan() {
   await npcPlanRules();
   if (HIRED_BUILDER && hiredBuildPlan()) return;   // an order from my leader comes before following it
   if (SIEGE) return siegePlan();                    // a siege engine: its class, else the follow step (EP / EM only)
+  if (TRAP_SEEKER && trapSeekerPlan()) return;     // phase D: keep a Super Sense up; hired + told: search ahead of my hero
   const used = AI_ROLE ? llmApply() : false;
   const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
   const calm = !npcEnemies().some(p => hexDistance(here, p) <= 2);
@@ -9393,6 +10410,10 @@ async function npcPlanRules() {
     }
   }
   if (owner && Number.isInteger(owner.tile_q) && (owner.life ?? 1) > 0) {
+    // Phase C: "Hold the line!" / "Full back!" — my leader's word; without one (not yet heard) the last order I received
+    const said = owner.follow_cmd ? normFollowCmd(owner.follow_cmd) : '';
+    if (said && said !== followOrder) { followOrder = said; saveOrder(UNIT_ORDER_FILE, said, { leader: SHADOW_OF ? ledBy : ownerPeerId }); }
+    if (followCmdPlan(said || followOrder || 'follow', owner, enemies)) return;
     const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
     const dOwner = hexDistance(here, owner);
     const near = enemies.filter(p => hexDistance(here, p) <= 1);
@@ -10251,7 +11272,7 @@ const uiHttp = http.createServer(async (req, res) => {
   if (IS_COMPANION && req.url.startsWith('/summon-hold')) {
     ownerHoldAt = Date.now();
     const u = new URL(req.url, 'http://x'), q = Number(u.searchParams.get('q')), r = Number(u.searchParams.get('r'));
-    if (Number.isInteger(q) && Number.isInteger(r)) ownerHint = { tile_q: q, tile_r: r, life: Number(u.searchParams.get('life')), at: Date.now() };
+    if (Number.isInteger(q) && Number.isInteger(r)) ownerHint = { tile_q: q, tile_r: r, life: Number(u.searchParams.get('life')), at: Date.now(), ...(u.searchParams.get('cmd') ? { follow_cmd: normFollowCmd(u.searchParams.get('cmd')) } : {}) };
     res.writeHead(204); return res.end();
   }
   if (req.url === '/mem') {   // HUD memory per unit: my owner / the hero polls this (pollUnitMem); loopback, display only
@@ -10616,8 +11637,9 @@ wss.on('connection', (ws) => {
         // (2026-11-04): creature + class cards may unarchive too so a player
         // can bulk-recycle the archive via the popup's "All → discard" button
         // (and manual single-card clicks on any kind).
-        const i = archive.findIndex(c => c.card_id === m.card_id);
+        let i = archive.findIndex(c => c.card_id === m.card_id);
         let notice = null;
+        if (i >= 0 && (archive[i].kind === 'effect' || archive[i].kind === 'skill') && tradeReserved.has(cardKey(cardRefOf(archive[i])))) { notice = `${archive[i].name || 'That card'} is held for a trade that has not finished — it stays in the archive`; i = -1; }
         if (i >= 0) { const [c] = archive.splice(i, 1); discard.push(c); notice = `${c.name || c.action_name || c.code} returns from the archive to the discard pile`; console.log(`[${PEER_LABEL}] unarchived ${c.card_id} (kind=${c.kind})`); }
         broadcastUI(handMsg(notice ? { notice } : {}));
       }
@@ -10641,7 +11663,9 @@ wss.on('connection', (ws) => {
       if (m.kind === 'banter') banterFor(m.ids).catch(e => console.log(`[${PEER_LABEL}] banter: ${e.message}`));
       // a villager's card: its questions (m.topic absent) or my question to it (talkTo)
       if (m.kind === 'gm_met') { noteMetGameModel(m); return; }   // a GameModels proposal I met (main.js gmProposalMet / gmProposalTick)
-      if (m.kind === 'talk' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(typeof m.topic === 'string' ? talkTo(m.npc, m.topic) : talkMenuMsg(m.npc))); } catch (e) { console.warn(`[${PEER_LABEL}] talk: ${e.message}`); } }
+      if (m.kind === 'bot_driver') { ws.isBot = true; publishPublicState().catch(() => {}); }
+      if (m.kind === 'parley_reply' && typeof m.id === 'string') parleyResolve(m.id, m.yes === true, 'player');   // Phase C popup answer
+      if (m.kind === 'talk' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(typeof m.topic === 'string' ? talkTo(m.npc, m.topic, { bot: m.bot === true }) : talkMenuMsg(m.npc))); } catch (e) { console.warn(`[${PEER_LABEL}] talk: ${e.message}`); } }
       if (m.kind === 'dim_out' && m.now === true) dimOutNow();
       else if (m.kind === 'dim_out') {
         if (m.active === false || dimOut) dimOutCancel('cancelled by its player');
@@ -10665,7 +11689,7 @@ wss.on('connection', (ws) => {
       }
     } catch {}
   });
-  ws.on('close', () => uiClients.delete(ws));
+  ws.on('close', () => { uiClients.delete(ws); publishPublicState().catch(() => {}); });
 });
 uiHttp.listen(PEER_PORT_HTTP, '127.0.0.1', () => {
   console.log(`[${PEER_LABEL}] UI socket on ws://127.0.0.1:${PEER_PORT_HTTP}/`);

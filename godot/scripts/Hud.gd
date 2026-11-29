@@ -175,6 +175,8 @@ var _root: Control = null
 ## the peer's messages (on_message) and sends what it asks for (send_requested).
 const ProposalVotesScript := preload("res://scripts/ProposalVotes.gd")   # preload: no class-cache dependency
 var pv: ProposalVotesScript = null
+const ParleyScript := preload("res://scripts/Parley.gd")   # Phase C talk card: my followers' commands, friendly heroes' parley
+var parley: ParleyScript = null
 # How many pixels of extra bottom padding to add on Android so the hand bar
 # clears the system gesture/nav area. Measured on a Pixel-class phone — the
 # bar's lower edge was ~40 px below the usable rect without this lift.
@@ -581,6 +583,14 @@ func _ready() -> void:
 	pv.my_peer_id_provider = func() -> String: return _my_peer_id
 	root.add_child(pv)
 
+	# Phase C talk card (followers' commands / friendly heroes) + the parley popups (raid invite, trade).
+	parley = ParleyScript.new()
+	parley.name = "Parley"
+	parley.peers_provider = func() -> Array: return _server_peers
+	parley.my_peer_id_provider = func() -> String: return _my_peer_id
+	parley.log_requested.connect(func(t: String): log_line(t, Color(1.0, 0.9, 0.6)))
+	root.add_child(parley)
+
 	# Reflow when the window resizes OR the device rotates. Called once here
 	# to apply the initial layout for whatever orientation we start in.
 	# Android caveat: get_viewport().size_changed fires on surface recreate
@@ -836,6 +846,8 @@ func _apply_layout() -> void:
 		_anchored(_mobile_commit_btn, Vector2(-(96 + 56 + 12), -(SLOT_SIZE.y + 20) - safe_bottom - 76))
 	if pv != null:
 		pv.relayout(vp, portrait or mobile, safe_bottom)
+	if parley != null:
+		parley.relayout(vp, portrait or mobile, safe_bottom)
 	# Mobile log font bump — the 12-pt default is unreadable on a phone and
 	# collides visually with the roster. Keep desktop at 12.
 	if _log != null:

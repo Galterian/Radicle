@@ -174,8 +174,9 @@ sudo mkdir -p /etc/caddy/sites
 # The global Caddyfile MUST import sites/*.caddy: a reload rebuilds caddy from it alone (2026-11-13 outage).
 printf '{\n  email %s\n}\nimport /etc/caddy/sites/*.caddy\n' "$ACME_EMAIL" | sudo tee /etc/caddy/Caddyfile >/dev/null
 SITE=/etc/caddy/sites/seed.caddy
+SITE_BAK=""
 if [ ! -f "$SITE" ] || [ "$FORCE_CADDY" = 1 ]; then
-  [ -f "$SITE" ] && sudo cp "$SITE" "$SITE.bak-$(date +%Y%m%dT%H%M%S)"
+  [ -f "$SITE" ] && SITE_BAK="$SITE.bak-$(date +%Y%m%dT%H%M%S)" && sudo cp "$SITE" "$SITE_BAK"
   sudo tee "$SITE" >/dev/null <<CADDY
 $HOST {
   @downloads path /downloads/*
@@ -215,8 +216,41 @@ $HOST {
   }
 }
 CADDY
+  # FORCE_CADDY=1 keeps the routes added after provisioning (2026-11-26: a forced rewrite dropped the LLM gate
+  # @chaosgate of llm-gate-setup.sh and /llm went 404 for three days). Every `@name … handle @name { … }` block of the
+  # old file that is not part of the base layout (downloads, pack, rules) — with its comment lines — goes back in
+  # before the catch-all `handle {`.
+  if [ -n "$SITE_BAK" ]; then
+    sudo python3 - "$SITE_BAK" "$SITE" <<'PY'
+import re, sys
+old, new = open(sys.argv[1]).read().split('\n'), open(sys.argv[2]).read()
+BASE = {'downloads', 'pack', 'rules'}
+keep, i = [], 0
+while i < len(old):
+    m = re.match(r'  handle @([A-Za-z0-9_-]+) \{\s*$', old[i])
+    if not m or m.group(1) in BASE or ('handle @%s {' % m.group(1)) in new: i += 1; continue
+    name, start = m.group(1), i
+    # its matcher line(s) and comments right above it
+    while start > 0 and (old[start - 1].startswith('  #') or re.match(r'  @%s\b' % re.escape(name), old[start - 1])): start -= 1
+    depth, j = 0, i
+    while j < len(old):
+        depth += old[j].count('{') - old[j].count('}')
+        if depth == 0: break
+        j += 1
+    keep.append('\n'.join(old[start:j + 1])); i = j + 1
+anchor = '\n  handle {\n'
+assert new.count(anchor) == 1, 'catch-all handle not found exactly once'
+if keep:
+    new = new.replace(anchor, '\n' + '\n'.join(keep) + anchor)
+    open(sys.argv[2], 'w').write(new)
+print('kept routes: ' + (', '.join(re.findall(r'handle @([A-Za-z0-9_-]+)', '\n'.join(keep))) or 'none'))
+PY
+  fi
+  if ! sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
+    [ -n "$SITE_BAK" ] && sudo cp "$SITE_BAK" "$SITE" && echo "!! caddy validate failed — $SITE put back from $SITE_BAK" >&2
+  fi
 else
-  echo "$SITE exists — kept (FORCE_CADDY=1 rewrites it)"
+  echo "$SITE exists — kept (FORCE_CADDY=1 rewrites it, keeping the gate / profiles / later routes)"
 fi
 sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 | tail -1
 sudo systemctl enable -q caddy

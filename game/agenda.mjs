@@ -15,13 +15,14 @@
 //   village   { id, name, radius, cap, units, alarm, broken, rep: { hostile, enter, ally_all } } | null   broken: 1 when
 //             a builder that repairs has something of its village to mend
 //   raid      { dist, lead, phase, kind } | null   (2026-11-29) I march in my village's raid party (dist: hexes to the target)
+//   village.traps_left (2026-11-29 phase D): the wizard's traps still to lay (0 for everyone else)
 //   turn, params
 // Goals (`do`): flee | attack | cast | defend | approach | talk | return | patrol | wander | roam | build | heal |
 //   follow | idle — peer.mjs agendaOptions() turns a goal into the planner's options; `say`, `target`, `stop`,
 //   `radius`, `min`/`max`, `ring`, `complete` are goal arguments. Pure module: no I/O.
 import jsonLogic from 'json-logic-js';
 
-export const GOALS = ['flee', 'attack', 'cast', 'defend', 'approach', 'talk', 'return', 'patrol', 'wander', 'roam', 'build', 'heal', 'follow', 'post', 'repair', 'raid', 'idle'];   // raid (2026-11-29): march with my village's raid party (peer.mjs goalPlan)   // post: go to { at: gate | gate_inner | home | wall } and hold it (wall: walk the inner ring); repair: the mason mends
+export const GOALS = ['flee', 'attack', 'cast', 'defend', 'approach', 'talk', 'return', 'patrol', 'wander', 'roam', 'build', 'heal', 'follow', 'post', 'repair', 'raid', 'lay_traps', 'idle'];   // lay_traps (2026-11-29 phase D): the wizard walks to its village's next trap site and lays it   // raid (2026-11-29): march with my village's raid party (peer.mjs goalPlan)   // post: go to { at: gate | gate_inner | home | wall } and hold it (wall: walk the inner ring); repair: the mason mends
 export const CONTEXT_ROOTS = ['me', 'home', 'foe', 'friend', 'stranger', 'leader', 'village', 'raid', 'turn', 'params'];
 
 // Replace every {"cond": name} with the library's condition (recursively; a cycle or an unknown name throws).

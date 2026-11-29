@@ -259,6 +259,7 @@ const state = {
   queuedPhylactery: null, // { peer_id, perm } — the enemy permanent the Phylactery shatters this action
   channels: [],       // the peer's channels (Harm…, and what Blessing holds)
   sensedTraps: [],    // Super Sense: traps on the tiles around me
+  villageTraps: [],   // phase D (2026-11-29): village traps I may see (peer villageTrapsForUI: kind village | found | laying)
   blessMode: false,   // Blessing clicked: the next effect card replaces what it holds
   phylacteryMode: false, // Possess clicked: the next enemy perm pill is the one to shatter
   bonusPlans: [],     // plans committed so far this action, as sent: { slots, skills, effect, target }
@@ -2364,6 +2365,13 @@ setInterval(() => {
 
 // Talking with a villager (peer.mjs talkTo): clicking a unit of a village opens its card; my peer sends its questions
 // ({ kind: 'talk', npc, topics, rep, … }) and, after a click, the answer. Refreshed every 2 s while open (live).
+function talkableUnit(e) {
+  const me = state.myPeerId;
+  if (!e || !me || e.peer_id === me || !(e.life > 0)) return false;
+  if (e.npc_id) return true;
+  if (e.owner_peer_id === me || e.companion_of === me || e.bound_to === me || (e.shadow_of && e.led_by === me)) return true;   // a unit I lead: commands
+  return !!e.character_id && !e.owner_peer_id && !e.shadow_of && sameSide(e);   // another player's hero, not hostile: parley
+}
 function openTalk(e, clientX, clientY) {
   const prev = state.ui.talk?.npc === e.peer_id ? state.ui.talk : null;
   state.ui.talk = prev || { npc: e.peer_id, name: e.name, topics: [], dist: null, rep: null };
@@ -2419,6 +2427,13 @@ function gmProposalTick() {
 setInterval(() => { try { gmProposalTick(); } catch { /* not in a game yet */ } }, 2000);
 function talkCardOf(t) {
   const e = state.entities.find(p => p.peer_id === t.npc);
+  if (t.who === 'follower' || t.who === 'hero') {   // Phase C: my follower's commands / a friendly hero's parley (peer.mjs unitTalkMenu)
+    const lines = [t.who === 'follower'
+      ? `One command for every unit you lead (${t.followers ?? '?'} now) — it holds until you change it. Hold the line: they stay put. Full back: when enemies come near they get behind you. Follow my lead: they attack the enemy near them, else follow you.`
+      : 'A friendly hero. Ask what they know, invite them to your raid, or offer a trade of archive cards — they answer on their own screen.'];
+    if (t.answer?.text) lines.push(`You: “${t.answer.ask}”\n${t.name || 'They'}: “${t.answer.text}”`);
+    return { label: t.name || e?.name || 'Unit', kind: t.title || t.who, path: '', q: e?.tile_q, r: e?.tile_r, id: '', desc: lines.join('\n\n'), talk: t };
+  }
   const n = villageCatalog()?.npcs?.[e?.npc_id];
   const v = t.village;
   const lines = [n?.persona || ''];
@@ -2429,6 +2444,58 @@ function talkCardOf(t) {
   return { label: t.name || e?.name || 'Villager', kind: `${npcRoleWords(n)}${v ? ` · ${v.team}` : ''}`, path: n?.resources?.sprites?.info?.path || n?.resources?.sprites?.idle?.path || '',
     q: e?.tile_q, r: e?.tile_r, id: e?.npc_id || '', desc: lines.filter(Boolean).join('\n\n'), talk: t };
 }
+// Phase C popups (peer.mjs parleyPrompt): "Come with us on our Raid" → "Yes, I'll help" / "No, not interested";
+// "Trade me X for Y" → "That is a deal" / "No". One box per question, stacked top-centre; no answer in 60 s = no.
+function parleyAsk(m) {
+  if (!m?.id) return;
+  let wrap = document.getElementById('parley-asks');
+  if (!wrap) { wrap = document.createElement('div'); wrap.id = 'parley-asks'; document.body.appendChild(wrap); }
+  if (document.querySelector(`.parley-ask[data-id="${CSS.escape(m.id)}"]`)) return;
+  const box = document.createElement('div');
+  box.className = 'parley-ask'; box.dataset.id = m.id;
+  const t = document.createElement('div'); t.className = 'parley-text'; t.textContent = `${m.ask === 'trade' ? '🤝' : '⚔'} ${m.text || ''}`;
+  const row = document.createElement('div'); row.className = 'parley-row';
+  for (const [label, yes] of [[m.yes || 'Yes', true], [m.no || 'No', false]]) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.className = yes ? 'parley-yes' : 'parley-no';
+    b.onclick = (ev) => { ev.stopPropagation(); send({ kind: 'parley_reply', id: m.id, yes }); box.remove(); logUI(`${m.ask === 'trade' ? '🤝' : '⚔'} you answered ${m.name || 'them'}: ${label}`, 'phase'); };
+    row.appendChild(b);
+  }
+  box.append(t, row);
+  wrap.appendChild(box);
+  logUI(`${m.ask === 'trade' ? '🤝' : '⚔'} ${m.text || ''}`, 'phase');
+  setTimeout(() => box.remove(), Math.max(5, Number(m.timeout_s) || 60) * 1000);
+}
+// Trade marks (user 2026-11-29): "⇄ pending: X for Y" / "⇄ done" / "⇄ card returned" over each trading hero, fading
+// after a few seconds; a pending trade shows again on its reconcile tick (peer.mjs setTradeMark, throttled there).
+// Phase D (2026-11-29): the village traps my peer says I may see — the wards of villages not hostile to me, what my
+// trap seeker found, a wizard laying one (✨). A new one in sight gets a log line once.
+const vtLogged = new Set();
+function villageTrapsIn(list) {
+  state.villageTraps = Array.isArray(list) ? list.filter(t => Number.isInteger(t?.q) && Number.isInteger(t?.r)) : [];
+  for (const t of state.villageTraps) {
+    const k = `${t.kind}:${t.q},${t.r}:${t.effect_id}`;
+    if (vtLogged.has(k)) continue;
+    vtLogged.add(k);
+    if (t.kind === 'laying') logUI(`✨ ${t.by || 'The wizard'} lays a ${t.name} trap at (${t.q},${t.r})`, 'phase');
+    else if (t.kind === 'found') logUI(`🔎 ${t.by || 'Your trap seeker'} senses a ${t.name} trap at (${t.q},${t.r})`, 'phase');
+  }
+}
+// From the hero's snapshot (trade_mark_json), so everyone who sees the unit sees it. Drawn by renderer.js drawTradeMarks.
+const TRADE_MARK_MS = 5200;
+function tradeMarkShow(peerId, mark) {
+  if (!peerId || !mark || typeof mark.t !== 'string') return;
+  const seen = (state.ui.tradeMarkSeen ||= {});
+  if (seen[peerId] === mark.at) return;
+  seen[peerId] = mark.at;
+  if (Math.abs(Date.now() - Number(mark.at || 0)) > 60_000) return;   // an old mark in a snapshot is no news
+  const kind = ['pending', 'done', 'returned', 'cancelled'].includes(mark.s) ? mark.s : 'pending';
+  (state.ui.tradeMarks ||= {})[peerId] = { text: cleanSayUI(mark.t, 70), kind, startAt: performance.now(), duration: TRADE_MARK_MS };
+  rendererRef?.render?.();
+}
+function tradeMarksFrom(list) {
+  for (const p of list || []) if (p?.trade_mark_json) { try { tradeMarkShow(p.peer_id, JSON.parse(p.trade_mark_json)); } catch { /* not a mark */ } }
+}
+function parleyDone(id) { document.querySelector(`.parley-ask[data-id="${CSS.escape(String(id || ''))}"]`)?.remove(); }
 // Live cards (user 2026-11-24: "my Ivoryglade Tree of Gold relationship should be tracked once I click on the
 // building. Live data."): an open card re-reads its object (relationship, quests, bank) or its villager every 2 s.
 setInterval(() => {
@@ -3457,6 +3524,10 @@ function connect() {
       }
       if (m.kind === 'dim_out_done') dimOutDone(m);
       if (m.kind === 'banter') playBanter(m.lines);   // AI skirmish banter scene (maybeBanter)
+      if (m.kind === 'parley_ask') parleyAsk(m);     // Phase C: another hero invites me to its raid / offers a trade
+      if (m.kind === 'parley_done') parleyDone(m.id);
+      if (m.kind === 'trade_mark') tradeMarkShow(m.peer_id, m.mark);   // my own hero's trade mark, at once
+      if (m.kind === 'village_traps') villageTrapsIn(m.traps);   // phase D: the village traps my map shows
       if (m.kind === 'talk' && state.ui.talk?.npc === m.npc) {   // a villager's questions / its answer (openTalk)
         const keep = state.ui.talk.answer;
         state.ui.talk = { ...m, answer: m.answer || (keep?.text && keep.text !== '…' ? keep : null) };
@@ -3564,6 +3635,8 @@ function effectSourceNotice(m) {
 }
 window.chaosHud = Object.assign(window.chaosHud || {}, { effectSourceNotice, setEffectSource, showPeek,
   // test hook: open the talk card of the villager whose name contains `name` (puppeteer can't hit a walking sprite)
+  talkWithUnit: (name) => { const e = state.entities.find(p => talkableUnit(p) && !p.npc_id && String(p.name || p.peer_id).includes(name)); if (e) openTalk(e, NaN, NaN); return e?.name || null; },
+  parleyAnswer: (yes) => { const b = document.querySelector(`.parley-ask .${yes ? 'parley-yes' : 'parley-no'}`); b?.click(); return !!b; },
   talkWith: (name) => { const all = state.entities.filter(p => p.npc_id && String(p.name || '').includes(name)), e = all.find(p => (p.life ?? 0) > 0) || all[0]; if (e) openTalk(e, NaN, NaN); return e?.name || null; },
   me: () => { const e = state.entities.find(p => p.peer_id === driverId()); return e ? { q: e.tile_q, r: e.tile_r, life: e.life } : null; },
   // test hook: right-click the hex (q, r) on screen (a journey there), as a player would
@@ -3759,6 +3832,7 @@ function mergeEntities(incoming) {
     byId.set(p.peer_id, { ...(cur || {}), ...upd });
   }
   state.entities = [...byId.values()];
+  tradeMarksFrom(incoming);   // Phase C: a hero's new trade mark (snapshot trade_mark_json) → a vanishing text over it
   syncPlacedBuildings();
   // Suppress spawn sounds during the first cold-sync window of a (re)connect —
   // otherwise every pre-existing unit would ring on reload.
@@ -4292,6 +4366,7 @@ function wireInput() {
           locked: isMe ? state.locked : false,
           revealBadge: state.ui.revealBadges?.[p.peer_id] || null,
           speech: state.ui.speech?.[p.peer_id] || null,   // AI skirmish speech balloon
+          tradeMark: state.ui.tradeMarks?.[p.peer_id] || null,   // Phase C: "⇄ pending / done / card returned"
           lostActions: p.lost_actions || 0,
           emitTrail: state.ui.emitTrails?.[p.peer_id]?.elems || null,
           gone: isGone(p),
@@ -4328,6 +4403,7 @@ function wireInput() {
       const out = [];
       try { for (const t of JSON.parse(me?.traps_json || '[]')) out.push({ ...t, mine: true }); } catch {}
       for (const t of state.sensedTraps || []) out.push({ ...t, mine: false });
+      for (const t of state.villageTraps || []) out.push({ ...t, mine: false, village: t.kind });   // phase D
       return out;
     },
     get map() { return state.map; },
@@ -4446,7 +4522,7 @@ function wireInput() {
     // A hex holding a map object and no unit opens the object info card
     // (units keep their hover/hero cards). Any other click closes it.
     const obj = occupant ? null : objectAt(t.q, t.r);
-    if (occupant?.npc_id && occupant.peer_id !== state.myPeerId) openTalk(occupant, ev.clientX, ev.clientY);   // a villager: talk
+    if (talkableUnit(occupant)) openTalk(occupant, ev.clientX, ev.clientY);   // a villager / my follower / a friendly hero: talk
     else if (obj) showObjectCard(obj, ev.clientX, ev.clientY); else hideObjectCard();
     // Left-click never stages a movement or journey — that's exclusively a
     // right-click gesture now. All left-click does is:
@@ -4716,7 +4792,7 @@ function wireInput() {
     const rect = canvas.getBoundingClientRect();
     const occupant = t ? entityAtPixel(ev.clientX - rect.left, ev.clientY - rect.top) : null;
     uilog('tap', { tile: t, detail: occupant ? occupant.peer_id : 'ground' });
-    if (occupant?.npc_id && occupant.peer_id !== state.myPeerId) {   // a villager: talk (phone tap)
+    if (talkableUnit(occupant)) {   // a villager / my follower / a friendly hero: talk (phone tap)
       playUnitSound(occupant);
       openTalk(occupant, ev.clientX, ev.clientY);
       setLogFilter(occupant.peer_id);

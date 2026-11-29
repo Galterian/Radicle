@@ -41,7 +41,7 @@ export const KINDS = {
 };
 // dragon (user 2026-11-25): guards the centre building (post "centre"); engineer: builds a siege engine for a price
 // (its consume quests reward one); siege: the engine itself — a follower that only plays EP / EM (npc.siege)
-export const ROLES = ['quest_giver', 'storyteller', 'builder', 'healer', 'guard', 'villager', 'wanderer', 'smith', 'wizard', 'mercenary', 'trader', 'dragon', 'engineer', 'siege', 'diplomat', 'fighter'];   // + diplomat (leads to other villages), fighter (fights the villages at war; back after 50 turns) — 2026-11-25
+export const ROLES = ['quest_giver', 'storyteller', 'builder', 'healer', 'guard', 'villager', 'wanderer', 'smith', 'wizard', 'mercenary', 'trader', 'dragon', 'engineer', 'siege', 'diplomat', 'fighter', 'trap_seeker'];   // + trap_seeker (2026-11-29 phase D: a wanderer walked home, for hire; rescued_from) + diplomat (leads to other villages), fighter (fights the villages at war; back after 50 turns) — 2026-11-25
 // A siege engine's class (npc.siege, user 2026-11-25), once per turn, ready at the start of each turn:
 //   catapult — a stone onto a hex min..max away (2..4), flying `speed` hexes an action: 1 damage to an enemy there
 //   ballista — a bolt along a line, hexes 1..max (3): 1 damage to each enemy on its path as it passes
@@ -59,8 +59,11 @@ export const BUILD_POWERS = ['stance', 'mend', 'draw', 'explore'];
 export const STATS = ['vitality', 'world', 'matter', 'will'];
 export const REWARDS = ['reputation', 'allies', 'effect', 'skill', 'enter', 'sabotage'];   // sabotage (2026-11-25): the diplomat's price paid — led to a village it spies there (−5 % between the two)
 // talk topic ids the engine gives by role (peer.mjs talkTopics) — an NPC's own `talk` may not reuse them
-export const TALK_RESERVED = ['who', 'news', 'danger', 'villages', 'enter', 'standing', 'magic', 'arms', 'hire', 'wares', 'bye', 'raid_join', 'raid_how', 'raid_ally'];   // raid_*: the GateKeeper's raid, the diplomat's allies (2026-11-29)
+export const TALK_RESERVED = ['who', 'news', 'danger', 'villages', 'enter', 'standing', 'magic', 'arms', 'hire', 'wares', 'bye', 'raid_join', 'raid_how', 'raid_ally', 'seek'];   // seek: the hired trap seeker's "Search for traps in front of us" (2026-11-29)   // raid_*: the GateKeeper's raid, the diplomat's allies (2026-11-29)
 // A village's raid (2026-11-29, js village-raid.mjs RAID): integer knobs and the party's roles, the leader first.
+// A wizard's traps (2026-11-29 phase D, js/village-traps.js): how many stand at once, how soon a sprung one is laid again,
+// the kinds it lays ({ effect_id, mode: damage | lock (n actions lost) | banish (range hexes away) }).
+export const TRAP_MODES = ['damage', 'lock', 'banish'];
 export const RAID_KEYS = { den_radius: [10, 100], cooldown_turns: [0, 200], wait_turns: [0, 50], max_turns: [10, 500], respawn_turns: [1, 200], max_party: [1, 6], reward: [0, 50], ally_price: [0, 50], ally_units: [0, 3], ally_radius: [10, 400] };
 
 const canon = (v) => Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object'
@@ -176,6 +179,27 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
       if (!(Number.isInteger(n.repairs?.rounds) && n.repairs.rounds >= 1 && n.repairs.rounds <= 6)) e(id, 'repairs: { rounds 1..6 } (actions of work in a row)');
       // 2026-11-29: the builder repairs the walls AND is for hire (builder + mason merged) — builds and repairs together
     }
+    // the wizard's traps (2026-11-29 phase D): { max 1..20, rearm_turns 0..200, kinds: [{ effect_id, mode, n 1..6 (lock), range 5..30 (banish) }] }
+    if (n.traps !== undefined) {
+      const t = n.traps;
+      if (n.role !== 'wizard') e(id, 'traps: only a wizard lays traps');
+      if (!t || typeof t !== 'object' || Array.isArray(t)) e(id, 'traps must be an object');
+      else {
+        if (!(Number.isInteger(t.max) && t.max >= 1 && t.max <= 20)) e(id, 'traps.max 1..20');
+        if (t.rearm_turns !== undefined && !(Number.isInteger(t.rearm_turns) && t.rearm_turns >= 0 && t.rearm_turns <= 200)) e(id, 'traps.rearm_turns 0..200');
+        if (!Array.isArray(t.kinds) || !t.kinds.length) e(id, 'traps.kinds: a non-empty list of { effect_id, mode }');
+        else for (const k of t.kinds) {
+          if (typeof k?.effect_id !== 'string' || (known?.effects && !known.effects.has(k.effect_id))) e(id, `traps: unknown effect ${k?.effect_id}`);
+          if (!TRAP_MODES.includes(k?.mode)) e(id, `traps ${k?.effect_id}: mode not in ${TRAP_MODES.join('|')}`);
+          if (k?.mode === 'lock' && !(Number.isInteger(k.n) && k.n >= 1 && k.n <= 6)) e(id, `traps ${k.effect_id}: a lock needs n 1..6 (actions lost)`);
+          if (k?.mode === 'banish' && !(Number.isInteger(k.range) && k.range >= 5 && k.range <= 30)) e(id, `traps ${k.effect_id}: a banish needs range 5..30 (hexes)`);
+        }
+      }
+    }
+    // the trap seeker (2026-11-29 phase D): the wanderer it was before a hero walked it home (same race, a wanderer)
+    if ((n.role === 'trap_seeker') !== (n.rescued_from !== undefined)) e(id, 'rescued_from: exactly a trap_seeker names the wanderer it was');
+    if (n.rescued_from !== undefined && (m.npc[n.rescued_from]?.role !== 'wanderer' || m.npc[n.rescued_from].race !== n.race)) e(id, `rescued_from: ${n.rescued_from} is no wanderer of ${n.race}`);
+    if (n.rescued_from !== undefined && Object.values(m.npc).some(o => o !== n && o.rescued_from === n.rescued_from)) e(id, `rescued_from: another trap seeker was ${n.rescued_from} too`);
     if (npcHasRole(n, 'diplomat') && !n.home) e(id, 'a diplomat needs its home (the Ministry of Foreign Affairs that brings it back)');
     // an engineer's price: consume quests whose allies reward is one siege engine
     if (n.role === 'engineer' && !(n.quests || []).some(q => m.quest[q]?.consume && (m.quest[q].rewards || []).some(r => r.kind === 'allies' && (r.units || []).some(u => m.npc[u]?.role === 'siege'))))
@@ -341,7 +365,7 @@ export function compileCatalog(m) {
     races: Object.fromEntries(Object.entries(m.race).map(([id, r]) => [id, pick(r, ['name', 'temper', 'village', 'village_names', 'person_names', 'wbc3_race', 'alignment', 'alignment_pct'])])),
     buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'produces', 'text']), sprites: b.card.resources.sprites }])),
     villages: Object.fromEntries(Object.entries(m.village).map(([id, v]) => [id, pick(v, ['race', 'size', 'team', 'radius', 'clear_radius', 'cap', 'layout', 'residents', 'wanderers', 'reputation', 'quests', 'wall', 'raid'])])),
-    npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
+    npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs', 'traps', 'rescued_from']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
     monsters: Object.fromEntries(Object.entries(m.monster).map(([id, mo]) => [id, { creature: mo.creature ?? id, agenda: compileAgenda(mo.agenda, lib) }])),
     // the creatures collection (data/index.json creatures → catalog_key): the monster/2 cards as chaosD6 VersionedEntries
     creatures: creaturesCollection(m),

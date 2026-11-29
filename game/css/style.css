@@ -1559,3 +1559,9 @@ html.mobile .slot.skill .card .fx-src::before { content: '⎇'; }
 #banter-strip .banter-x { position: absolute; top: 2px; right: 3px; pointer-events: auto; background: transparent; border: 0; color: #9fb0c8; cursor: pointer; font-size: 11px; padding: 0 3px; }
 #banter-strip.idle .banter-x { pointer-events: none; }
 html.mobile #banter-strip { font-size: 11px; max-width: calc(100vw - var(--m-panel-w) - 24px); z-index: 22; }   /* over the deck bar (20), the hand never hides it */
+/* Phase C (2026-11-29): another hero's question — raid invite / trade offer (main.js parleyAsk) */
+#parley-asks { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column; gap: 6px; width: min(440px, 92vw); pointer-events: none; }
+.parley-ask { pointer-events: auto; background: rgba(14, 18, 30, 0.96); border: 1px solid #ffd66e; border-radius: 8px; padding: 8px 10px; color: #f0e8d0; font-size: 13px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5); }
+.parley-ask .parley-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+.parley-ask button { cursor: pointer; border-radius: 5px; padding: 4px 10px; font-size: 13px; border: 1px solid #7aa6d9; background: #121c2a; color: #cfe0f5; }
+.parley-ask button.parley-yes { border-color: #7fd18b; color: #c9f5cf; }

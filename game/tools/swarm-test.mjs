@@ -106,6 +106,7 @@ function startAgent(peerId, port, attempt = 0) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
   const a = { peerId, port, ws, map: createKnownMap('0x0', [initialBlock()]), peers: new Map(), me: null, hand: [], rounds: 0, attacks: 0, moves: 0, skillsPlayed: 0, trances: 0, dest: null };
   const send = o => { try { ws.send(JSON.stringify(o)); } catch {} };
+  ws.addEventListener('open', () => send({ kind: 'bot_driver' }));   // Phase C: no player watches this hero (its talks stay templates)
   ws.onclose = () => { if (!a.me && attempt < 10) setTimeout(() => startAgent(peerId, port, attempt + 1), 2000); };
   const isAction = c => !!c && c.kind === 'action';
   const isSkill = c => !!c && c.kind === 'skill';
@@ -254,6 +255,23 @@ function startAgent(peerId, port, attempt = 0) {
       .map(t => ({ ...t, d: hexDistance({ q: me.tile_q, r: me.tile_r }, { q: t.q, r: t.r }) })).sort((x, y) => x.d - y.d) : [];
     enemies.sort((x, y) => dist(x) - dist(y));
     const near = enemies[0];
+    // Phase C (2026-11-29), kept light: now and then talk to a friendly hero within 3 (raid invite / "I am searching
+    // for …" / a trade) or give my followers a command — the peers' `parley:` / `ally command:` lines count them.
+    if (process.env.SWARM_PARLEY_DEBUG === '1' && a.rounds % 10 === 0) { const fr = [...a.peers.values()].filter(p => p.peer_id !== peerId && p.character_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)).map(p => `${p.peer_id.slice(5, 14)}:${p.alliance}/${p.owner_peer_id ? 'owned' : ''}${p.npc_id ? 'npc' : ''}${p.shadow_of ? 'shadow' : ''} d${dist(p)}`); console.log(`[swarm] ${peerId.slice(0, 14)} parley debug r${a.rounds}: ${fr.join(', ')}`); }
+    if (rounds0(a) && Math.random() < SWARM_PARLEY_P) {
+      const friend = [...a.peers.values()].find(p => p.peer_id !== peerId && p.character_id && !p.owner_peer_id && !p.npc_id && !p.shadow_of && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && sideOf(p.alliance) === sideOf(me.alliance) && dist(p) <= 3);
+      const mine = [...a.peers.values()].find(p => (p.owner_peer_id === peerId || p.companion_of === peerId) && (p.life ?? 0) > 0);
+      if (friend) { a.parleyWith = friend.peer_id; a.parleyAt = a.rounds; send({ kind: 'talk', npc: friend.peer_id }); }
+      else if (mine && Math.random() < 0.5) { a.cmdWith = mine.peer_id; a.parleyAt = a.rounds; send({ kind: 'talk', npc: mine.peer_id }); }
+      else if (!friend && Math.random() < 0.5) {   // a friendly hero further off (≤ 25): walk over for a few rounds, talk then
+        const far = [...a.peers.values()].filter(p => p.peer_id !== peerId && p.character_id && !p.owner_peer_id && !p.npc_id && !p.shadow_of && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && sideOf(p.alliance) === sideOf(me.alliance) && dist(p) <= 25).sort((x, y) => dist(x) - dist(y))[0];
+        if (far) { a.friendGoal = far.peer_id; a.friendGoalUntil = a.rounds + 12; a.parleyAt = a.rounds - 10; }   // retry the talk soon
+      }
+      else {   // a villager near: if it is a GateKeeper gathering a raid, join it (so the bot can invite friends later)
+        const vil = [...a.peers.values()].find(p => p.npc_id && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3);
+        if (vil) { a.gateWith = vil.peer_id; a.parleyAt = a.rounds; send({ kind: 'talk', npc: vil.peer_id }); }
+      }
+    }
     // SWARM_VISIT_NPC=<npc id> (tools/gm-gen-test.mjs, the GameModels editor's test): walk to that villager and ask
     // each of its questions once (one per planning phase, within the talk range; never "hire" or a build order).
     const visit = VISIT_NPC ? [...a.peers.values()].find(p => p.npc_id === VISIT_NPC && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)) : null;
@@ -468,7 +486,20 @@ function startAgent(peerId, port, attempt = 0) {
     // A trap-aware class without a disable ability (a trap charge): walk onto a visible enemy trap within 8 hexes —
     // hunting monsters exercises the threat charge.
     const trapGoal = myProfile?.trapAware && !myProfile.recs.has('disable_traps') && Math.random() < 0.6 ? foeTraps.find(t => t.d >= 1 && t.d <= 8) : null;
-    if (visit && dist(visit) > 2 && (a.talkTopics || [null]).some(t => !a.talked?.has(t)) && !(near && dist(near) <= 2)) { a.dest = { q: visit.tile_q, r: visit.tile_r }; a.visitWalks = (a.visitWalks || 0) + 1; }
+    // Phase C raid coverage: a raid gathering near me (hand raid_status) and I am not in it → find its GateKeeper (the
+    // villager whose menu offers raid_join), walk to it, join (gateWith), so later talks can invite a friend (p_raid).
+    if (/gathering/.test(a.raidStatus || '') && !a.raidJoined && !a.gk && a.rounds - (a.gkProbeAt ?? -99) >= 6) {
+      a.gkProbeAt = a.rounds;
+      const vils = [...a.peers.values()].filter(p => p.npc_id && !p.owner_peer_id && !p.follower && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 25).sort((x, y) => dist(x) - dist(y)).slice(0, 8);
+      a.gkProbe = new Set(vils.map(p => p.peer_id));
+      for (const p of vils) send({ kind: 'talk', npc: p.peer_id });
+    }
+    const gk = a.gk && !a.raidJoined ? a.peers.get(a.gk) : null;
+    const fg = a.friendGoal && a.rounds <= (a.friendGoalUntil ?? 0) ? a.peers.get(a.friendGoal) : null;
+    if (fg && Number.isInteger(fg.tile_q) && dist(fg) > 2 && !gk && !(near && dist(near) <= 2)) { a.dest = { q: fg.tile_q, r: fg.tile_r }; a.friendWalks = (a.friendWalks || 0) + 1; }
+    if (gk && dist(gk) <= 3 && !a.gateWith) { a.gateWith = gk.peer_id; send({ kind: 'talk', npc: gk.peer_id }); }
+    if (gk && dist(gk) > 2 && Number.isInteger(gk.tile_q) && !(near && dist(near) <= 2)) { a.dest = { q: gk.tile_q, r: gk.tile_r }; a.gkWalks = (a.gkWalks || 0) + 1; }
+    else if (visit && dist(visit) > 2 && (a.talkTopics || [null]).some(t => !a.talked?.has(t)) && !(near && dist(near) <= 2)) { a.dest = { q: visit.tile_q, r: visit.tile_r }; a.visitWalks = (a.visitWalks || 0) + 1; }
     else if (trapGoal) { a.dest = { q: trapGoal.q, r: trapGoal.r }; a.trapWalks = (a.trapWalks || 0) + 1; }
     // Class precondition walk (botClassPolicy goal): a building / trap, a wild monster or an enemy (classProfile).
     else if (classGoal) a.dest = { q: classGoal.q, r: classGoal.r };
@@ -491,7 +522,49 @@ function startAgent(peerId, port, attempt = 0) {
     const m = JSON.parse(e.data);
     if (m.kind === 'hello') { a.me = m.peer_id; a.hand = m.hand || []; if (m.map) { a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); } for (const p of m.peers || []) a.peers.set(p.peer_id, p); log(`  ${peerId} hello: map ${a.map.size()} hexes / ${a.map.blockCount()} blocks`); }
     if (m.kind === 'map') { if (m.map.seed !== a.map.seed) a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); }
-    if (m.kind === 'hand') { a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
+    if (m.kind === 'hand') { if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
+    if (m.kind === 'talk' && m.who === 'hero' && m.npc === a.parleyWith) {   // Phase C: one parley topic, then done
+      // the first menu comes before their node told us its archive (p_trade "asking…"): ask again, up to 3 times
+      const waiting = (m.topics || []).some(t => t.id === 'p_trade' && /^asking/.test(t.disabled || ''));
+      if (waiting && (a.parleyRetry = (a.parleyRetry || 0) + 1) <= 3) { const id = m.npc; setTimeout(() => { if (a.parleyWith === id) send({ kind: 'talk', npc: id }); }, 2500); return; }
+      a.parleyRetry = 0;
+      const open = (m.topics || []).filter(t => !t.disabled && /^p_(raid|search|trade)$/.test(t.id)).map(t => t.id);
+      // spread the swarm over every topic: a raid invite when I can (70%), else the topic I used least
+      const used = (a.topicN ||= {});
+      const least = open.length ? Math.min(...open.map(t => used[t] || 0)) : 0;
+      const pool = open.filter(t => (used[t] || 0) === least);
+      const forced = process.env.SWARM_PARLEY_TOPIC && open.includes(process.env.SWARM_PARLEY_TOPIC) ? process.env.SWARM_PARLEY_TOPIC : '';   // test hook
+      const pick = forced || (open.includes('p_raid') && Math.random() < 0.7 ? 'p_raid' : pool[Math.floor(Math.random() * pool.length)]);
+      if (pick) used[pick] = (used[pick] || 0) + 1;
+      if (pick) { a.parleyWith = null; a.parleys = (a.parleys || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: pick, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} parley → ${String(m.name || m.npc).slice(0, 24)}: ${pick}`); }
+      const shut = (m.topics || []).filter(t => t.disabled && /^p_/.test(t.id)).map(t => `${t.id} (${String(t.disabled).slice(0, 50)})`);
+      if (shut.length) console.log(`[swarm] ${peerId.slice(0, 14)} parley: not offered — ${shut.join('; ')}`);
+    }
+    if (m.kind === 'talk' && !m.who && a.gkProbe?.has(m.npc)) {   // the GateKeeper of a gathering raid: its menu has raid_join
+      a.gkProbe.delete(m.npc);
+      if ((m.topics || []).some(t => t.id === 'raid_join')) { a.gk = m.npc; a.gkProbe = null; console.log(`[swarm] ${peerId.slice(0, 14)} raid: walking to the GateKeeper ${String(m.name || m.npc).slice(0, 24)}`); }
+      if ((m.topics || []).some(t => t.id === 'raid_how' && /How goes/.test(t.ask || ''))) { a.raidJoined = true; a.gk = null; }
+    }
+    if (m.kind === 'talk' && m.npc === a.gateWith && !m.who) {
+      a.gateWith = null;
+      if ((m.topics || []).some(t => t.id === 'raid_how' && /How goes/.test(t.ask || ''))) { a.raidJoined = true; a.gk = null; }
+      const j = (m.topics || []).find(t => t.id === 'raid_join' && !t.disabled);
+      if (j) { a.raidJoined = true; a.gk = null; a.raidJoins = (a.raidJoins || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: 'raid_join', bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} raid join → ${String(m.name || m.npc).slice(0, 24)}`); }
+    }
+    if (m.kind === 'talk' && m.who === 'follower' && m.npc === a.cmdWith) {
+      a.cmdWith = null;
+      const cmd = ['cmd:hold', 'cmd:fallback', 'cmd:follow'][Math.floor(Math.random() * 3)];
+      a.allyCmds = (a.allyCmds || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: cmd, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} ally command → ${cmd.slice(4)}`);
+    }
+    // Phase D (2026-11-29): a trap seeker's menu — hire it when it offers (a welcome hero within 2), tell my own to search ahead
+    if (m.kind === 'talk' && m.role === 'trap_seeker' && !m.answer) {
+      const tp = (m.topics || []).find(t => t.id === 'seek' && !t.disabled && !t.ready) || (Math.random() < 0.6 ? (m.topics || []).find(t => t.id === 'hire' && !t.disabled) : null);
+      if (tp) { a.trapSeeks = (a.trapSeeks || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: tp.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} trap seeker → ${tp.id} (${String(m.name || m.npc).slice(0, 24)})`); }
+    }
+    if (m.kind === 'parley_ask') {   // another hero's popup: answer it after a moment, lightly random
+      const yes = Math.random() < (m.ask === 'raid' ? 0.6 : 0.5);
+      setTimeout(() => { send({ kind: 'parley_reply', id: m.id, yes }); a.parleyReplies = (a.parleyReplies || 0) + 1; console.log(`[swarm] ${peerId.slice(0, 14)} answers ${m.ask} from ${String(m.name || m.from).slice(0, 24)}: ${yes ? 'yes' : 'no'}`); }, 1000 + Math.random() * 3000);
+    }
     if (m.kind === 'talk' && m.npc === a.talkNpc) a.talkTopics = (m.topics || []).filter(t => !t.disabled && t.id !== 'hire' && t.id !== 'bye' && !String(t.id).startsWith('build:')).map(t => t.id);
     if (m.kind === 'peers') for (const p of m.peers || []) a.peers.set(p.peer_id, { ...(a.peers.get(p.peer_id) || {}), ...p });
     if (m.kind === 'phase' && m.name === 'planning') { a.rounds++; a.queuedClass = false;setTimeout(() => plan(m.turn, m.round), 300 + Math.random() * 1500); }
@@ -507,6 +580,11 @@ function startAgent(peerId, port, attempt = 0) {
 // no bus — with only the launcher's roster (player-1, ally-1, foe-1, foe-2); nobody joins, player-1's agent drives.
 const PRIVATE_RUN = process.env.SWARM_MODE === 'test-random';
 const VISIT_NPC = process.env.SWARM_VISIT_NPC || '';
+// Phase C: the chance per planning phase that a bot talks to a friendly hero / its followers (SWARM_PARLEY_P, 0 = off),
+// at most once every 12 rounds per bot.
+const SWARM_PARLEY_P = Number(process.env.SWARM_PARLEY_P ?? 0.08);
+const SWARM_PARLEY_EVERY = Math.max(1, Number(process.env.SWARM_PARLEY_EVERY ?? 12));
+const rounds0 = (a) => a.rounds - (a.parleyAt ?? -99) >= SWARM_PARLEY_EVERY;
 if (!process.argv[4] && !PRIVATE_RUN) {
   // Published already (another clone's swarm, or a box whose logs were cleaned)? Its stale Doors would seed the joiners.
   const published = new Set(((await api('/api/dimensions').catch(() => null))?.items || []).map(x => x.dimension_name));
