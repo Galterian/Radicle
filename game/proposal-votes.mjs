@@ -36,7 +36,7 @@ import crypto, { randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, ID_RE, SHA_RE, COMMIT_RE, isPlayerBranch } from './defs-repo.mjs';
-import { idFromPrivateKeyPem, rawPublicKeyFromId, idFromRawPublicKey, generateIdentity } from './profile-auth.mjs';
+import { idFromPrivateKeyPem, rawPublicKeyFromId, idFromRawPublicKey, generateIdentity, teamKey } from './profile-auth.mjs';
 
 export const VALUE_MIN = -6, VALUE_MAX = 6;
 export const COMMENT_MAX = 500;
@@ -52,7 +52,9 @@ export const TAG_LABELS = Object.freeze({ overpowered: 'Overpowered', weak: 'Wea
 // (RATING_PRIOR_VOTES votes of RATING_PRIOR_MEAN added) so 3 lucky votes do not beat 300 good ones, shown 0..100
 // (−6 → 0, 0 → 50, +6 → 100). Derived from the signed public votes only — the author's own profile never sets it.
 export const RATING_PRIOR_VOTES = 10, RATING_PRIOR_MEAN = 0;
-export const authorOf = (v) => handleSlug(branchWho(v?.branch)) || null;
+// the author = the canonical team key (profile-auth.mjs teamKey, 2026-11-29): players/MoonGuard/… and players/moonguard/…
+// are ONE author; whose votes count is decided by the verified owners (proposal-votes-publish.mjs), same key
+export const authorOf = (v) => teamKey(branchWho(v?.branch)) || null;
 export const ratingScore = (n, sum) => Math.round((((sum + RATING_PRIOR_MEAN * RATING_PRIOR_VOTES) / ((n | 0) + RATING_PRIOR_VOTES)) - VALUE_MIN) / (VALUE_MAX - VALUE_MIN) * 100);
 export const normalizeTags = (x) => [...new Set((Array.isArray(x) ? x : []).map(s => String(s || '').trim().toLowerCase()).filter(s => TAGS.includes(s)))].sort();
 // gamemodels (2026-11-25): a GameModels bundle on players/<team>/<id> of chaosD6-GameModels (an NPC + its quests, a
@@ -483,7 +485,7 @@ export function ratingsForUI(profileFile = '') {
   return r && typeof r === 'object' ? r : {};
 }
 export function ratingOf(author, profileFile = '') {
-  const a = handleSlug(author); if (!a) return null;
+  const a = teamKey(author); if (!a) return null;
   return ratingsForUI(profileFile)[a] || unratedAuthor(a);
 }
 /** HUD summary: { <key>: { n, mean, positive, review, publishable, tags } }. */
@@ -531,7 +533,7 @@ export function pvHello(ctx = {}, { retry = true } = {}) {
   else if (retry) _phoneCollectOnce(ctx);   // phone: collect once per run even without a publish (the HUD shows the collections)
   const me = whoAmI({ ...ctx, create: false });
   return { kind: 'proposal_votes', mine, me: { voter: me.voter, nid: me.nid, handles: me.handles }, publish: publishMode(),
-    collections: collectionsForUI(ctx.profileFile), ratings: ratingsForUI(ctx.profileFile), my_author: handleSlug(ctx.team) || null,
+    collections: collectionsForUI(ctx.profileFile), ratings: ratingsForUI(ctx.profileFile), my_author: teamKey(ctx.team) || null,
     limits: { min: VALUE_MIN, max: VALUE_MAX, comment_max: COMMENT_MAX, review_min_votes: REVIEW_MIN_VOTES, review_mean_max: REVIEW_MEAN_MAX,
       publish_min_votes: PUBLISH_MIN_VOTES, publish_positive_share: PUBLISH_POSITIVE_SHARE }, tags: TAGS.map(id => ({ id, label: TAG_LABELS[id] })) };
 }

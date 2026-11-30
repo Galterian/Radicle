@@ -158,6 +158,18 @@ try {
   const cl2 = path.join(tmp, 'cli-team');
   execFileSync('git', ['clone', '-q', '--depth', '1', '--single-branch', '--branch', 'teams/Gold-team', URL_, cl2]);
   ok(sh(['rev-list', '--count', 'HEAD'], cl2) === '1' && fs.existsSync(path.join(cl2, 'profile.json')), 'team branch: git clone --single-branch --depth 1');
+  // a case twin (user 2026-11-29): "GOLD_team" is the name of teams/Gold-team → refused by the client before it claims
+  // anything, and by the push service when a client (an old one, or a raw push) tries anyway
+  const f3 = mk('twin', 'GOLD_team', [ch('pc_t')]);
+  const sy3 = startProfileSync({ ...opts, file: f3, label: 'twin' });
+  const t3 = await sy3.syncNow();
+  ok(t3.state === 'name-taken' && t3.twin === 'Gold-team' && /differs from it only in capitals/.test(t3.message), `case twin "GOLD_team" → name-taken (${t3.message.slice(0, 70)})`);
+  const brs = () => sh(['for-each-ref', '--format=%(refname)', 'refs/heads/teams/']).split('\n').filter(Boolean);
+  ok(brs().join() === 'refs/heads/teams/Gold-team', `no teams/GOLD_team created (${brs().join()})`);
+  const sy3b = startProfileSync({ ...opts, file: f3, label: 'twin-old', listTeams: async () => [] });   // a client without the check
+  const t3b = await sy3b.syncNow();
+  ok(t3b.state === 'name-taken' && t3b.twin === 'Gold-team' && brs().length === 1, `old client: the push service refuses the twin → name-taken (${t3b.message.slice(0, 60)})`);
+  sy3.stop?.(); sy3b.stop?.();
 
   // raw pushes against the team branch
   const ttip = sh(['rev-parse', T]);
@@ -174,7 +186,10 @@ try {
   const noSelf = await craft({ 'profile.json': '{"owners":["z6MkSomeoneElse"]}' }, null);
   ok((await rawPush({ localOid: noSelf, remoteRef: T2, header: signPush(k1.privateKeyPem, { ref: T2, oldOid: '0'.repeat(40), newOid: noSelf }) })).includes('own key'), 'claim without own key in owners refused');
   ok((await rawPush({ localOid: noSelf, remoteRef: 'refs/heads/teams/../main', header: signPush(k1.privateKeyPem, { ref: 'refs/heads/teams/../main', oldOid: '0'.repeat(40), newOid: noSelf }) })).includes('refusing'), 'odd team ref refused');
-  const m = mergeProfiles({ characters: [ch('x', { rev: 3, name: 'L' })], team_order: ['x'] }, { characters: [ch('x', { rev: 4, name: 'R' }), ch('y')], team_order: ['y', 'x'], deleted: {} });
+  const TT = 'refs/heads/teams/gold_TEAM', malT = await craft({ 'profile.json': JSON.stringify({ owners: [{ id: idFromPrivateKeyPem(mallory.privateKeyPem) }] }) }, null);
+  const twR = await rawPush({ localOid: malT, remoteRef: TT, header: signPush(mallory.privateKeyPem, { ref: TT, oldOid: '0'.repeat(40), newOid: malT }) });
+  ok(twR.includes('is the same name as Gold-team') && !sh(['for-each-ref', '--format=%(refname)', TT]), 'raw claim of a case twin teams/gold_TEAM refused (own key, own owners)');
+  const m = mergeProfiles({ characters: [ch('x', { rev: 3, name: 'L' })],team_order: ['x'] }, { characters: [ch('x', { rev: 4, name: 'R' }), ch('y')], team_order: ['y', 'x'], deleted: {} });
   ok(m.characters.find(c => c.id === 'x').name === 'R' && m.team_order.join() === 'x,y', 'merge: higher rev wins, order kept, new ids appended');
 
   // 8. P2P write path: device saves land in their own namespace of Radicle storage, the promoter moves the

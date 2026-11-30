@@ -64,7 +64,7 @@ import { channelBreaks } from './channel-rule.mjs';   // CR: the channel break r
 import { effectHook, applyHookRecords } from './effect-hooks.mjs';   // MV: import — channels / traps / holdings / summons as hook records
 import { standing, holding } from './effect-standing.mjs';   // F2: what a permanent does while it stands (definition `standing`)
 import { slimMemberRecord, gunMemberPatch, pickGunMember, gunMergeable, recordBytes, GUN_MEMBER_CAP, GUN_MEMBER_CORE } from './gun-member.mjs';
-import { orderedMerge, pickClockRef, cohortDeadline, meshZones, resolverPeers, clockFrame, notePrior, resolverBase, pickStartClock, lastKnownClock, saveClockCand } from './merge-order.mjs';   // snapshot ordering + join / phase clock (Swarm-0407)
+import { orderedMerge, pickClockRef, cohortDeadline, meshZones, resolverPeers, clockFrame, notePrior, resolverBase, pickStartClock, lastKnownClock, saveClockCand, snapAction } from './merge-order.mjs';   // snapshot ordering + join / phase clock (Swarm-0407)
 import { createKnownMap, initialBlock, discBlock, isBlock, blockTiles, hash32, seedForDimension, DEFAULT_REVEAL_RADIUS, INITIAL_SIZE, featureAt, MONSTER_SIGHT_RADIUS, HERO_SIGHT_RADIUS } from './js/map.js';
 import { stepToward as hexStepToward, neighbours as hexNeighbours } from './js/hex.js';
 import { isLabyrinthWallAt, setFeatureCatalog, featureAt as buildingFeatureAt, isBuildingFeature, placedBuildingsFrom, setPlacedBuildings, catalogSpriteFor, LAB_WALL_PATHS, placedBuildingAt } from './js/features.js';
@@ -76,7 +76,8 @@ import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
-import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile } from './js/village-traps.js';   // phase D: the wizard's village traps (2026-11-29)
+import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile } from './js/village-traps.js';
+import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
 import { villageWanderers } from './js/villages.js';   // phase D: a test game's walked-home wanderer (trapSeekerTestHome)
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
 import { tileInRing, hexWalkableAt } from './join-plan.mjs';
@@ -100,6 +101,10 @@ import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallArc, explo
 import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/autosave.mjs';
 import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef, archiveCardsOf, profileDir, tradeStateOf, pendingTradesOf, tradeBegin, tradeApply, tradeRevert, tradeVoid, tradeSettle, tradeBeginOn, tradeApplyOn, tradeRevertOn, tradeVoidOn, tradeSettleOn, setFollowOrder } from './profile.mjs';
 import { PARLEY_PROTO, FOLLOW_CMDS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
+import { stashCard, sameStashCard, newNonce, depFor, makeDeposit, makeWithdraw, stashState, stashFor, stashNext, stashPendingOf, stashDoneOf, depositBeginOn, depositApplyOn, depositCancelOn, withdrawBeginOn, withdrawApplyOn, withdrawSettleOn, withdrawLoseOn, STASH_DEPOSIT, STASH_WITHDRAW } from './dragon-stash.mjs';   // the village Dragon's stash (2026-11-30)
+import { updateProfile as updateProfileFile } from './profile.mjs';
+import { generateIdentity as newStashIdentity, ownerIds as profileOwnerIds } from './profile-auth.mjs';
+import { loadIdentity as loadDeviceIdentity } from './profile-sync.mjs';
 import { pvHandle, pvHello } from './proposal-votes.mjs';   // PV: proposal votes on foreign defs (profile side store, never the state hash)
 import { definitionsCollectionText, catalogSourceOf } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { phylacteryConfig, possessArchivePick, phylacteryPick, releasedCompanions } from './possess.mjs';   // Possess / Phylactery (user ruling 2026-11-17)
@@ -1900,6 +1905,9 @@ if (DIPLOMAT_TO) setInterval(() => {
 // in front of us", walks next to the hex ahead of its hero and taps its Cleric class (every trap within 3 disabled).
 const WIZARD_TRAPS = !IS_FOLLOWER && !!VILLAGE_ID && NPC_DEF?.role === 'wizard' && NPC_DEF?.traps ? trapCfg(NPC_DEF) : null;
 const TRAP_SEEKER = NPC_DEF?.role === 'trap_seeker';
+let myCharges = emptyCharges();   // phase E: my Smith charges (charges.mjs) — never in the profile, gone on death / leaving (snapshot charges_json)
+let myMoveFrom = '';
+let myFacing = null;               // my last step's direction { dq, dr } (planning only)               // where I stood before my last move: 'q,r,action' (snapshot mv_from — "chasing" for the charge drawbacks)
 let trapOut = false;     // the wizard: inside my wall, its next trap outside — the gateway is kept clear for it (snapshot trap_out, raidLeaving)
 let trapLaying = null;    // the wizard: { slot, gen, q, r, effect_id, mode, n, range, site, since } — laying on that hex (snapshot trap_laying_json)
 let seekTraps = [];       // the trap seeker: what my Super Sense finds around me [{ q, r, effect_id, name, kind }] (snapshot seek_traps_json)
@@ -2217,7 +2225,7 @@ const sensedTraps = () => {
 // R6 (2026-11-29): the raid line on my HUD (raidHeroTick) and the raid I march in (a villager's raid_id) — here, before
 // any handMsg / snapshot is built.
 let raidStatusLine = '', raidSnapId = '';
-const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), ...extra });
+const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), charges: chargesForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
 // Phase 4: a class with a `blocked` hook (Necromancer) says why its card cannot be clicked now (null = it can).
@@ -2512,6 +2520,8 @@ function currentStateSnapshot(slim = false) {
     ...(MASON ? { repair_json: JSON.stringify(entity.repair || null) } : {}),
     // phase D (cosmetic / planning, not hashed): the wizard laying a trap, what my trap seeking found, my seekers searching
     ...(WIZARD_TRAPS && trapOut ? { trap_out: '1' } : {}),
+    ...(chargesJson(myCharges) ? { charges_json: chargesJson(myCharges) } : {}),   // phase E: Smith charges
+    ...(myMoveFrom ? { mv_from: myMoveFrom } : {}),
     ...(WIZARD_TRAPS ? { trap_laying_json: JSON.stringify(trapLaying ? { q: trapLaying.q, r: trapLaying.r, effect_id: trapLaying.effect_id } : null) } : {}),
     ...(TRAP_SEEKER ? { seek_traps_json: JSON.stringify(seekTraps.slice(0, 12)) } : {}),
     ...(trapSearch.size ? { trap_search_csv: [...trapSearch].sort().join(',') } : {}),
@@ -2603,6 +2613,11 @@ function noteTile(q, r) { if (typeof q === 'number' && typeof r === 'number') kn
 const wireHeard = new Set();
 // Per peer: its held snapshot from before the merge that moved its resolved_action forward (merge-order.mjs notePrior).
 const snapPrior = new Map();
+// Test hooks (occupancy divergence repro, 2026-11-30; unset in play): TEST_MISS_DEATH="<my label regex>@<peer id regex>" —
+// a node whose label matches drops every life-0 snapshot of the matching units (their vanish / death word lost);
+// TEST_OCC_ANY_SNAPSHOT=1 — the old occupancy rule (any held living snapshot holds its hex), for the "before" run.
+const TEST_MISS_DEATH = (() => { const [me, who] = String(process.env.TEST_MISS_DEATH || '').split('@'); try { return me && who && new RegExp(me).test(PEER_LABEL) ? new RegExp(who) : null; } catch { return null; } })();
+const TEST_OCC_ANY_SNAPSHOT = process.env.TEST_OCC_ANY_SNAPSHOT === '1';
 // Never two copies of one monster: a non-hero peer that hears a fresh, living process publishing ITS peer id with an
 // earlier joined_at (tie: lower `instance`) is the duplicate (a lurker spawned twice in a race) and leaves; the earlier copy
 // plays on.
@@ -2621,6 +2636,7 @@ function mergePeerState(p, via = 'wire') {
   if (p && typeof p === 'object' && p.peer_id === PEER_ID_STRING) dupSelfSeen(p);
   if (!p || typeof p !== 'object' || !p.peer_id || p.peer_id === PEER_ID_STRING) return false;
   if (!isFresh(p)) return false;
+  if (TEST_MISS_DEATH && (p.life ?? 1) <= 0 && TEST_MISS_DEATH.test(p.peer_id)) return false;   // test only: this node never hears that unit's last (life-0) word
   if (via !== 'gun') wireHeard.add(p.peer_id);
   const prev = peersPublic.get(p.peer_id) || {};
   // One ordering rule for every transport (merge-order.mjs): an older statement only fills gaps —
@@ -5102,6 +5118,42 @@ async function doResolution() {
     r.trance = r.action === 'BT' ? tranceOpts.get(r.actor) || null : null;
     if (r.action === 'BT' && !r.trance) r.action = 'EP';
   }
+  // ---- Smith charges (phase E, user 2026-11-29; pure rules in charges.mjs) ----
+  // Every unit's charges come from its snapshot (charges_json; mine from my state). The declared card spends its slot's
+  // charge (Attack weapon · Block equipment · Move special · Posture perk; Empty actions nothing) and uses that item
+  // this action; a drawback that forbids the declared card loses the action (an Empty Posture that emits nothing).
+  // Outcome records (chargeOut) are applied by each unit's own peer after the run. No charges in bonus rounds.
+  const chMemo = new Map();
+  const chOf = (id) => { if (!chMemo.has(id)) chMemo.set(id, parseCharges(id === PEER_ID_STRING ? chargesJson(myCharges) : view.get(id)?.charges_json)); return chMemo.get(id); };
+  const chargeOut = [];
+  const chUse = new Map();   // actor → the item its declared card uses this action { cat, kind, id, n }
+  const chUsed = (id, kind) => chUse.get(id)?.kind === kind;
+  const chPassive = (id, kind) => Object.values(chOf(id).s).some(it => it.n > 0 && it.kind === kind);
+  const chName = (id) => view.get(id)?.name || String(id).replace(/^peer:/, '').slice(0, 14);
+  const chAdjEnemy = (id) => [...view.keys()].some(o => o !== id && lifeOf(o) > 0 && enemyOf(id, o) && distBetween(id, o) <= 1);
+  const chChased = (id) => {
+    const me = view.get(id);
+    if (!me || !Number.isInteger(me.tile_q)) return false;
+    const mt = { q: me.tile_q, r: me.tile_r };
+    return [...view.keys()].some(o => { const ov = view.get(o); return o !== id && lifeOf(o) > 0 && enemyOf(id, o) && Number.isInteger(ov?.tile_q) && isChasing(parseMoveFrom(ov.mv_from), { q: ov.tile_q, r: ov.tile_r }, mt, hg.action, chHexDist); });
+  };
+  if (!bonusRound) for (const r of [...revealsThisTurn].sort((a, b) => a.actor.localeCompare(b.actor))) {
+    const st = chOf(r.actor);
+    if ((!Object.keys(st.s).length && st.hn !== hg.action) || r.trance) continue;
+    const code = r.declared || r.action;
+    const why = chargeBan(st, code, { turn: hg.turn, action: hg.action, near: chAdjEnemy(r.actor), chased: chChased(r.actor) });
+    if (why) {
+      r.action = 'EP'; effAction.set(r.actor, 'EP'); r.moveAs = null; r.chargeBan = why;
+      if (r.effect && !r.effect.is_instant) { r.effect = null; r.noEmit = true; }
+      log(`[${PEER_LABEL}] charges: ${chName(r.actor)} may not play ${code} — ${why}; the action is lost`);
+      continue;
+    }
+    const it = usedItem(st, code);
+    if (it) { const cat = CHARGE_SLOT_OF[code]; chUse.set(r.actor, { cat, kind: it.kind, id: it.id, n: it.n }); chargeOut.push({ on: r.actor, t: 'spend', cat }); }
+    if (code === 'M' || code === 'EM') chargeOut.push({ on: r.actor, t: 'move' });
+    if (it?.kind === 'hammer') chargeOut.push({ on: r.actor, t: 'hn', v: hg.action + 1 });
+    if (it?.kind === 'sprint') chargeOut.push({ on: r.actor, t: 'flag', k: 'sp', v: hg.turn });
+  }
 
   // Trance assignment: for each adjacent enemy pick the option that benefits
   // the trance actor most (dealt − taken). Each Attack option hits at most one
@@ -5145,8 +5197,17 @@ async function doResolution() {
   //  behind a teammate was blocked round after round.
   //  Deterministic: `view` is the same on every peer (it already drives the
   //  occupancy veto) and the neighbour order is fixed.
-  const occupiedBefore = new Map();
-  for (const p of view.values()) if (p && p.life > 0) occupiedBefore.set(`${p.tile_q},${p.tile_r}`, p.peer_id);
+  // Who holds a hex — from shared state only (private run 2026-11-29, T10.R1: villager r12 had vanished into its village
+  // at T5; 2 nodes never got its life-0 word and kept it standing on (-7,-18), so r5's Empty Move there was vetoed on
+  // those 2 and done on the other 14). A unit holds its hex when it acts this action (its reveal / fallback / standing
+  // order — the tape every resolver holds), is me, or its last statement is at most OCC_PRESENT_ACTIONS old; a silent
+  // unit older than that (a process that left, its last word lost) holds nothing on any node. Several units on one hex:
+  // all of them, sorted (the view's insertion order differs between nodes).
+  const OCC_PRESENT_ACTIONS = 6;
+  const actingNow = new Set(revealsThisTurn.map(r => r.actor));
+  const holdsHex = (p) => !!p && p.life > 0 && (TEST_OCC_ANY_SNAPSHOT || p.peer_id === PEER_ID_STRING || actingNow.has(p.peer_id) || snapAction(p, ROUNDS_PER_TURN) >= hg.action - OCC_PRESENT_ACTIONS);
+  const occupiedBefore = new Map();   // "q,r" -> [peer ids], sorted
+  for (const p of view.values()) if (holdsHex(p)) { const k = `${p.tile_q},${p.tile_r}`; occupiedBefore.set(k, [...(occupiedBefore.get(k) || []), p.peer_id].sort()); }
   // Flying (user 2026-11-25, creature tag `flying` / `flyer` — the village dragons): a flyer passes over a wall or
   // scenery in its way — the step goes onto the open hex beyond it (js/siege.js flyerHop); it still lands on open ground.
   const flies = (id) => { const tags = data.creatures[view.get(id)?.creature_id]?.tags || []; return tags.includes('flying') || tags.includes('flyer'); };
@@ -5158,7 +5219,7 @@ async function doResolution() {
       const dNow = hexDistance({ tile_q: cur.q, tile_r: cur.r }, { tile_q: to.q, tile_r: to.r });
       if (dNow === 0) break;
       const opts = hexNeighbours(cur.q, cur.r).map(n => ({ ...n, d: hexDistance({ tile_q: n.q, tile_r: n.r }, { tile_q: to.q, tile_r: to.r }) }));
-      const free = n => { const o = occupiedBefore.get(`${n.q},${n.r}`); return (!o || o === actorId) && !obstacleBlocks(actorId, n.q, n.r) && !labyrinthBlocks(n.q, n.r); };
+      const free = n => { const o = occupiedBefore.get(`${n.q},${n.r}`); return (!o || o.every(id => id === actorId)) && !obstacleBlocks(actorId, n.q, n.r) && !labyrinthBlocks(n.q, n.r); };
       const straight = opts.slice().sort((a, b) => a.d - b.d)[0];
       const next = opts.find(n => n.d < dNow && free(n)) || straight;
       if (flyer && !free(next)) {
@@ -5187,8 +5248,18 @@ async function doResolution() {
     if (!tgtT) continue;
     const here = { q: actor.tile_q, r: actor.tile_r };
     const d = hexDistance({ tile_q: here.q, tile_r: here.r }, { tile_q: tgtT.q, tile_r: tgtT.r });
-    const steps = mv === 'EM' ? Math.min(EM_MAX_STEPS, Math.max(1, Math.round(d / 2))) : 1;
-    const dest = stepsAlong(r.actor, here, tgtT, steps);
+    const steps = mv === 'EM' ? Math.min(EM_MAX_STEPS, Math.max(1, Math.round(d / 2))) : mv === 'M' && chUsed(r.actor, 'sprint') ? 2 : 1;   // phase E Sprint: a Move goes 2 hexes
+    let dest = stepsAlong(r.actor, here, tgtT, steps);
+    // phase E Squeeze: a squeezing Move passes over the unit on its next hex to the hex beyond; and an enemy of a squeezer
+    // may move over the squeezer's hex the same way (its drawback)
+    {
+      const held = (h) => (occupiedBefore.get(`${h.q},${h.r}`) || []).filter(id => id !== r.actor);
+      const on = held(dest);
+      if (on.length && chHexDist(here, dest) === 1 && ((mv === 'M' && chUsed(r.actor, 'squeeze')) || on.some(o => enemyOf(r.actor, o) && chPassive(o, 'squeeze')))) {
+        const b = hopHex(here, dest);
+        if (b && !held(b).length && hexWalkableAt(MAP_SEED, b.q, b.r) && !labyrinthBlocks(b.q, b.r) && !obstacleBlocks(r.actor, b.q, b.r)) { log(`[${PEER_LABEL}] charges: ${chName(r.actor)} squeezes over ${on.map(chName).join(', ')} at (${dest.q},${dest.r}) to (${b.q},${b.r})`); dest = b; }
+      }
+    }
     moveIntents.push({ actor: r.actor, action: mv, dest, prio: priorityOf(mv), target: tgtT });
   }
   // Deterministic iteration across peers — the gossip layer delivers reveals
@@ -5202,10 +5273,11 @@ async function doResolution() {
   // enemy engages them, it does not walk onto their hex"). At a contested
   // tile, strictly-highest priority wins; everyone else loses with a journey-
   // cancelled outcome.
-  const occupiedNow = new Map();
+  const occupiedNow = new Map();   // "q,r" -> [peer ids], sorted — the same shared-state rule as occupiedBefore (holdsHex)
   for (const p of view.values()) {
-    if (!p || p.life <= 0) continue;
-    occupiedNow.set(`${p.tile_q},${p.tile_r}`, p.peer_id);
+    if (!holdsHex(p)) continue;
+    const k = `${p.tile_q},${p.tile_r}`;
+    occupiedNow.set(k, [...(occupiedNow.get(k) || []), p.peer_id].sort());
   }
   const nextTiles = new Map();
   const journeyResults = new Map();  // actor -> { outcome: 'complete'|'blocked', q, r, action }
@@ -5269,9 +5341,8 @@ async function doResolution() {
     if (!list.length) byDest.delete(key);
   }
   for (const [key, list] of byDest) {
-    const occupant = occupiedNow.get(key);
-    const outsideOccupant = occupant && !list.some(x => x.actor === occupant);
-    if (outsideOccupant) {
+    const occupant = (occupiedNow.get(key) || []).find(id => !list.some(x => x.actor === id));   // the first holder that is not one of these movers
+    if (occupant) {
       for (const it of list) {
         vetoed.set(it.actor, `tile occupied by ${occupant}`);
         journeyResults.set(it.actor, { outcome: 'blocked', q: it.dest.q, r: it.dest.r, action: it.action });
@@ -5307,6 +5378,31 @@ async function doResolution() {
     journeyResults.set(sw.by, { outcome: 'complete', q: vb.tile_q, r: vb.tile_r, action: 'overrun' });
     journeyResults.set(sw.on, { outcome: 'complete', q: va.tile_q, r: va.tile_r, action: 'overrun' });
     if (sw.by === PEER_ID_STRING || sw.on === PEER_ID_STRING) log(`[${PEER_LABEL}] overrun: ${sw.by.slice(0, 8)} and ${sw.on.slice(0, 8)} swap places`);
+  }
+  // phase E Move Behind / Charge: a Move aimed at an enemy — behind it (within 2), or (adjacent) it is pushed one hex
+  // back and the mover takes its hex. The foe must stand still this action; the hex must be open and unclaimed.
+  {
+    const claimed = (h, except) => [...nextTiles.entries()].some(([id, t]) => !except.includes(id) && t.q === h.q && t.r === h.r);
+    const chOpen = (h, except) => hexWalkableAt(MAP_SEED, h.q, h.r) && !labyrinthBlocks(h.q, h.r) && !obstacleBlocks(except[0], h.q, h.r) && !(occupiedNow.get(`${h.q},${h.r}`) || []).some(id => !except.includes(id)) && !claimed(h, except);
+    for (const r of [...revealsThisTurn].sort((a, b) => a.actor.localeCompare(b.actor))) {
+      const k = chUse.get(r.actor)?.kind;
+      if ((k !== 'move_behind' && k !== 'charge') || r.action !== 'M' || r.target?.kind !== 'character') continue;
+      const foe = r.target.ref, av = view.get(r.actor), fv = view.get(foe);
+      if (!av || !fv || lifeOf(foe) <= 0 || !enemyOf(r.actor, foe) || nextTiles.has(foe) || !Number.isInteger(fv.tile_q)) continue;
+      const me = { q: av.tile_q, r: av.tile_r }, ft = { q: fv.tile_q, r: fv.tile_r }, d0 = chHexDist(me, ft);
+      if (k === 'move_behind' && d0 <= 2) {
+        const b = behindHex(me, ft);
+        if (!chOpen(b, [r.actor])) continue;
+        nextTiles.set(r.actor, b); vetoed.delete(r.actor); journeyResults.set(r.actor, { outcome: 'complete', q: b.q, r: b.r, action: 'M' });
+        log(`[${PEER_LABEL}] charges: ${chName(r.actor)} moves behind ${chName(foe)} to (${b.q},${b.r})`);
+      } else if (k === 'charge' && d0 === 1) {
+        const pb = pushHex(me, ft);
+        if (!pb || !chOpen(pb, [foe, r.actor])) continue;
+        nextTiles.set(foe, pb); nextTiles.set(r.actor, ft); vetoed.delete(r.actor);
+        journeyResults.set(r.actor, { outcome: 'complete', q: ft.q, r: ft.r, action: 'M' }); journeyResults.set(foe, { outcome: 'complete', q: pb.q, r: pb.r, action: 'pushed' });
+        log(`[${PEER_LABEL}] charges: ${chName(r.actor)} charges ${chName(foe)} — pushed to (${pb.q},${pb.r}), the charger follows to (${ft.q},${ft.r})`);
+      }
+    }
   }
   // Effect outcomes first (Rule 8 order: effects are declared before skills
   // and their prohibitions shape the rest). Only complete casts resolve — a
@@ -5425,6 +5521,13 @@ async function doResolution() {
         effectOutcomes.push({ actor: r.actor, eff, oc });
         if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] casting ${eff.effect_id}: element ${eff.step}/${eff.of} out${oc.status === 'retry' ? ` — ${oc.notes.join('; ')}` : ` (${EFFECT_RULES[eff.effect_id]?.statBuy ? 'bank' : 'dice'} ${(oc.kept || []).map(v => v ?? '·').join(',')})`}`);
       } else if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] casting ${eff.effect_id}: element ${eff.step}/${eff.of} out`);
+      continue;
+    }
+    // phase E Shield drawback: a Shield holder's cast takes one more action — its last element is emitted again (once per cast)
+    if (!bonusRound && !eff.is_instant && chPassive(r.actor, 'shield') && chOf(r.actor).sd !== `${eff.effect_id}:${eff.card_id || ''}`) {
+      effectOutcomes.push({ actor: r.actor, eff, oc: { status: 'retry', hits: [], tokens: [], statTokens: [], locks: [], zones: [], heals: [], permanents: [], moves: [], shieldElem: null, disableElem: null, voidFor: [], draw: 0, every: false, kept: eff.kept || null, summon: null, channels: [], traps: [], notes: ['Shield: the cast takes one more action'] } });
+      chargeOut.push({ on: r.actor, t: 'sd', v: `${eff.effect_id}:${eff.card_id || ''}` });
+      log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s Shield — the ${eff.effect_id} cast takes one more action`);
       continue;
     }
     const oc = resolveEffect(effCtx, castOf(r));
@@ -5736,17 +5839,19 @@ async function doResolution() {
   };
   // One strike of `code` by r.actor on defId; the defender's code is whatever
   // they play against this actor (a trance picks per enemy).
-  const strike = (r, code, defId) => {
+  const strike = (r, code, defId, opt = null) => {
     const atk = view.get(r.actor), def = view.get(defId);
-    if (!atk || !def || !(enemyOf(r.actor, defId) || (aimedAt(r, defId) && sideFoes(r.actor, defId)))) return;
+    if (!atk || !def || defId === r.actor || !(enemyOf(r.actor, defId) || (aimedAt(r, defId) && sideFoes(r.actor, defId)) || opt?.any)) return;   // opt.any: the Great Axe strikes allies / neutrals too (phase E)
     // SKR-05 Ranged Weapon "+1 range" (ruling 2026-11-16): the holder's Attack reaches 2 hexes; every other strike needs contact.
-    const reach = Math.max(skillHook('attack_range', null, skCtx, { attacker: r.actor, code }), code === 'A' ? breathOf(r.actor) : 0);
+    // phase E: a charged Bow / Spears adds 1 (stacks).
+    const reach = Math.max(skillHook('attack_range', null, skCtx, { attacker: r.actor, code }) + (code === 'A' ? reachBonus(chUse.get(r.actor)?.kind) : 0), code === 'A' ? breathOf(r.actor) : 0);
     if (hexDistance(postTile(r.actor), postTile(defId)) > reach) return;
     let defCode = codeVs(defId, r.actor);
     if (code === 'B') {
       // Block scores against Attacks aimed at the blocker — not on a Ranged Weapon holder from beyond contact, nor on a taunter.
       if (defCode !== 'A' || !attacksOn(byActor.get(defId), r.actor)) return;
       if (skillHook('block_in', null, skCtx, { defender: defId, blocker: r.actor })) return;   // S1 block_in (SKR: Ranged Weapon, Taunt)
+      if (!bonusRound) chargeOnBlock(r.actor, defId);   // phase E: a successful Block — Katana wear, Disarm, Sunder
     }
     // Taunt "nearby enemies cannot use Block against you": the taunter's Attack meets that Block as an Empty action.
     if (code === 'A' && defCode === 'B' && skillHook('attack_vs_block', null, skCtx, { attacker: r.actor, defender: defId })) defCode = 'EP';
@@ -5779,11 +5884,62 @@ async function doResolution() {
       if (dmg > 0 && db?.bonus?.guard) { const used = guardUsed.get(defId) || 0; const g = Math.min(dmg, db.bonus.guard - used); if (g > 0) { dmg -= g; guardUsed.set(defId, used + g); } }
       if (dmg !== was && (defId === PEER_ID_STRING || r.actor === PEER_ID_STRING)) log(`[${PEER_LABEL}] building: ${r.actor.slice(0, 8)} ${code} → ${defId.slice(0, 8)} ${was} → ${dmg} (${dmg > was ? ab.source : db.source})`);
     }
+    // phase E: a Hammer's Attack takes no damage from the enemy's Block; a Katana's 3rd successful Attack deals 2
+    if (!bonusRound && code === 'B' && dmg > 0 && chUsed(defId, 'hammer')) { log(`[${PEER_LABEL}] charges: ${chName(defId)}'s Hammer — ${chName(r.actor)}'s Block deals no damage`); dmg = 0; }
+    const crit = !bonusRound && code === 'A' && dmg > 0 && chUsed(r.actor, 'katana') && katanaCrit(chOf(r.actor).s.weapon);
+    if (crit) { dmg = Math.max(dmg, 2); log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s Katana — a critical, 2 damage on ${chName(defId)}`); }
     dmg = skillHook('defend_in', null, skCtx, { code, defender: defId, dmg, byActor });   // S1 defend_in (Barricade, Sanctuary)
     if (untouchable(defId, r.actor)) dmg = 0;
     if (dmg > 0 && absorbedByShieldToken(defId)) dmg = 0;
+    if (dmg > 0 && !bonusRound) dmg = chargeDefend(r, code, defId, dmg);   // phase E: Heavy armour, Shield, Parry
     addDmg(defId, r.actor, dmg, 'action', code === 'A' ? 'Attack' : code === 'B' ? 'Block' : code);
+    if (dmg > 0 && !bonusRound) chargeOnHit(r, code, defId, dmg, crit);   // phase E: Katana count, Martial arts, Steal
   };
+  // ---- phase E: what charged items do inside a strike ----
+  const chStopped = new Set();   // `${id}|ha` / `${id}|sh`: Heavy armour / Shield already stopped a hit this action
+  const chGive = (from, to, cat, it, n, why) => {
+    if (n <= 0) return;
+    chargeOut.push({ on: from, t: 'take', cat, n });
+    const allies = [...view.keys()].filter(o => o !== to && lifeOf(o) > 0 && !enemyOf(to, o) && distBetween(to, o) <= 1);
+    const dest = stealTarget(chOf, to, allies, cat, it.id);
+    if (dest) chargeOut.push({ on: dest, t: 'give', cat, id: it.id, kind: it.kind, n, max: it.max });
+    log(`[${PEER_LABEL}] charges: ${why} — ${n} ${it.kind.replace(/_/g, ' ')} charge(s) from ${chName(from)} → ${dest ? chName(dest) : 'lost (no free slot)'}`);
+  };
+  function chargeOnBlock(blocker, attacker) {
+    if (chUsed(attacker, 'katana')) chargeOut.push({ on: attacker, t: 'blocked', cat: 'weapon' });
+    const aw = itemIn(chOf(attacker), 'weapon');
+    if (chUsed(blocker, 'disarm') && aw) { chargeOut.push({ on: attacker, t: 'break', cat: 'weapon' }); log(`[${PEER_LABEL}] charges: ${chName(blocker)}'s Disarm block breaks ${chName(attacker)}'s ${aw.kind.replace(/_/g, ' ')}`); }
+    else if (chUsed(blocker, 'sunder') && aw) chGive(attacker, blocker, 'weapon', aw, Math.min(STEAL_N, aw.n), `${chName(blocker)}'s Sunder block`);
+  }
+  function chargeDefend(r, code, defId, dmg) {
+    const st = chOf(defId), ranged = code === 'A' && hexDistance(postTile(r.actor), postTile(defId)) > 1;
+    const stop = defendStop(st, { ranged, turn: hg.turn, used: new Set(['ha', 'sh'].filter(k => chStopped.has(`${defId}|${k}`))) });
+    if (stop === 'ha') {
+      chStopped.add(`${defId}|ha`); chargeOut.push({ on: defId, t: 'flag', k: 'ha', v: hg.turn });
+      log(`[${PEER_LABEL}] charges: ${chName(defId)}'s Heavy armour stops ${chName(r.actor)}'s ${code} (${dmg} → 0, first this turn)`);
+      return 0;
+    }
+    if (stop === 'sh') {
+      chStopped.add(`${defId}|sh`); chargeOut.push({ on: defId, t: 'flag', k: 'sh', v: hg.turn });
+      log(`[${PEER_LABEL}] charges: ${chName(defId)}'s Shield stops ${chName(r.actor)}'s ranged Attack (${dmg} → 0, first this turn)`);
+      return 0;
+    }
+    if (chUsed(defId, 'parry')) {
+      const dv = view.get(defId), heal = parryHeal(Math.max(0, (Number(dv?.life_max) || 0) - lifeOf(defId)), dmg);
+      if (heal > 0) {
+        chargeOut.push({ on: defId, t: 'heal', n: heal });
+        log(`[${PEER_LABEL}] charges: ${chName(defId)} parries ${chName(r.actor)}'s ${code} — ${dmg} damage becomes +${heal} life`);
+        return 0;
+      }
+    }
+    return dmg;
+  }
+  function chargeOnHit(r, code, defId, dmg, crit) {
+    if (code === 'A' && chUsed(r.actor, 'katana')) chargeOut.push({ on: r.actor, t: crit ? 'crit' : 'hit', cat: 'weapon' });
+    if (code !== 'P') return;
+    if (chUsed(r.actor, 'martial_arts')) { chargeOut.push({ on: defId, t: 'lock', n: 1, by: r.actor }); log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s Martial arts — ${chName(defId)} loses its next action`); }
+    if (chUsed(r.actor, 'steal')) { const cat = stealSlot(chOf(defId)); if (cat) chGive(defId, r.actor, cat, chOf(defId).s[cat], Math.min(STEAL_N, chOf(defId).s[cat].n), `${chName(r.actor)} steals`); }
+  }
   const targetOf = (r) => r.target?.kind === 'character' ? r.target.ref : null;
   const enemyRevealers = (r) => revealsThisTurn.filter(o => o.actor !== r.actor && enemyOf(r.actor, o.actor)).map(o => o.actor);
   // Breath Attack (user 2026-11-25, the village dragons: GameModels unit.breath { range }): the Attack strikes every
@@ -5794,6 +5950,12 @@ async function doResolution() {
       const foes = breathFoes(r);
       if (foes.length && r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] breath attack: ${foes.length} enemy(ies) within ${breathOf(r.actor)} — ${foes.map(id => view.get(id)?.name || id.slice(0, 8)).join(', ')}`);
       for (const e of foes) strike(r, code, e);
+      return;
+    }
+    if (code === 'A' && chUsed(r.actor, 'great_axe')) {   // phase E Great Axe: every unit next to me — enemies, allies and neutrals
+      const near = [...view.keys()].filter(id => id !== r.actor && lifeOf(id) > 0 && hexDistance(postTile(r.actor), postTile(id)) <= 1).sort();
+      if (near.length) log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s Great Axe swings at ${near.map(chName).join(', ')}`);
+      for (const e of near) strike(r, code, e, { any: true });
       return;
     }
     if (code === 'A' || code === 'M') { if (victimOfTargeted) strike(r, code, victimOfTargeted); }
@@ -5884,7 +6046,18 @@ async function doResolution() {
     }
     return vTrapVil.get(vid);
   };
-  const vTrapHostile = (tp, who) => { const sv = view.get(who); return !!sv && !(isVillagerSnap(sv) && sv.village_id === tp.v) && !villageNeutral(vTrapVilOf(tp.v), sv, villageWarOf(view)); };
+  // a hero (or a unit it leads) is hostile to the village's wards when its relationship is under `hostile` anywhere —
+  // villageRep over the hero's own world_edits_json in the snapshot (the villagers' hostile_to_csv only names heroes
+  // inside the threat disc, the wards lie farther out)
+  const vTrapRep = new Map();
+  const vTrapRepLow = (tp, sv, who) => {
+    const hid = sv?.character_id && !sv.npc_id ? who : sv?.owner_peer_id || null, h = hid ? view.get(hid) : null;
+    if (!h?.character_id || h.npc_id) return false;
+    const k = `${tp.v}|${hid}`;
+    if (!vTrapRep.has(k)) { const v = villageById(MAP_SEED, tp.v); vTrapRep.set(k, !!v && villageRep(MAP_SEED, v, hid, [{ peer_id: hid, world_edits_json: h.world_edits_json }], heroRaceOf(h)) < (v.reputation?.hostile ?? 40)); }
+    return vTrapRep.get(k);
+  };
+  const vTrapHostile = (tp, who) => { const sv = view.get(who); return !!sv && !(isVillagerSnap(sv) && sv.village_id === tp.v) && (!villageNeutral(vTrapVilOf(tp.v), sv, villageWarOf(view)) || vTrapRepLow(tp, sv, who)); };
   const vTrapsAt = (q, r, who) => vTraps.filter(tp => tp.q === q && tp.r === r && !trapGone.has(tp.id) && !spentIds.has(`trap:${tp.id}`) && vTrapHostile(tp, who));
   const vTrapRec = (tp) => ({ ...tp, owner: 'world', trigger: 'enter', elements: [...(data.effects[tp.effect_id]?.data?.element_cost || [])], power: TRAP_POWER, building: 'the village ward', village_trap: true });
   const villageTrapFx = [];   // { on, kind: 'lock' | 'banish', n, effect_id, id, v, q, r }
@@ -6407,7 +6580,7 @@ async function doResolution() {
     wardFired.push({ victim, warder, moved: !!entry && nextTiles.get(victim) === entry });
     if (victim === PEER_ID_STRING || warder === PEER_ID_STRING) log(`[${PEER_LABEL}] death ward: ${victim.slice(0, 8)} would fall — stands at 1 hp${entry ? ` back at (${entry.q},${entry.r})` : ''}`);
   }
-  return { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, skillFx, villageTrapFx };
+  return { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, skillFx, villageTrapFx, chargeOut };
   };
 
   const sumDmg = list => (list || []).reduce((s, d) => s + d.amount, 0);
@@ -6548,7 +6721,7 @@ async function doResolution() {
       broadcastUI({ kind: 'peek', what: 'forced', text: `Manipulator: your ${ms.old} returns to your hand — you play ${ms.new} from your hand instead.` });
     }
   }
-  const { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, bonusRuns, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, villageTrapFx } = real;
+  const { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, bonusRuns, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, villageTrapFx, chargeOut } = real;
   resolvedAction = hg.action;   // from here my entity shows this action — every snapshot I publish says so (resolverBase)
   // Combo damage emission (user ruling 2026-11-05): for every actor whose
   // pre-reveal snapshot shows an active combo on its FINAL slot AND whose
@@ -7007,6 +7180,7 @@ async function doResolution() {
   applyFortressOutcomes(destroyOutcomes);
   let healForMe = 0, drawForMe = 0;
   for (const h of classAbilityOut.heals) if (h.on === PEER_ID_STRING) { healForMe += h.amount; console.log(`[${PEER_LABEL}] healer ${h.by.slice(0, 8)}: +${h.amount} life`); }
+  healForMe += applyMyCharges(chargeOut || []);   // phase E: my Smith charges after this action (spent, stolen, Parry heal, Martial arts lock)
   for (const { actor, eff, oc, bonus: fromBonus, channel: fromChannel } of effectOutcomes) {
     // The main cast's status only — a bonus-plan instant or a channel tick must not mark a cast in progress as done.
     // Fossilization token retry (user ruling 2026-11-18): the lock + bought tokens landed ('done'), an owed token re-emits
@@ -7292,6 +7466,8 @@ async function doResolution() {
       const why = [journeyResults.get(PEER_ID_STRING), ...(relocations || []).filter(x => (x.who || x.peer_id) === PEER_ID_STRING), ...(classAbilityOut.moves || []).filter(x => x.who === PEER_ID_STRING)];
       console.log(`[${PEER_LABEL}] self jump T${hg.turn}.R${hg.round + 1}: (${entity.tile.q},${entity.tile.r}) → (${myMove.q},${myMove.r}), ${jump} hexes — my reveal ${myLastReveal?.code || '—'} → ${JSON.stringify(myLastReveal?.target ?? null)}; ${JSON.stringify(why).slice(0, 400)}`);
     }
+    myMoveFrom = `${entity.tile.q},${entity.tile.r},${hg.action}`;   // phase E: "chasing" (charges.mjs isChasing)
+    myFacing = facingOf(entity.tile, myMove) || myFacing;   // phase E: the way I face (Hide in shadows — a monster sees in front of it)
     entity.tile = myMove;
     // Rogue: after a stealthy step, monsters neither wake nor chase me for the rest of the turn.
     if (classAbilityOut.stealth.includes(PEER_ID_STRING)) { CS.spendCharge(entity.classStore, entity.classId, 'threat', hg.turn, 1); console.log(`[${PEER_LABEL}] ${clShort(entity.classId)}: threat charge spent — unseen by monsters for the rest of turn ${hg.turn}`); }
@@ -7426,6 +7602,7 @@ async function doResolution() {
   }
   if (wasAlive && entity.life <= 0) {
     console.log(`[${PEER_LABEL}] DIED at (${entity.tile.q},${entity.tile.r}) after -${myDmg} on T${hg.turn}.R${hg.round + 1} (life_max=${entity.lifeMax})`);
+    if (Object.keys(myCharges.s).length) { console.log(`[${PEER_LABEL}] charges: gone with my death (${chargesWords()})`); myCharges = emptyCharges(); }   // phase E
     // Tell the relays at once: peers on other machines would otherwise keep me alive as a stale shadow.
     setTimeout(() => publishPublicState(true).catch(() => {}), 0);
     try { dropDeathCard(damage.get(PEER_ID_STRING)); } catch (e) { console.warn(`[${PEER_LABEL}] death card failed: ${e.message}`); }
@@ -7923,6 +8100,7 @@ function npcEnemies() {   // merge 2026-11-22: HEAD's filter (F3 flag `hides`, c
   return livePeers().filter(p => p && p.peer_id !== PEER_ID_STRING && sideOf(p.alliance) !== MY_SIDE && p.life > 0
     && !(snapInvisible(p) && !hidingPerm(entity.permanents))   // Invisibility: monsters / companions neither see nor chase it
     && !(CS.anyChargeUsed(csOf(p), 'threat', hg.turn) && hexDistance(here, p) > 1)
+    && !(iAmWildMonster() && hidesInShadows(p) && !inFrontOf({ q: entity.tile.q, r: entity.tile.r }, myFacing, { q: p.tile_q, r: p.tile_r }))   // phase E: Hide in shadows
     && villageFoe(p));
 }
 // Villages are neutral (GameModels 2026-11-24) — planning only, the resolver's sides are unchanged. A villager is a foe
@@ -8502,6 +8680,83 @@ function masonSite(me) {
   return out.sort((a, b) => _hd(me, a) - _hd(me, b) || a.q - b.q || a.r - b.r)[0] || null;
 }
 // Apply a plan { code, target?, build? } like llmApply does. true when applied.
+// ---- phase E (user 2026-11-29, memory project_smith_charges): Smith charges (charges.mjs; resolver: simulate) ----
+const iAmWildMonster = () => entity?.kind === 'creature' && !IS_COMPANION && !NPC_DEF && !SHADOW_OF;
+const hidesInShadows = (p) => Object.values(parseCharges(p?.charges_json).s).some(it => it.n > 0 && it.kind === 'hide');
+function facingOf(from, to) {
+  if (!from || !to || (from.q === to.q && from.r === to.r)) return null;
+  const d = chHexDist(from, to);
+  return [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => ({ dq, dr, e: chHexDist({ q: from.q + dq * d, r: from.r + dr * d }, to) })).sort((a, b) => a.e - b.e)[0];
+}
+const chargeDefs = () => GAMEMODELS?.charges || {};
+const chargeLabel = (it) => chargeDefs()[it.id]?.name || it.kind.replace(/_/g, ' ');
+function chargesWords() {
+  return CHARGE_CATEGORIES.map(c => myCharges.s[c]).filter(Boolean).map(it => `${chargeLabel(it)} ${it.broken ? 'broken' : it.n}`).join(', ') || 'none';
+}
+// The hand message's view of my charges: per category the item, charges left and its picture (GameModels card).
+function chargesForUI() {
+  const out = {};
+  for (const c of CHARGE_CATEGORIES) {
+    const it = myCharges.s[c];
+    if (!it) continue;
+    const d = chargeDefs()[it.id] || {};
+    out[c] = { id: it.id, kind: it.kind, name: d.name || it.kind, n: it.n, max: it.max, broken: !!it.broken, pic: d.resources?.sprites?.info?.path || null, text: d.text?.effect || '', drawback: d.text?.drawback || '' };
+  }
+  return out;
+}
+// After each action: the records the resolver wrote for me. Returns the Parry heal (added to this action's heals).
+function applyMyCharges(list) {
+  const mine = list.filter(x => x.on === PEER_ID_STRING);
+  if (!mine.length) return 0;
+  let heal = 0;
+  for (const x of mine) {
+    if (x.t === 'heal') heal += x.n;
+    if (x.t === 'lock') {
+      entity.lockList.push({ effect_id: 'chg_martial_arts', by: x.by, n: x.n }); syncLost();
+      console.log(`[${PEER_LABEL}] charges: Martial arts of ${String(x.by).slice(0, 14)} — I lose my next action`);
+      broadcastUI(handMsg({ notice: '🥋 Martial arts — you lose your next action' }));
+    }
+  }
+  const recs = mine.filter(x => x.t !== 'heal' && x.t !== 'lock');
+  if (!recs.length) return heal;
+  const was = chargesWords();
+  const { st, notes } = applyCharges(myCharges, recs, { turn: hg.turn, action: hg.action });
+  myCharges = st;
+  for (const x of recs.filter(y => y.t === 'spend')) { const it = myCharges.s[x.cat]; console.log(`[${PEER_LABEL}] charges: 1 ${x.cat} charge spent — ${it ? `${chargeLabel(it)} ${it.n} left` : 'the item is used up'}`); }
+  for (const n of notes) { console.log(`[${PEER_LABEL}] charges: ${n}`); broadcastUI(handMsg({ notice: `⚒ ${n}` })); }
+  if (chargesWords() !== was) publishPublicState().catch(() => {});
+  return heal;
+}
+// The Smith: "Charge my gear" opens the item list; an item costs one skill card from my deck (else my hand) — gone for
+// this game (my profile keeps it), never below the 15-card floor. 20 charges (Spears 10), replacing that category's item.
+const smithMenu = new Set();   // smith peer ids whose item list I opened
+function smithItems(c) {
+  const defs = chargeDefs(), ids = Array.isArray(c.def.charges) && c.def.charges.length ? c.def.charges : Object.keys(defs).sort((a, b) => CHARGE_CATEGORIES.indexOf(defs[a].category) - CHARGE_CATEGORIES.indexOf(defs[b].category) || a.localeCompare(b));
+  return ids.filter(id => defs[id]).map(id => ({ id, ...defs[id] }));
+}
+function smithSkillCard() {
+  for (const [pile, where] of [[deck, 'deck'], [hand, 'hand']]) {
+    const i = pile.findIndex(x => x && x.kind === 'skill' && !x.is_trance);
+    if (i >= 0) return { pile, i, where };
+  }
+  return null;
+}
+function buyChargeFrom(c, id) {
+  const d = chargeDefs()[id];
+  if (!d) return { text: 'I do not make that.' };
+  if (c.dist > 2) return { text: 'Come closer — I need to see your gear. (within 2 hexes)' };
+  if (circulating() - 1 < DECK_MIN) return { text: `You would drop below ${DECK_MIN} cards — I cannot take a skill from you now.` };
+  const pay = smithSkillCard();
+  if (!pay) return { text: 'Pay me with a skill card — you carry none in your deck or hand.' };
+  const [card] = pay.pile.splice(pay.i, 1);
+  const prev = myCharges.s[d.category];
+  myCharges = buyCharge(myCharges, { id, ...d });
+  const it = myCharges.s[d.category];
+  console.log(`[${PEER_LABEL}] charges: bought ${d.name} (${d.category}) from ${c.p.name || c.def.name} — ${it?.n ?? 0} charges, paid with ${card.name || card.skill_id} from my ${pay.where}${prev ? ` (replaces ${chargeLabel(prev)} ${prev.broken ? 'broken' : prev.n})` : ''}`);
+  broadcastUI(handMsg({ notice: `⚒ ${d.name}: ${it?.n ?? 0} charges on your ${({ weapon: 'Attack', equipment: 'Block', special: 'Move', perk: 'Posture' })[d.category]} cards — paid with ${card.name || 'a skill card'} (gone for this game; your profile keeps it)` }));
+  publishPublicState().catch(() => {});
+  return { text: `${d.name} — ${it?.n ?? 0} charges. ${d.text?.effect || ''} Mind: ${d.text?.drawback || ''} (You give ${card.name || 'a skill card'}.)`.replace(/\s+/g, ' '), done: `chg:${id}` };
+}
 // ---- phase D (user 2026-11-29): the wizard lays its village's traps; the trap seeker keeps a Super Sense up and searches ----
 const _trapSiteMemo = new Map();
 const trapFree = (q, r) => hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r) && !isVillageWallAt(MAP_SEED, q, r) && !dungeonAt(MAP_SEED, q, r);
@@ -8510,7 +8765,7 @@ function villageTrapSites(v) {
   return _trapSiteMemo.get(v.id);
 }
 const wizardSkip = new Map();   // slot → action until which I leave it (no way there / somebody stands on it)
-let wizardWalkLog = -1, wizardSayAt = -99;
+let wizardWalkLog = -1, wizardSayAt = -99, wizardBest = { slot: -1, d: 1e9, at: 0 };
 const wizardSites = (v) => villageTrapSites(v).filter(x => !((wizardSkip.get(x.slot) ?? -1) > hg.action));
 function wizardTrapsLeft(me) {
   const v = villageById(MAP_SEED, VILLAGE_ID);
@@ -8555,7 +8810,16 @@ function wizardTrapPlan(me, moveCode) {
     return { code: 'EP' };
   }
   trapLaying = null;
-  const st = npcStepToward(nx) || (trapOut ? npcStepToward(v.wall.inner) : null);
+  const dNow = _hd(me, nx);
+  if (wizardBest.slot !== nx.slot || dNow < wizardBest.d) wizardBest = { slot: nx.slot, d: dNow, at: hg.action };
+  const held = dNow <= 2 && livePeers().some(p => p && p.peer_id !== PEER_ID_STRING && (p.life ?? 0) > 0 && p.tile_q === nx.q && p.tile_r === nx.r);
+  if (held || hg.action - wizardBest.at >= 4) {
+    wizardSkip.set(nx.slot, hg.action + 12); wizardBest = { slot: -1, d: 1e9, at: 0 };
+    console.log(`[${PEER_LABEL}] wizard: (${nx.q},${nx.r}) ${held ? 'has somebody on it' : 'is out of my reach for now'} — that trap waits`);
+    return { code: 'EP' };
+  }
+  // the gate hex is a building feature npcStepToward never enters: out through it like a raider (raidStep onto the gate)
+  const st = trapOut ? raidStep(v.wall.gate, true) : npcStepToward(nx);
   if (!st && trapOut) { if (wizardWalkLog !== `gate:${nx.slot}`) { wizardWalkLog = `gate:${nx.slot}`; console.log(`[${PEER_LABEL}] wizard: waiting at the gate of ${v.team} to go out to (${nx.q},${nx.r})`); } return { code: 'EP' }; }
   if (!st) { wizardSkip.set(nx.slot, hg.action + 30); console.log(`[${PEER_LABEL}] wizard: no way to (${nx.q},${nx.r}) — that trap waits`); return null; }
   if (wizardWalkLog !== nx.slot) { wizardWalkLog = nx.slot; console.log(`[${PEER_LABEL}] wizard: walking to (${nx.q},${nx.r}) to lay a ${trapName(nx.kind.effect_id)} trap — the ${nx.site} of ${v.team}, ${_hd(me, nx)} hexes`); }
@@ -8625,7 +8889,7 @@ function trapSeekerTestHome(v, edits) {
   const w = villageWanderers(MAP_SEED, v)[0];
   if (!w || edits.some(e => e.id === `vhome:${w.label}`) || (entity.worldEdits || []).some(e => e.id === `vhome:${w.label}`)) return;
   if (!Object.values(GAMEMODELS?.npcs || {}).some(n => n.rescued_from === w.npc)) return;
-  const e1 = { id: `vrec:${w.label}`, v: v.id, by_homeward: 1, at: hg.action }, e2 = { id: `vhome:${w.label}`, v: v.id, d: Math.max(0, Math.min(60, Number(process.env.TRAP_SEEKER_TEST_REP) || 0)), turn: hg.turn, at: hg.action, test: 1 };   // TRAP_SEEKER_TEST_REP: a relationship bonus for the test (a welcome hero)
+  const e1 = { id: `vrec:${w.label}`, v: v.id, by_homeward: 1, at: hg.action }, e2 = { id: `vhome:${w.label}`, v: v.id, d: Math.max(-60, Math.min(60, Number(process.env.TRAP_SEEKER_TEST_REP) || 0)), turn: hg.turn, at: hg.action, test: 1 };   // TRAP_SEEKER_TEST_REP: a relationship bonus for the test (a welcome hero)
   entity.worldEdits.push(e1, e2); edits.push({ ...e1, by: PEER_ID_STRING }, { ...e2, by: PEER_ID_STRING });
   console.log(`[${PEER_LABEL}] trap seeker: test — ${w.name} counts as walked home to ${v.team}; it lives there as its trap seeker`);
 }
@@ -9297,6 +9561,10 @@ function talkTopics(c) {
     const busy = (entity.buildOrders || []).find(o => o.to === c.p.peer_id);
     for (const b of c.def.builds || []) t.push({ id: `build:${b.id}`, ask: busy?.b === b.id ? `${b.ask} (building…)` : b.ask, ready: busy?.b === b.id });
   }
+  if (npcHasRole(c.def, 'smith') && !c.follower && GAMEMODELS?.charges && IS_HUMAN) {   // phase E: the Smith's charges
+    if (smithMenu.has(c.p.peer_id)) for (const x of smithItems(c)) t.push({ id: `chg:${x.id}`, ask: `${x.name} — ${x.category}, ${x.charges} charges: ${x.text?.effect || ''}`.slice(0, 140), ready: myCharges.s[x.category]?.id === x.id });
+    else t.push({ id: 'charges', ask: 'Charge my gear (one skill card per item).' });
+  }
   if (c.mine && c.def.role === 'trap_seeker') t.push({ id: 'seek', ask: `Search for traps in front of us${trapSearch.has(c.p.peer_id) ? ' (searching…)' : ''}`, ready: trapSearch.has(c.p.peer_id) });   // phase D
   if (npcHasRole(c.def, 'diplomat') && c.v) {   // "propose to lead him to another village" (2026-11-25; the trader + diplomat 2026-11-29)
     if (c.mine) t.push({ id: 'mission', ask: 'Where are we going?' });
@@ -9366,7 +9634,7 @@ function talkAnswer(c, topic) {
     publishPublicState().catch(() => {});
     return { text: line('traps') || 'Eyes on the ground. Walk behind me.', done: 'seek' };
   }
-  if (c.v && c.rep < rp.hostile && topic !== 'standing') return { text: line('warn') || 'Begone.' };
+  if (c.v && c.rep < rp.hostile && topic !== 'standing' && !(c.mine && topic.startsWith('cmd:'))) return { text: line('warn') || 'Begone.' };   // my own hired unit takes my commands
   const myAlign = heroAlignment(villageLedgerWithMine(), PEER_ID_STRING, MY_RACE);
   if (c.def.role === 'wanderer' && !c.follower && c.v && Math.abs(myAlign - raceAlignment(c.v.race)) > ALIGN_HOSTILE_GAP && topic !== 'standing')
     return { text: `${line('warn') || 'Keep your distance.'} (You are ${myAlign}% good, the ${c.v.race_name} ${raceAlignment(c.v.race)}% — too far apart: this wanderer is hostile to you.)` };
@@ -9428,6 +9696,11 @@ function talkAnswer(c, topic) {
       ? `Stand by our ${b.name} and pour your ${b.bank.stat} into it, one emission each action. At ${b.bank.value} it breaks — and you walk away with a ${b.bank.stat} token on your character. The village will not love you for it, mind.`
       : 'Strength? Fight, survive, and take the cards of what you kill. That is how heroes are forged.' };
   }
+  if (topic === 'charges') {   // phase E: the Smith's item list (one skill card each)
+    smithMenu.add(c.p.peer_id);
+    return { text: `Twenty charges on one item per kind — weapon for your Attacks, equipment for your Blocks, a special for your Moves, a perk for your Postures. One skill card each; it stays with me for this world.${chargesWords() !== 'none' ? ` You carry: ${chargesWords()}.` : ''}` };
+  }
+  if (topic.startsWith('chg:')) { smithMenu.delete(c.p.peer_id); return buyChargeFrom(c, topic.slice(4)); }
   if (topic === 'hire') {
     if (c.hired) return { text: 'I already ride with you.' };
     if (c.rep < rp.enter) return { text: `${line('warn') || 'Not yet.'} Earn the village's trust first — ${rp.enter}%; you stand at ${c.rep}%.` };

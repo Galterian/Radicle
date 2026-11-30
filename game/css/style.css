@@ -1565,3 +1565,10 @@ html.mobile #banter-strip { font-size: 11px; max-width: calc(100vw - var(--m-pan
 .parley-ask .parley-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .parley-ask button { cursor: pointer; border-radius: 5px; padding: 4px 10px; font-size: 13px; border: 1px solid #7aa6d9; background: #121c2a; color: #cfe0f5; }
 .parley-ask button.parley-yes { border-color: #7fd18b; color: #c9f5cf; }
+
+/* phase E (2026-11-29): the Smith charge over an Attack / Block / Move / Posture card — the item's portrait + charges left */
+.slot .card .chg { position: absolute; top: 2px; right: 3px; display: flex; align-items: center; gap: 2px; background: #0b0d12cc; border: 1px solid #c9a25a; border-radius: 4px; padding: 1px 3px 1px 1px; z-index: 2; pointer-events: none; }
+.slot .card .chg img { width: 18px; height: 18px; object-fit: cover; object-position: 50% 0; border-radius: 2px; image-rendering: pixelated; }
+.slot .card .chg span { font: 600 10px ui-monospace, Menlo, Consolas, monospace; color: #f3d38b; }
+.slot .card .chg.broken { border-color: #a33; }
+.slot .card .chg.broken span { color: #f55; }

@@ -66,6 +66,15 @@ export function teamSlug(team) {
   return String(team || '').normalize('NFKD').replace(/[^\x20-\x7e]/g, '').trim()
     .replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 40);
 }
+/** The canonical team key (user 2026-11-29: "team names that differ only in capital letters must not split or spoof
+ *  an author's rating"): the slug case-folded, '_' / '-' runs as one '-'. "Moon_Guard", "moon-guard", " MOON guard "
+ *  → "moon-guard". The branch keeps the name as typed (teams/MoonGuard); every comparison of teams — the author of a
+ *  players/<team>/… branch, ratingOf / authorRatings, the verified owners of teams/<Team>, a team claim — uses this. */
+export function teamKey(team) {
+  return teamSlug(team).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+/** The team branch names in `names` that are `team` with other capitals / separators (not `team` itself). */
+export const caseTwins = (team, names) => { const s = teamSlug(team), k = teamKey(team); return k ? [...new Set(names)].filter(n => n !== s && teamKey(n) === k) : []; };
 export function teamRef(team) {
   const s = teamSlug(team);
   if (!TEAM_SLUG_RE.test(s)) throw new Error(`team name "${team}" has no usable letters or digits`);

@@ -253,6 +253,43 @@ export async function openProfileStore({ dir, readUrl = DEFAULTS.readUrl, pushUr
   };
 }
 
+/** The team branch names on the server (refs/heads/teams/<Team>, the delegate namespace for the seed URL): the claim
+ *  check against a case twin (profile-radicle.mjs, user 2026-11-29). → [{ team, oid }] */
+export async function listTeamBranches({ dir, readUrl = DEFAULTS.readUrl, namespace } = {}) {
+  namespace ??= readUrl === DEFAULTS.readUrl ? DEFAULTS.namespace : '';
+  const { git, http } = await loadGit(dir);
+  const prefix = `${namespace ? `refs/namespaces/${namespace}/` : ''}refs/heads/teams/`;
+  let refs;
+  try { refs = await git.listServerRefs({ http, url: readUrl, prefix, protocolVersion: 1 }); } catch (e) { throw new Error(httpReason(e)); }
+  return refs.map(({ ref, oid }) => ({ team: ref.slice(prefix.length), oid })).filter(x => x.team && !x.team.includes('/'));
+}
+/** Every team's owners on the seed: Map(<branch team> → Set(owner ids)), depth 1 per branch. The OCI Profiles copy as
+ *  the verified owner list of the author ratings (proposal-votes-publish.mjs refreshSeedOwners, flag
+ *  CHAOSD6_RATINGS_OWNERS=oci, off by default — decision 3 of 2026-11-29). */
+export async function teamOwnersFromSeed({ dir, readUrl = DEFAULTS.readUrl, namespace, max = 2000 } = {}) {
+  if (!dir) throw new Error('teamOwnersFromSeed: dir required');
+  if (!readUrl) throw new Error('teamOwnersFromSeed: no read URL (set RADICLE_PROFILES_RID or PROFILES_READ_URL)');
+  namespace ??= readUrl === DEFAULTS.readUrl ? DEFAULTS.namespace : '';
+  const { git, http } = await loadGit(dir);
+  const { ownerIds } = await import('./profile-auth.mjs');
+  const prefix = `${namespace ? `refs/namespaces/${namespace}/` : ''}refs/heads/teams/`;
+  const gitdir = path.join(dir, 'teams.git');
+  fs.mkdirSync(dir, { recursive: true });
+  if (!fs.existsSync(path.join(gitdir, 'HEAD'))) await git.init({ fs, gitdir, bare: true });
+  await git.setConfig({ fs, gitdir, path: 'remote.origin.url', value: readUrl });
+  const out = new Map();
+  for (const { team, oid } of (await listTeamBranches({ dir, readUrl, namespace })).slice(0, max)) {
+    try {
+      let have = true;
+      try { await git.readCommit({ fs, gitdir, oid }); } catch { have = false; }
+      if (!have) await git.fetch({ fs, http, gitdir, remote: 'origin', remoteRef: `${prefix}${team}`, ref: `teams/${team}`, singleBranch: true, depth: 1, tags: false });
+      const { blob } = await git.readBlob({ fs, gitdir, oid, filepath: FILE });
+      out.set(team, new Set(ownerIds(JSON.parse(Buffer.from(blob).toString('utf8')))));
+    } catch (e) { if (process.env.PROFILE_SYNC_DEBUG) console.error('teamOwnersFromSeed', team, e.message); }   // unreadable: no owners
+  }
+  return out;
+}
+
 /**
  * Every device branch (refs/heads/profiles/<id>) on the server with its profile.json, depth 1 each —
  * the join requests an owner device can approve. `skip(id)` avoids fetching ids already known.

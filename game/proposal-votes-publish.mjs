@@ -29,7 +29,7 @@ import { canonicalJson, sha256Hex, SHA_RE, COMMIT_RE } from './defs-repo.mjs';
 import { loadVotes, votesFile, votesDir, voterIdentity, dedupeVotes, verifyVote, ridOf, voteBranch, votePath, publishVotesCommit,
   loadPublishStatus, savePublishStatus, publishFile, OCI_SEED_NID, NID_RE, DEFAULT_RIDS, REPO_NAMES, collectVotesFromGit,
   saveCollections, collectedFile, branchWho } from './proposal-votes.mjs';
-import { rawPublicKeyFromId, ownerIds } from './profile-auth.mjs';
+import { rawPublicKeyFromId, ownerIds, teamKey } from './profile-auth.mjs';
 import { PROFILES_RID, OCI_NID as PROFILES_DELEGATE_NID } from './profile-sync.mjs';
 
 const ridBare = (rid) => String(rid).replace(/^rad:/, '');
@@ -142,8 +142,9 @@ export async function publishAll({ profileFile = '', nid = null, via = process.e
  *  The author ratings count only votes on versions signed by the team's own devices (verifiedVersions below): the
  *  owners come from chaosD6-Profiles in the same local storage (profilesDir, default storageDirFor(PROFILES_RID)). */
 export function collectAll({ profileFile = '', rids = Object.values(DEFAULT_RIDS), storageDirFor = defaultStorageDir, now = new Date(), engine = 'git',
-  profilesDir = storageDirFor(PROFILES_RID), profilesDelegate = defaultProfilesDelegate() } = {}) {
-  if (engine === 'iso') return _collectAllIso({ profileFile, rids, storageDirFor, now, profilesDir, profilesDelegate });
+  profilesDir = storageDirFor(PROFILES_RID), profilesDelegate = defaultProfilesDelegate(), ownersFrom = ratingsOwnersFrom() } = {}) {
+  const seedOwners = ownersFrom === 'oci' ? loadSeedOwners(profileFile, now) : null;   // null (no fresh cache): the local storage, as before
+  if (engine === 'iso') return _collectAllIso({ profileFile, rids, storageDirFor, now, profilesDir, profilesDelegate, seedOwners });
   const votes = [...loadVotes(votesFile(profileFile)).filter(verifyVote)];
   const rejected = [], repos = [];
   for (const rid of [...new Set(rids)]) {
@@ -153,11 +154,11 @@ export function collectAll({ profileFile = '', rids = Object.values(DEFAULT_RIDS
     catch (e) { rejected.push({ ref: rid, path: '', why: errText(e) }); }
   }
   const all = dedupeVotes(votes);
-  const ver = verifiedVersions({ votes: all, rids: repos, storageDirFor, profilesDir, profilesDelegate });
+  const ver = verifiedVersions({ votes: all, rids: repos, storageDirFor, profilesDir, profilesDelegate, seedOwners });
   saveCollections(all, collectedFile(profileFile), now, ratingOpts(ver));
   return { votes: all, rejected, repos, verification: verSummary(ver) };
 }
-async function _collectAllIso({ profileFile, rids, storageDirFor, now, profilesDir, profilesDelegate }) {
+async function _collectAllIso({ profileFile, rids, storageDirFor, now, profilesDir, profilesDelegate, seedOwners = null }) {
   const votes = [...loadVotes(votesFile(profileFile)).filter(verifyVote)];
   const rejected = [], repos = [];
   for (const rid of [...new Set(rids)]) {
@@ -167,14 +168,48 @@ async function _collectAllIso({ profileFile, rids, storageDirFor, now, profilesD
     catch (e) { rejected.push({ ref: rid, path: '', why: errText(e) }); }
   }
   const all = dedupeVotes(votes);
-  const ver = await verifiedVersions({ votes: all, rids: repos, storageDirFor, profilesDir, profilesDelegate, engine: 'iso' });
+  const ver = await verifiedVersions({ votes: all, rids: repos, storageDirFor, profilesDir, profilesDelegate, engine: 'iso', seedOwners });
   saveCollections(all, collectedFile(profileFile), now, ratingOpts(ver));
   return { votes: all, rejected, repos, verification: verSummary(ver) };
 }
 // no owners readable → the ratings stay computed over every vote, marked verified: false (the UI says "unverified")
 const ratingOpts = (ver) => (ver.available ? { verified: ver.verified, why: ver.why } : { verified: false });
 const verSummary = (ver) => ({ available: ver.available, teams: ver.teams, verified: ver.verified ? ver.verified.size : 0,
-  unverified: Object.values(ver.why).reduce((o, w) => { o[w] = (o[w] || 0) + 1; return o; }, {}) });
+  unverified: Object.values(ver.why).reduce((o, w) => { o[w] = (o[w] || 0) + 1; return o; }, {}),
+  ...(ver.contested?.length ? { contested: ver.contested } : {}), ...(ver.source ? { source: ver.source } : {}) });
+
+// ---- the OCI Profiles copy as the owner list (user 2026-11-29 decision 3: written for the future, OFF by default) ----
+// CHAOSD6_RATINGS_OWNERS=oci: the verified owners of teams/<Team> come from the OCI seed's chaosD6-Profiles (the
+// delegate namespace the push service writes; tools/oci/profiles-ratings-deploy.sh sets it up there) instead of this
+// device's own Radicle storage. refreshSeedOwners() (async: HTTPS, profile-sync.mjs teamOwnersFromSeed) writes
+// <votes dir>/team_owners.seed.json; collectAll (sync) reads it while it is younger than SEED_OWNERS_MAX_AGE_MS. No
+// cache / a stale one: the local storage, exactly as with the flag off. Unset / anything else: off.
+export const SEED_OWNERS_FILE = 'team_owners.seed.json';
+export const SEED_OWNERS_MAX_AGE_MS = 6 * 3600_000;
+export const ratingsOwnersFrom = () => (String(process.env.CHAOSD6_RATINGS_OWNERS || '').trim().toLowerCase() === 'oci' ? 'oci' : 'local');
+export const seedOwnersFile = (profileFile = '') => path.join(votesDir(profileFile), SEED_OWNERS_FILE);
+/** The cached seed owner list: Map(<branch team> -> Set(ids)), or null (none / stale / unreadable). */
+export function loadSeedOwners(profileFile = '', now = new Date()) {
+  try {
+    const j = JSON.parse(fs.readFileSync(seedOwnersFile(profileFile), 'utf8'));
+    if (!j?.teams || typeof j.teams !== 'object' || !(now - new Date(j.at) <= SEED_OWNERS_MAX_AGE_MS)) return null;
+    return new Map(Object.entries(j.teams).map(([t, ids]) => [t, new Set((Array.isArray(ids) ? ids : []).filter(id => NID_RE.test(String(id))))]));
+  } catch { return null; }
+}
+/** Read the team owners from the OCI seed (only when the flag is on, or force) into the cache file. -> { ok, teams, error? }
+ *  read: tests (an async () => Map(<branch team> -> Set(ids))). */
+export async function refreshSeedOwners({ profileFile = '', force = false, read = null, now = new Date() } = {}) {
+  if (!force && ratingsOwnersFrom() !== 'oci') return { ok: false, off: true, teams: 0 };
+  let teams;
+  try {
+    if (read) teams = await read();
+    else { const { teamOwnersFromSeed } = await import('./profile-sync.mjs'); teams = await teamOwnersFromSeed({ dir: path.join(votesDir(profileFile), 'seed-owners') }); }
+  } catch (e) { return { ok: false, teams: 0, error: errText(e) }; }
+  const out = Object.fromEntries([...teams].map(([t, ids]) => [t, [...ids].sort()]).sort(([a], [b]) => (a < b ? -1 : 1)));
+  fs.mkdirSync(votesDir(profileFile), { recursive: true });
+  fs.writeFileSync(seedOwnersFile(profileFile), JSON.stringify({ version: 1, at: now.toISOString(), source: 'oci', teams: out }, null, 1) + '\n');
+  return { ok: true, teams: Object.keys(out).length };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Signed proposals only (user 2026-11-29: "the rating counts only proposals signed by the team's own devices").
@@ -210,7 +245,20 @@ export function verifyShaSignature(sha, signature, authorId) {
   } catch { return false; }
 }
 
-/** teams/<team> → Set(owner device ids), from the Profiles storage (delegate namespace, else plain refs/heads). */
+/** teams/<team> → Set(owner device ids), from the Profiles storage (delegate namespace, else plain refs/heads), keyed
+ *  by the canonical team key (profile-auth.mjs teamKey, user 2026-11-29). Two branches of one key (teams/MoonGuard +
+ *  teams/moonguard — the push service refuses the second claim, but an older copy may hold both): the owners are the
+ *  devices that own EVERY variant (never the union: a case twin must not add its own keys), and the key is `contested`. */
+export function mergeTeamOwners(byBranch) {
+  const owners = new Map(), contested = new Set();
+  for (const [team, set] of [...byBranch].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const k = teamKey(team); if (!k) continue;
+    if (!owners.has(k)) { owners.set(k, new Set(set)); continue; }
+    contested.add(k);
+    owners.set(k, new Set([...owners.get(k)].filter(id => set.has(id))));
+  }
+  return { owners, contested };
+}
 function* _teamOwnersGen(gd, delegate) {
   const cands = new Map();
   for (const r of (yield ['refs', gd]) || []) {
@@ -218,17 +266,17 @@ function* _teamOwnersGen(gd, delegate) {
     if (!m || (m[1] && m[1] !== delegate)) continue;
     if (!cands.has(m[2]) || m[1]) cands.set(m[2], r);   // the delegate's copy wins over a plain one
   }
-  const owners = new Map();
+  const byBranch = new Map();
   for (const [team, ref] of [...cands].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const oid = yield ['resolve', gd, ref]; if (!oid) continue;
     const text = yield ['file', gd, oid, 'profile.json']; if (text == null) continue;
     let p; try { p = JSON.parse(text); } catch { continue; }
-    owners.set(team, new Set(ownerIds(p).filter(id => NID_RE.test(String(id)))));
+    byBranch.set(team, new Set(ownerIds(p).filter(id => NID_RE.test(String(id)))));
   }
-  return owners;
+  return mergeTeamOwners(byBranch);
 }
 
-function* _verifyRepoGen(gd, kind, votes, owners, depth) {
+function* _verifyRepoGen(gd, kind, votes, { owners, contested }, depth) {
   const tipsOf = new Map();
   for (const r of (yield ['refs', gd]) || []) {
     const m = /^(?:refs\/namespaces\/[^/]+\/)?refs\/heads\/(players\/[^/]+\/[^/]+)$/.exec(r);
@@ -262,35 +310,41 @@ function* _verifyRepoGen(gd, kind, votes, owners, depth) {
       try { sha = text == null ? null : sha256Hex(canonicalJson(JSON.parse(text))); } catch { sha = null; }
       if (!sha) { why[key] = 'unsigned'; continue; }
     }
-    const own = owners.get(branchWho(v.branch)) || new Set();
+    const tk = teamKey(branchWho(v.branch));   // players/MoonGuard/… and players/moonguard/…: the owners of the one key
+    const own = owners.get(tk) || new Set();
     let res = 'unsigned';
     for (const oid of cand) {
       const tr = commits.get(oid)?.tr, a = tr?.['Chaosd6-Author'];
       if (!a || !verifyShaSignature(sha, tr['Chaosd6-Signature'], a)) continue;
       if (own.has(a)) { res = 'ok'; break; }
-      res = 'foreign';
+      res = contested.has(tk) ? 'contested' : 'foreign';
     }
     if (res === 'ok') ok.add(key); else why[key] = res;
   }
   return { ok, why };
 }
 
-function* _verifiedGen({ votes, rids, storageDirFor, profilesDir, profilesDelegate, depth }) {
-  const none = { available: false, teams: 0, verified: null, why: {} };
-  if (!profilesDir || !fs.existsSync(profilesDir)) return none;
-  const owners = yield* _teamOwnersGen(profilesDir, profilesDelegate);
+function* _verifiedGen({ votes, rids, storageDirFor, profilesDir, profilesDelegate, depth, seedOwners = null }) {
+  const none = { available: false, teams: 0, verified: null, why: {}, contested: [] };
+  let T;
+  if (seedOwners) T = mergeTeamOwners(seedOwners);   // the OCI Profiles copy (flag CHAOSD6_RATINGS_OWNERS=oci, off by default)
+  else {
+    if (!profilesDir || !fs.existsSync(profilesDir)) return none;
+    T = yield* _teamOwnersGen(profilesDir, profilesDelegate);
+  }
+  const owners = T.owners;
   if (!owners.size) return none;   // no team branch readable (delegate namespace not fetched yet): same as no repo
   const verified = new Set(), why = {}, kinds = KIND_OF_RID();
   for (const rid of [...new Set(rids.map(ridKey))]) {
     const kind = kinds[rid], gd = storageDirFor(rid);
     const vs = votes.filter(v => kind && v.repo === REPO_NAMES[kind]);
     if (!vs.length || !gd || !fs.existsSync(gd)) continue;
-    const r = yield* _verifyRepoGen(gd, kind, vs, owners, depth);
+    const r = yield* _verifyRepoGen(gd, kind, vs, T, depth);
     for (const k of r.ok) verified.add(k);
     Object.assign(why, r.why);
   }
   for (const v of votes) if (!verified.has(v.key) && !why[v.key]) why[v.key] = 'missing';
-  return { available: true, teams: owners.size, verified, why };
+  return { available: true, teams: owners.size, verified, why, contested: [...T.contested].sort(), ...(seedOwners ? { source: 'oci' } : {}) };
 }
 
 // the reader calls of _verifiedGen: refs → [refname] sorted | resolve → oid | commit → { message, parents } | file → text; null on a failure
@@ -321,8 +375,8 @@ const _call = (rd, [op, ...args]) => { try { return rd[op](...args); } catch { r
 /** Which voted versions are signed by an owner device of their team: { available, teams, verified: Set(key) | null,
  *  why: { <key>: 'missing'|'unsigned'|'foreign' } }. available false = no owners readable (no chaosD6-Profiles). */
 export function verifiedVersions({ votes, rids = Object.values(DEFAULT_RIDS), storageDirFor = defaultStorageDir, profilesDir = storageDirFor(PROFILES_RID),
-  profilesDelegate = defaultProfilesDelegate(), depth = VERIFY_DEPTH, engine = 'git' }) {
-  const gen = _verifiedGen({ votes: dedupeVotes(votes), rids, storageDirFor, profilesDir, profilesDelegate, depth });
+  profilesDelegate = defaultProfilesDelegate(), depth = VERIFY_DEPTH, engine = 'git', seedOwners = null }) {
+  const gen = _verifiedGen({ votes: dedupeVotes(votes), rids, storageDirFor, profilesDir, profilesDelegate, depth, seedOwners });
   if (engine !== 'iso') {
     let r = gen.next();
     while (!r.done) r = gen.next(_call(_gitRead, r.value));
@@ -350,6 +404,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     for (const [rid, r] of Object.entries(st.repos)) console.log(`${rid} ${r.state}${r.error ? ` — ${r.error}` : ''}`);
     pending = Object.values(st.repos).some(r => r.state === 'pending');
   }
+  if (ratingsOwnersFrom() === 'oci') { const so = await refreshSeedOwners({ profileFile }); console.log(`team owners from the OCI Profiles copy: ${so.ok ? `${so.teams} team(s)` : `not read (${so.error}), the local storage instead`}`); }
   try { const c = collectAll({ profileFile }); console.log(`collected ${c.votes.length} vote(s) from ${c.repos.length} repo(s), ${c.rejected.length} rejected; ratings ${c.verification.available
     ? `count ${c.verification.verified} signed version(s), not ${JSON.stringify(c.verification.unverified)}` : 'unverified (no chaosD6-Profiles team branches in the local storage)'}`); }
   catch (e) { console.log(`collect failed: ${errText(e)}`); }

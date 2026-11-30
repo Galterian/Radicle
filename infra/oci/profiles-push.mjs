@@ -28,7 +28,9 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 // Deployed side by side; in the repo it lives in game/.
-const { verifyPush, AUTH_HEADER, isTeamRef, ownerIds } = await import('./profile-auth.mjs').catch(() => import('../../game/profile-auth.mjs'));
+const { verifyPush, AUTH_HEADER, isTeamRef, ownerIds, caseTwins: _caseTwins } = await import('./profile-auth.mjs').catch(() => import('../../game/profile-auth.mjs'));
+// an older profile-auth.mjs beside it (deployed before 2026-11-29) has no caseTwins: the same rule, inline
+const caseTwins = _caseTwins || ((team, names) => { const k = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); return names.filter(n => n !== team && k(n) === k(team)); });
 
 const REPO = process.env.PROFILES_REPO;
 const PORT = Number(process.env.PORT || 8090);
@@ -133,6 +135,18 @@ async function checkTree(newOid) {
   return null;
 }
 
+// One team per canonical key (user 2026-11-29, profile-auth.mjs teamKey): a NEW teams/<Team> whose name differs from an
+// existing team branch only in capitals / separators (teams/moon_guard beside teams/Moon-Guard) is refused, whoever
+// signs it — else a case twin could split or spoof that team's author rating. An existing branch moves as before.
+async function caseTwinOf(ref) {
+  const name = ref.slice('refs/heads/teams/'.length);
+  const r = await git(['for-each-ref', '--format=%(refname)', 'refs/heads/teams/']);
+  if (r.code !== 0) return null;
+  const names = r.stdout.toString().split('\n').filter(Boolean).map(x => x.slice('refs/heads/teams/'.length));
+  return caseTwins(name, names)[0] || null;
+}
+const twinReason = (ref, twin) => `team name taken: ${ref.slice('refs/heads/teams/'.length)} is the same name as ${twin} (it differs only in capitals or separators)`;
+
 /** Why `newOid` may not become `ref` (null = fine). `owners`: the current tip's (null = unclaimed team). */
 async function contentProblem(ref, newOid, owners, id) {
   const bad = await checkTree(newOid);
@@ -163,6 +177,7 @@ async function receive(req, res) {
   const tipOid = team ? await refOid(ref) : ZERO;
   const owners = team && tipOid !== ZERO ? ownerIds(await profileAt(tipOid)) : null;
   if (team && tipOid !== ZERO && oldOid === ZERO) return fail(res, 403, `team name taken: ${ref.slice('refs/heads/teams/'.length)} already belongs to another player`);
+  if (team && tipOid === ZERO) { const twin = await caseTwinOf(ref); if (twin) return fail(res, 403, twinReason(ref, twin)); }
   let id;
   try {
     id = verifyPush(req.headers[AUTH_HEADER], { ref, oldOid, newOid }, Date.now(), {
@@ -234,6 +249,7 @@ async function promote(nid, ref, oid) {
     }
     const owners = isTeamRef(ref) && tip !== ZERO ? ownerIds(await profileAt(tip)) : null;
     if (owners && !owners.includes(nid)) return 'not an owner';
+    if (isTeamRef(ref) && tip === ZERO) { const twin = await caseTwinOf(ref); if (twin) return twinReason(ref, twin); }
     return contentProblem(ref, oid, owners, nid);
   })();
   await git(['update-ref', '-d', tmp]);

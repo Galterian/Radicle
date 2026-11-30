@@ -38,6 +38,17 @@ export const KINDS = {
   village: ['villages', 'chaosd6.village/1', /^vil_[a-z0-9_]+$/],
   quest: ['quests', 'chaosd6.quest/1', /^quest_[a-z0-9_]+$/],
   lib: ['lib', 'chaosd6.agenda-lib/1', /^agenda_[a-z0-9_]+$/],
+  // Smith charges (user 2026-11-29): an item a Smith charges a hero with (game/charges.mjs runs it in the resolver)
+  charge: ['charges', 'chaosd6.charge/1', /^chg_[a-z0-9_]+$/],
+};
+// A charge item's category (the action card that spends it) and the engine kinds (game/charges.mjs CHARGE_KINDS —
+// tools/charges-check.mjs keeps the two lists equal).
+export const CHARGE_CATEGORIES = ['weapon', 'equipment', 'special', 'perk'];
+export const CHARGE_KINDS = {
+  bow: 'weapon', great_axe: 'weapon', spears: 'weapon', hammer: 'weapon', katana: 'weapon',
+  shield: 'equipment', heavy_armour: 'equipment', parry: 'equipment', disarm: 'equipment', sunder: 'equipment',
+  move_behind: 'special', sprint: 'special', squeeze: 'special', hide: 'special', charge: 'special',
+  martial_arts: 'perk', steal: 'perk',
 };
 // dragon (user 2026-11-25): guards the centre building (post "centre"); engineer: builds a siege engine for a price
 // (its consume quests reward one); siege: the engine itself — a follower that only plays EP / EM (npc.siege)
@@ -59,7 +70,7 @@ export const BUILD_POWERS = ['stance', 'mend', 'draw', 'explore'];
 export const STATS = ['vitality', 'world', 'matter', 'will'];
 export const REWARDS = ['reputation', 'allies', 'effect', 'skill', 'enter', 'sabotage'];   // sabotage (2026-11-25): the diplomat's price paid — led to a village it spies there (−5 % between the two)
 // talk topic ids the engine gives by role (peer.mjs talkTopics) — an NPC's own `talk` may not reuse them
-export const TALK_RESERVED = ['who', 'news', 'danger', 'villages', 'enter', 'standing', 'magic', 'arms', 'hire', 'wares', 'bye', 'raid_join', 'raid_how', 'raid_ally', 'seek'];   // seek: the hired trap seeker's "Search for traps in front of us" (2026-11-29)   // raid_*: the GateKeeper's raid, the diplomat's allies (2026-11-29)
+export const TALK_RESERVED = ['who', 'news', 'danger', 'villages', 'enter', 'standing', 'magic', 'arms', 'hire', 'wares', 'bye', 'raid_join', 'raid_how', 'raid_ally', 'seek', 'charges'];   // charges: the Smith's charge menu (2026-11-29)   // seek: the hired trap seeker's "Search for traps in front of us" (2026-11-29)   // raid_*: the GateKeeper's raid, the diplomat's allies (2026-11-29)
 // A village's raid (2026-11-29, js village-raid.mjs RAID): integer knobs and the party's roles, the leader first.
 // A wizard's traps (2026-11-29 phase D, js/village-traps.js): how many stand at once, how soon a sprung one is laid again,
 // the kinds it lays ({ effect_id, mode: damage | lock (n actions lost) | banish (range hexes away) }).
@@ -109,6 +120,16 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if (kind !== 'lib' && kind !== 'village' && typeof d.name !== 'string') e(id, 'missing name');
   }
   const sprite = (id, p) => { if (assetFile && p && !assetFile(String(p).replace(/^assets\//, ''))) e(id, `missing sprite ${p}`); };
+  for (const [id, c] of Object.entries(m.charge || {})) {   // Smith charges (2026-11-29)
+    if (!CHARGE_CATEGORIES.includes(c.category)) e(id, `category not in ${CHARGE_CATEGORIES.join('|')}`);
+    if (CHARGE_KINDS[c.kind] === undefined) e(id, `kind not in ${Object.keys(CHARGE_KINDS).join('|')}`);
+    else if (CHARGE_KINDS[c.kind] !== c.category) e(id, `kind ${c.kind} is a ${CHARGE_KINDS[c.kind]}, not a ${c.category}`);
+    if (!(Number.isInteger(c.charges) && c.charges >= 1 && c.charges <= 20)) e(id, 'charges: an integer 1..20');
+    if (typeof c.text?.effect !== 'string' || typeof c.text?.drawback !== 'string') e(id, 'text: { effect, drawback } strings');
+    if (typeof c.version !== 'string') e(id, 'missing version');
+    if (!c.card?.resources?.sprites?.info?.path) e(id, 'card.resources.sprites.info.path: the picture shown over the action card');
+    sprite(id, c.card?.resources?.sprites?.info?.path);
+  }
   const agendaCheck = (id, agenda) => {
     try {
       const c = compileAgenda(agenda, lib);
@@ -200,6 +221,10 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if ((n.role === 'trap_seeker') !== (n.rescued_from !== undefined)) e(id, 'rescued_from: exactly a trap_seeker names the wanderer it was');
     if (n.rescued_from !== undefined && (m.npc[n.rescued_from]?.role !== 'wanderer' || m.npc[n.rescued_from].race !== n.race)) e(id, `rescued_from: ${n.rescued_from} is no wanderer of ${n.race}`);
     if (n.rescued_from !== undefined && Object.values(m.npc).some(o => o !== n && o.rescued_from === n.rescued_from)) e(id, `rescued_from: another trap seeker was ${n.rescued_from} too`);
+    if (n.charges !== undefined) {   // a Smith's charge items (2026-11-29): ids of charge definitions it sells (none: all of them)
+      if (!npcHasRole(n, 'smith')) e(id, 'charges: a smith only');
+      else if (!(Array.isArray(n.charges) && n.charges.length && n.charges.every(c => m.charge?.[c]) && new Set(n.charges).size === n.charges.length)) e(id, 'charges: known charge ids, none twice');
+    }
     if (npcHasRole(n, 'diplomat') && !n.home) e(id, 'a diplomat needs its home (the Ministry of Foreign Affairs that brings it back)');
     // an engineer's price: consume quests whose allies reward is one siege engine
     if (n.role === 'engineer' && !(n.quests || []).some(q => m.quest[q]?.consume && (m.quest[q].rewards || []).some(r => r.kind === 'allies' && (r.units || []).some(u => m.npc[u]?.role === 'siege'))))
@@ -365,11 +390,12 @@ export function compileCatalog(m) {
     races: Object.fromEntries(Object.entries(m.race).map(([id, r]) => [id, pick(r, ['name', 'temper', 'village', 'village_names', 'person_names', 'wbc3_race', 'alignment', 'alignment_pct'])])),
     buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'produces', 'text']), sprites: b.card.resources.sprites }])),
     villages: Object.fromEntries(Object.entries(m.village).map(([id, v]) => [id, pick(v, ['race', 'size', 'team', 'radius', 'clear_radius', 'cap', 'layout', 'residents', 'wanderers', 'reputation', 'quests', 'wall', 'raid'])])),
-    npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs', 'traps', 'rescued_from']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
+    npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs', 'traps', 'rescued_from', 'charges']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
     monsters: Object.fromEntries(Object.entries(m.monster).map(([id, mo]) => [id, { creature: mo.creature ?? id, agenda: compileAgenda(mo.agenda, lib) }])),
     // the creatures collection (data/index.json creatures → catalog_key): the monster/2 cards as chaosD6 VersionedEntries
     creatures: creaturesCollection(m),
     quests: Object.fromEntries(Object.entries(m.quest).map(([id, q]) => [id, pick(q, ['name', 'race', 'giver', 'need_text', 'need', 'consume', 'rewards', 'repeatable'])])),
+    charges: Object.fromEntries(Object.entries(m.charge || {}).map(([id, c]) => [id, { ...pick(c, ['name', 'category', 'kind', 'charges', 'text']), resources: c.card.resources }])),
   };
 }
 

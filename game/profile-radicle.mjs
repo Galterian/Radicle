@@ -19,8 +19,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadProfile, saveProfile, profilePath } from './profile.mjs';
-import { openProfileStore, listDeviceBranches, loadIdentity, extraCa, DEFAULTS } from './profile-sync.mjs';
-import { teamRef, teamSlug, ownerIds } from './profile-auth.mjs';
+import { openProfileStore, listDeviceBranches, listTeamBranches, loadIdentity, extraCa, DEFAULTS } from './profile-sync.mjs';
+import { teamRef, teamSlug, ownerIds, caseTwins } from './profile-auth.mjs';
 
 function canon(x) {
   if (Array.isArray(x)) return x.map(canon);
@@ -71,7 +71,8 @@ export function mergeProfiles(local, remote) {
  */
 export function startProfileSync({ file = profilePath(), dir = path.join(path.dirname(file), 'radicle'), label = os.hostname(),
   readUrl = DEFAULTS.readUrl, pushUrl = DEFAULTS.pushUrl, namespace,
-  intervalMs = 60_000, requestsEveryMs = 5 * 60_000, watchMs = 2000, log = (m) => console.log(`[profile-sync] ${m}`) } = {}) {
+  intervalMs = 60_000, requestsEveryMs = 5 * 60_000, watchMs = 2000, log = (m) => console.log(`[profile-sync] ${m}`),
+  listTeams = () => listTeamBranches({ dir, readUrl, namespace }) } = {}) {
   const { id } = loadIdentity(dir);
   const st = { state: 'starting', message: '', id, label, team: '', ref: '', oid: null, last_sync: null, owners: [], requests: [], is_owner: false };
   const set = (state, message, extra = {}) => {
@@ -115,6 +116,17 @@ export function startProfileSync({ file = profilePath(), dir = path.join(path.di
     Object.assign(st, { team: slug, ref });
     const store = await storeFor(ref);
     let { oid, profile: remote } = await store.fetch();
+    // A claim (no branch of this exact name yet): a team whose name differs only in capitals / separators
+    // (teams/Moon-Guard vs "moon guard") is taken — user 2026-11-29: one canonical key per team (profile-auth.mjs
+    // teamKey), so a case twin can neither split nor spoof its author rating. The push service refuses it too.
+    if (!remote) {
+      let twins = [];
+      try { twins = caseTwins(slug, (await listTeams()).map(t => t.team)); } catch (e) { log(`team list: ${e.message} (the push service still refuses a case twin)`); }
+      if (twins.length) {
+        return set('name-taken', `Team "${twins[0]}" already exists on Radicle — "${slug}" differs from it only in capitals or separators, so it is the same team name. If it is your team, set the team name to exactly "${twins[0]}" (then approve this device there); otherwise pick another name.`,
+          { oid: null, owners: [], is_owner: false, twin: twins[0], last_sync: new Date().toISOString() });
+      }
+    }
     for (let attempt = 0; attempt < 3; attempt++) {
       const owners = remote ? ownerIds(remote) : [];
       if (remote && !owners.includes(id)) {
@@ -142,6 +154,9 @@ export function startProfileSync({ file = profilePath(), dir = path.join(path.di
         return set('synced', `${remote ? 'Saved' : 'Claimed'} teams/${slug} (${oid.slice(0, 8)}).`, { ...common, oid, last_sync: new Date().toISOString() });
       } catch (e) {
         const m = e.message || String(e);
+        const twin = /team name taken: \S+ is the same name as (\S+)/i.exec(m)?.[1];   // the push service's case-twin refusal
+        if (twin) return set('name-taken', `Team "${twin}" already exists on Radicle — "${slug}" differs from it only in capitals or separators. If it is your team, set the team name to exactly "${twin}"; otherwise pick another name.`,
+          { oid: null, owners: [], is_owner: false, twin, last_sync: new Date().toISOString() });
         if (/team name taken/i.test(m) || /not an owner/i.test(m)) {
           ({ oid, profile: remote } = await store.fetch());   // someone claimed it first: next loop asks to join
           continue;

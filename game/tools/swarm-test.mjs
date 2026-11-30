@@ -280,6 +280,11 @@ function startAgent(peerId, port, attempt = 0) {
       if (!a.talkTopics || a.talkNpc !== visit.peer_id) { a.talkNpc = visit.peer_id; send({ kind: 'talk', npc: visit.peer_id }); }
       else if (next) { a.talked.add(next); a.talks = (a.talks || 0) + 1; send({ kind: 'talk', npc: visit.peer_id, topic: next }); }
     }
+    // Phase E (2026-11-29): a Smith within 2 — now and then ask for its charges (SWARM_CHARGES_P), at most every 10 rounds
+    {
+      const smith = (a.chargeBuys || 0) < 6 && a.rounds - (a.smithAt ?? -99) >= 10 ? [...a.peers.values()].find(p => /smith/.test(p.npc_id || '') && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 2) : null;
+      if (smith && Math.random() < Number(process.env.SWARM_CHARGES_P ?? 0.3)) { a.smithAt = a.rounds; send({ kind: 'talk', npc: smith.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} smith visit (${String(smith.name || smith.npc_id).slice(0, 24)})`); }
+    }
     const slotOf = code => a.hand.findIndex(c => isAction(c) && c.code === code);
     const actionIdx = a.hand.map((c, i) => isAction(c) ? i : -1).filter(i => i >= 0);
     // Recast / untap my own class when it is owed (a Posture emission — Invisibility survives it). A tapped
@@ -560,6 +565,13 @@ function startAgent(peerId, port, attempt = 0) {
     if (m.kind === 'talk' && m.role === 'trap_seeker' && !m.answer) {
       const tp = (m.topics || []).find(t => t.id === 'seek' && !t.disabled && !t.ready) || (Math.random() < 0.6 ? (m.topics || []).find(t => t.id === 'hire' && !t.disabled) : null);
       if (tp) { a.trapSeeks = (a.trapSeeks || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: tp.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} trap seeker → ${tp.id} (${String(m.name || m.npc).slice(0, 24)})`); }
+    }
+    // Phase E (2026-11-29): a Smith's menu — sometimes open its charges, then buy one item (an empty category first)
+    if (m.kind === 'talk' && (m.role === 'smith' || (m.topics || []).some(t => t.id === 'charges' || String(t.id).startsWith('chg:'))) && !m.who) {
+      const items = (m.topics || []).filter(t => String(t.id).startsWith('chg:') && !t.disabled);
+      const open = (m.topics || []).find(t => t.id === 'charges' && !t.disabled);
+      const pick = items.length ? (items.filter(t => !t.ready)[Math.floor(Math.random() * items.filter(t => !t.ready).length)] || null) : open && Math.random() < 0.5 && (a.chargeBuys || 0) < 6 ? open : null;
+      if (pick) { if (items.length) a.chargeBuys = (a.chargeBuys || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: pick.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} smith → ${pick.id} (${String(m.name || m.npc).slice(0, 24)})`); }
     }
     if (m.kind === 'parley_ask') {   // another hero's popup: answer it after a moment, lightly random
       const yes = Math.random() < (m.ask === 'raid' ? 0.6 : 0.5);

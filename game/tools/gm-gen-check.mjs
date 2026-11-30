@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { generateDef } from '../effect-gen.mjs';
 import { GAMEMODELS_DIR, loadGameModels, checkGameModels } from '../gamemodels.mjs';
-import { gmSpec, models, assembleNpc, autoFixNpc, checkBundle, bundleFromRepo, overlay, bundleDefs, catalogForEdit, npcSystemPrompt, buildingSystemPrompt, monsterSystemPrompt, stripBundle } from '../gm-gen.mjs';
+import { gmSpec, models, assembleNpc, autoFixNpc, checkBundle, bundleFromRepo, overlay, bundleDefs, catalogForEdit, npcSystemPrompt, buildingSystemPrompt, monsterSystemPrompt, stripBundle, reviewMessages } from '../gm-gen.mjs';
 
 let fails = 0;
 const ok = (c, msg) => { if (c) console.log(`ok   ${msg}`); else { fails++; console.log(`FAIL ${msg}`); } };
@@ -90,7 +90,10 @@ let calls2 = 0;
 const tooStrong = (b2) => (++calls2 === 1 ? JSON.stringify(tusk({ stats: { vitality: 30, world: 30, matter: 30, will: 30 }, actions_per_round: 4 })) : JSON.stringify(tusk()));
 const seen3 = {};
 r = await generateDef(gmSpec('monster', { dir }), { idea: 'a huge tusker', cfg, fetchImpl: fake(tooStrong, seen3) });
-ok(calls2 === 2 && r.ok && seen3.messages.some(x => x.role === 'user' && /power [\d.]+ is outside/.test(x.content)), `an over-strong monster → the power report → retried, ok (${calls2} calls)`);
+// user 2026-11-29: the power score is information only — an over-strong monster is NOT rejected or retried, it carries a warning
+ok(calls2 === 1 && r.ok && !r.problems.some(p => /power/.test(p)) && r.check?.warnings?.some(w => /power [\d.]+ is outside/.test(w)), `an over-strong monster → ok at once, the power score a warning only (${calls2} call(s); ${(r.check?.warnings || []).join('; ')})`);
+{ const rv = reviewMessages(r.def, null, { check: r.check }); ok(/does not block/.test(rv[1].content) && /is outside/.test(rv[1].content), 'the 8B review is told the power warning'); }
+{ const c = checkBundle(r.def, { m }); ok(c.ok && c.warnings.length === 1 && !c.problems.length, `checkBundle: ok + 1 warning (${c.warnings.join('; ')})`); }
 const mprior = bundleFromRepo('monster', 'mon_rhox_brute', { m });
 const editM = (b2) => { const p = JSON.parse(b2.messages.find(x => x.role === 'assistant')?.content || JSON.stringify(stripBundle(mprior))); p.monster.temper = 'A horned wall of muscle; caravans pay the Rhox toll in salt, and those who do not are trampled into the road.'; p.monster.card.data.stats.vitality += 9; return JSON.stringify(p); };
 r = await generateDef(gmSpec('monster', { dir }), { idea: 'a better temper, tougher', cfg, prior: mprior, changes: 'tougher', fetchImpl: fake(editM) });

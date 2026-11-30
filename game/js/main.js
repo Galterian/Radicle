@@ -259,6 +259,7 @@ const state = {
   queuedPhylactery: null, // { peer_id, perm } — the enemy permanent the Phylactery shatters this action
   channels: [],       // the peer's channels (Harm…, and what Blessing holds)
   sensedTraps: [],    // Super Sense: traps on the tiles around me
+  charges: {},        // phase E: my Smith charges per category { id, kind, name, n, max, broken, pic, text, drawback }
   villageTraps: [],   // phase D (2026-11-29): village traps I may see (peer villageTrapsForUI: kind village | found | laying)
   blessMode: false,   // Blessing clicked: the next effect card replaces what it holds
   phylacteryMode: false, // Possess clicked: the next enemy perm pill is the one to shatter
@@ -753,6 +754,7 @@ function effectiveQueuedCode() {
 }
 
 // Short, UI-only action names so narrow cards still read. Codes are canonical.
+const CHARGE_CAT = { A: 'weapon', B: 'equipment', M: 'special', P: 'perk' };   // phase E: the card that spends each Smith charge
 const ACTION_SHORT = { A: 'Attack', B: 'Block', M: 'Move', P: 'Posture' };
 
 const isSkill = (c) => !!c && c.kind === 'skill';
@@ -1104,8 +1106,14 @@ function renderDeck() {
       const short = ACTION_SHORT[code] || card.action_name || code;
       const n = state.queued[0] === i ? state.queuedSkills.length : 0;
       const help = ACTION_HELP[code];
-      setCardHtml(cardDiv, `<div class="nm">${escHtml(short)}</div><div class="ds">${escHtml(help?.card || '')}</div><div class="cd">${isExtra ? '2nd · ' : ''}${card.card_id.slice(-5)}${n ? ` +${n}✦` : ''}</div>`);
-      slot.title = help?.full || '';
+      // phase E: the charged item of this card's category — its picture and charges left (nothing when uncharged)
+      const chg = state.charges?.[CHARGE_CAT[code]];
+      const chgHtml = chg && (chg.n > 0 || chg.broken) ? `<div class="chg${chg.broken ? ' broken' : ''}" title="${escHtml(`${chg.name}: ${chg.text} — ${chg.drawback}`)}">${chg.pic ? `<img src="${assetUrl(chg.pic)}" alt="">` : ''}<span>${chg.broken ? '✕' : chg.n}</span></div>` : '';
+      setCardHtml(cardDiv, `${chgHtml}<div class="nm">${escHtml(short)}</div><div class="ds">${escHtml(help?.card || '')}</div><div class="cd">${isExtra ? '2nd · ' : ''}${card.card_id.slice(-5)}${n ? ` +${n}✦` : ''}</div>`);
+      slot.title = (help?.full || '') + (chg && (chg.n > 0 || chg.broken) ? `
+
+⚒ ${chg.name} (${chg.broken ? 'broken' : `${chg.n}/${chg.max} charges`}): ${chg.text}
+Drawback: ${chg.drawback}` : '');
     } else {
       delete slot.dataset.code;
       delete cardDiv.dataset.code;
@@ -3224,6 +3232,7 @@ function connect() {
         if (m.possess_mode !== undefined) state.possessMode = m.possess_mode || null;
         if (m.phylactery_target !== undefined) state.phylacteryTarget = m.phylactery_target || null;
         if (Array.isArray(m.channels)) state.channels = m.channels;
+        if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
         if (Array.isArray(m.sensed_traps)) {
           const seen = new Set(state.sensedTraps.map(t => `${t.by}:${t.q},${t.r}:${t.effect_id}`));
           for (const t of m.sensed_traps) if (!seen.has(`${t.by}:${t.q},${t.r}:${t.effect_id}`)) showPeek(`Super Sense: a ${t.name} trap (${t.elements.map(e => e.replace('elem_', '')).join('+')}) lies at (${t.q},${t.r}), laid by ${t.by_name} — it ${t.trigger === 'enter' ? 'springs on whoever steps in' : 'springs when its owner is targeted'}.`);

@@ -807,7 +807,7 @@ function renderDims() {
 }
 
 // Radicle sync (profile-radicle.mjs): the team branch teams/<Team> on chaosD6-Profiles.
-const SYNC_ICON = { synced: '✅', offline: '📴', 'awaiting-approval': '⏳', 'no-team': '✏️', 'not-configured': '⚙️', error: '⚠️', starting: '…', off: '—' };
+const SYNC_ICON = { synced: '✅', offline: '📴', 'awaiting-approval': '⏳', 'name-taken': '⛔', 'no-team': '✏️', 'not-configured': '⚙️', error: '⚠️', starting: '…', off: '—' };
 export const syncLine = (st) => `${SYNC_ICON[st?.state] || '•'} Radicle: ${st?.message || st?.state || 'unknown'}`;
 export const shortDeviceId = (id) => (id ? `${id.slice(0, 8)}…${id.slice(-4)}` : '');
 function renderSync() {
@@ -816,7 +816,7 @@ function renderSync() {
   const st = S.sync;
   box.innerHTML = '';
   if (!st) { box.append(h('div', { class: 'pp-sync-line', text: '… Radicle sync: checking' })); return; }
-  box.classList.toggle('bad', ['error', 'awaiting-approval', 'offline'].includes(st.state));
+  box.classList.toggle('bad', ['error', 'awaiting-approval', 'name-taken', 'offline'].includes(st.state));
   box.append(h('div', { class: 'pp-sync-line', text: syncLine(st) }));
   if (st.id) {
     const idEl = h('code', { class: 'pp-devid', text: shortDeviceId(st.id), title: `this device's key: ${st.id} (tap to show it all)` });
@@ -827,7 +827,7 @@ function renderSync() {
       ' ', h('button', { type: 'button', class: 'pp-btn pp-small', text: '↻ Sync now', onclick: syncNow })));
   }
   // No team yet (or the name is taken by other keys): name it here; the first sync claims teams/<slug>.
-  if (st.state === 'no-team' || st.state === 'awaiting-approval') {
+  if (st.state === 'no-team' || st.state === 'awaiting-approval' || st.state === 'name-taken') {   // name-taken: a case twin of an existing team (2026-11-29)
     const preview = h('span', { class: 'pp-hint' });
     const nameIn = h('input', { type: 'text', id: 'pp-team-in', class: 'pp-team-in', maxLength: 30, placeholder: 'team name', value: S.profile?.team_name || '' });
     const upd = () => { const s = teamSlugUI(nameIn.value); preview.textContent = s ? `→ branch teams/${s}` : 'letters or digits needed'; claim.disabled = !s; };

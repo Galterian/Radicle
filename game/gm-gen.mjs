@@ -5,7 +5,8 @@
 //   building — a race building (role, stat-buy bank, what it produces) placed in the race's village
 //   monster  — a wild monster (chaosd6.monster/2, 2026-11-25): its creature card (stats, actions, innate effect, deck)
 //              + agenda + temper; balanced by the chaosD6 logic layer (collection rules + the creature power score:
-//              an edit within ±15 % of the card it changes, a new one inside the range of the existing monsters)
+//              an edit within ±15 % of the card it changes, a new one inside the range of the existing monsters —
+//              the power score only warns since 2026-11-29)
 // A draft is a BUNDLE (chaosd6.gm-bundle/1): the new / changed definitions together — the npc + its quests, or the
 // building — plus the village and race definitions they change (the NPC must stand somewhere: a resident of the
 // village, one of its wanderers, or what a building produces). Editing an existing NPC / building = a bundle built from
@@ -190,8 +191,8 @@ export function monsterSystemPrompt({ dir = GAMEMODELS_DIR } = {}) {
     `its stat behind every element must be ≥ ${deckRule().min_stat ?? 10} (≥ ${deckRule().min_stat_delta ?? 15} for a delta-damage effect) — the monster must afford it]}}.`,
     'Life is computed (round(Σstats/10)); do not write it. More actions per round = a weaker card per action: a 4-action',
     'monster has Σ ≈ 50-55, a 1-action one Σ ≈ 65-70.',
-    `BALANCE: the game scores every card (power). A NEW monster must score between ${lo} and ${hi}. A CHANGED monster must stay`,
-    'within ±15 % of the score it had. The existing monsters (pick numbers near a similar one):',
+    `BALANCE: the game scores every card (power). A NEW monster should score between ${lo} and ${hi}; a CHANGED one`,
+    'should stay within ±15 % of the score it had (a note, not a rule: outside it you get a warning). The existing monsters (pick numbers near a similar one):',
     table,
     'To CHANGE an existing monster: keep its id, move each stat by at most ±5, keep actions_per_round as it is, keep',
     `${deckRule().thematic} deck effects; its name, temper, look, tags, rider and innate effect may change.`,
@@ -520,9 +521,11 @@ export function autoFixMonster(b, { m = models(), pick = null } = {}) {
 }
 // The logic layer on the card: the creatures collection + entry rules — only the failures the card it changes does not
 // have already — and the power score (an edit: ±15 % of the base; a new one: inside the existing monsters' range).
+// The power score is INFORMATION only (user 2026-11-29): it goes to warnings, never to problems — it does not block the
+// check, the editor or a proposal; the editor card and the 8B review show it.
 export function monsterBalance(b, { m = models() } = {}) {
   const mo = b.monster, d = mo.card.data;
-  const out = { problems: [], power: null, base_power: null, range: null };
+  const out = { problems: [], warnings: [], power: null, base_power: null, range: null };
   let e;
   try { e = logicEngine(); } catch { return out; }
   const base = b.base_id ? m.monster[b.base_id] : null;
@@ -544,11 +547,11 @@ export function monsterBalance(b, { m = models() } = {}) {
   if (typeof out.power !== 'number') return out;
   if (base) {
     out.base_power = monsterPower(base.card.data);
-    if (typeof out.base_power === 'number' && !e.withinTolerance(out.base_power, out.power)) out.problems.push(`${mo.id}: power ${out.power} is not within ±15 % of ${base.name}'s ${out.base_power} — move the stats / actions back toward it`);
+    if (typeof out.base_power === 'number' && !e.withinTolerance(out.base_power, out.power)) out.warnings.push(`${mo.id}: power ${out.power} is not within ±15 % of ${base.name}'s ${out.base_power} — move the stats / actions back toward it`);
   } else {
     out.range = monsterPowerRange(m);
     const [lo, hi] = out.range;
-    if (out.power < lo || out.power > hi) out.problems.push(`${mo.id}: power ${out.power} is outside the monsters' range ${lo}..${hi} — ${out.power > hi ? 'lower the stats or the actions per round' : 'raise the stats or give it more actions'}`);
+    if (out.power < lo || out.power > hi) out.warnings.push(`${mo.id}: power ${out.power} is outside the monsters' range ${lo}..${hi} — ${out.power > hi ? 'lower the stats or the actions per round' : 'raise the stats or give it more actions'}`);
   }
   return out;
 }
@@ -600,7 +603,8 @@ export function checkBundle(b, { m = models(), assetFile = null } = {}) {
     const counted = problems.some(p => p.includes('deck_effects needs exactly'));   // the clearer line of the same rule
     problems.push(...balance.problems.filter(p => !(counted && p.includes('monster_deck_effects_valid'))));
   }
-  return { ok: !problems.length, verdict: problems.length ? 'reject' : 'ok', problems, check: balance ? { power: balance.power, base_power: balance.base_power, range: balance.range } : null };
+  const warnings = balance?.warnings || [];
+  return { ok: !problems.length, verdict: problems.length ? 'reject' : 'ok', problems, warnings, check: balance ? { power: balance.power, base_power: balance.base_power, range: balance.range, warnings } : null };
 }
 const safeKnown = () => { try { return knownIds(); } catch { return null; } };
 
@@ -693,7 +697,7 @@ export function reviewMessages(b, test = null, { check = null } = {}) {
   const result = !t ? 'not tested in a game yet'
     : `${t.pass ? 'passed' : `failed — ${(t.why || []).join('; ')}`}; ${kind === 'monster' ? `chases ${t.chases ?? 0}, casts ${t.casts ?? 0}, hits ${t.hits ?? 0}, kills ${t.kills ?? 0}${t.monster_died || t.monsterDied ? ', it died' : ''}`
       : kind === 'npc' ? `${t.spawned ? 'spawned' : 'never spawned'}, answered ${t.talks ?? 0} question(s), ${t.agenda ?? 0} agenda step(s), ${t.quests ?? 0} quest(s) handed in` : `village ${t.village ? 'found' : 'not found'}`}; errors ${t.errors ?? 0}, divergences ${t.divergences ?? 0}`;
-  const power = check?.power != null ? `\nCreature power score ${check.power}${check.base_power != null ? ` (the card it changes: ${check.base_power})` : check.range ? ` (existing monsters: ${check.range[0]}–${check.range[1]})` : ''} — information only.` : '';
+  const power = check?.power != null ? `\nCreature power score ${check.power}${check.base_power != null ? ` (the card it changes: ${check.base_power})` : check.range ? ` (existing monsters: ${check.range[0]}–${check.range[1]})` : ''} — information only.${check.warnings?.length ? ` Note: ${check.warnings.join('; ')} (it does not block; say whether it feels too strong or too weak in the fight).` : ''}` : '';
   const lines = (t?.lines || []).slice(0, 30).join('\n');
   const talk = (t?.talk || []).map(c => `Hero: ${c.ask}\n${name}: ${c.answer}`).join('\n');
   const errs = t?.error_lines || t?.errorLines || [];

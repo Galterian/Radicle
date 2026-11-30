@@ -650,6 +650,51 @@ if (haveGit) {
   const PU = await import('../js/profile-ui.js');
   const pu = PU.ratingSummary({ ...RS.ana, verified: false });
   ok(/^Your author rating ★\d+ unverified — 6 votes/.test(pu.text) && /9 votes on proposals not signed by your team's own devices are not counted/.test(pu.why) && /Unverified:/.test(pu.why), `profile line ${JSON.stringify(pu)}`);
+
+  // ==== one canonical team key (user 2026-11-29: names that differ only in capitals must not split or spoof a rating) ====
+  {
+    const A = await import('../profile-auth.mjs');
+    ok(['Moon_Guard', 'moon-guard', ' MOON guard ', 'Moon--Guard!'].every(n => A.teamKey(n) === 'moon-guard') && A.teamKey('MoonGuard') === 'moonguard' && A.teamKey('') === '' && A.teamKey('!!') === '',
+      `teamKey: case-folded, '_' / '-' / spaces one '-' (${A.teamKey('Moon_Guard')})`);
+    ok(A.caseTwins('moon guard', ['Moon-Guard', 'moon-guard', 'Sun']).join() === 'Moon-Guard' && A.caseTwins('Moon-Guard', ['Moon-Guard']).length === 0, 'caseTwins: the other spellings, never the name itself');
+    const dTwo = { id: 'effect_fire_two', version: '1.0.0' }, dThree = { id: 'effect_ana_three', version: '1.0.0' };
+    ge(['update-ref', nsRef(squat.id, 'players/ANA/fire-two'), commitDef(dTwo, { signer: squat })]);   // a squatter writes under ANA with its own key
+    ge(['update-ref', nsRef(anaNode.id, 'players/Ana/three'), commitDef(dThree, { signer: ana1 })]);   // the real team, with a capital
+    const tv = (t) => V.signVote(voters[0].privateKeyPem, { repo: 'chaosD6-Effects', kind: 'effect', ...t, value: 6, comment: '', at: '2026-11-29T11:00:00.000Z' });
+    const vTwo = tv({ branch: 'players/ANA/fire-two', id: dTwo.id, sha256: shaOf(dTwo) }), vThree = tv({ branch: 'players/Ana/three', id: dThree.id, sha256: shaOf(dThree) });
+    ok(V.authorOf(vTwo) === 'ana' && V.authorOf(vThree) === 'ana' && V.authorOf({ branch: 'players/Moon_Guard/x' }) === 'moon-guard', 'authorOf: players/ANA/…, players/Ana/… and players/ana/… are one author');
+    const rk = V.authorRatings([vTwo, vThree]);
+    ok(Object.keys(rk).join() === 'ana' && rk.ana.n === 2, `authorRatings: one entry for ANA + Ana (${Object.keys(rk).join()})`);
+    ok(V.ratingOf('ANA', pfs)?.author === 'ana' && V.ratingOf('a_n_a', pfs)?.author === 'a-n-a', 'ratingOf: the same key (ANA → ana)');
+    let r = P.verifiedVersions({ votes: [vTwo, vThree], ...opts });
+    ok(r.verified.has(vThree.key) && r.why[vTwo.key] === 'foreign' && !r.contested.length, `players/Ana/… verifies against teams/ana's owners, the squatter's players/ANA/… does not (${JSON.stringify(r.why)})`);
+    // an old seed let a case twin teams/ANA into the delegate namespace, owned by the squatter: the key is contested,
+    // its owners are the devices owning BOTH (none) — the twin adds nothing, and nothing counts until it is resolved
+    const twinRef = `refs/namespaces/${deleg.id}/refs/heads/teams/ANA`;
+    team(twinRef, [squat]);
+    r = P.verifiedVersions({ votes: [vTwo, vThree], ...opts });
+    const ri = await P.verifiedVersions({ votes: [vTwo, vThree], ...opts, engine: 'iso' });
+    ok(r.contested.join() === 'ana' && !r.verified.has(vTwo.key) && r.why[vTwo.key] === 'contested' && r.why[vThree.key] === 'contested' && showV(r) === showV(ri),
+      `case twin teams/ANA: contested, the squatter's key never counts (iso = git) ${JSON.stringify(r.why)}`);
+    const mo = P.mergeTeamOwners(new Map([['ana', new Set(['a1', 'a2'])], ['ANA', new Set(['a1', 'sq'])]]));
+    ok(mo.owners.size === 1 && [...mo.owners.get('ana')].join() === 'a1' && mo.contested.has('ana'), 'mergeTeamOwners: twins → the owners of every variant only');
+    gp(['update-ref', '-d', twinRef]);
+
+    // decision 3 (OFF by default): the owners from the OCI Profiles copy — flag CHAOSD6_RATINGS_OWNERS=oci + a cache file
+    r = P.verifiedVersions({ votes: [vTwo, vThree], ...opts, profilesDir: path.join(root, 'none'), seedOwners: new Map([['Ana', new Set([ana1.id])]]) });
+    ok(r.available && r.source === 'oci' && r.verified.has(vThree.key) && r.why[vTwo.key] === 'foreign', `seedOwners (teams/Ana on the seed) → the same verification, source oci ${JSON.stringify(r.why)}`);
+    const envWas = process.env.CHAOSD6_RATINGS_OWNERS;
+    delete process.env.CHAOSD6_RATINGS_OWNERS;
+    ok(P.ratingsOwnersFrom() === 'local' && (await P.refreshSeedOwners({ profileFile: pfs, read: async () => { throw new Error('must not be called'); } })).off === true && !fs.existsSync(P.seedOwnersFile(pfs)), 'flag unset: off, no seed read, no cache');
+    const so = await P.refreshSeedOwners({ profileFile: pfs, force: true, now: opts.now, read: async () => new Map([['ana', new Set([ana1.id, ana2.id])], ['bo', new Set([boDev.id])]]) });
+    ok(so.ok && so.teams === 2 && P.loadSeedOwners(pfs, opts.now)?.get('ana')?.has(ana2.id) && P.loadSeedOwners(pfs, new Date(+opts.now + 7 * 3600_000)) === null, 'refreshSeedOwners → cache file; older than 6 h → ignored');
+    const off = P.collectAll({ ...opts, profilesDir: path.join(root, 'none') });
+    const on = P.collectAll({ ...opts, profilesDir: path.join(root, 'none'), ownersFrom: 'oci' });
+    ok(!off.verification.available && on.verification.available && on.verification.source === 'oci' && on.verification.verified === 2, `collectAll: local without the flag (unverified), the OCI cache with it ${JSON.stringify(on.verification)}`);
+    process.env.CHAOSD6_RATINGS_OWNERS = 'oci';
+    ok(P.ratingsOwnersFrom() === 'oci' && P.collectAll({ ...opts, profilesDir: path.join(root, 'none') }).verification.source === 'oci', 'CHAOSD6_RATINGS_OWNERS=oci turns it on');
+    if (envWas === undefined) delete process.env.CHAOSD6_RATINGS_OWNERS; else process.env.CHAOSD6_RATINGS_OWNERS = envWas;
+  }
   fs.rmSync(root, { recursive: true, force: true });
 }
 function sortedJson(o) { return JSON.stringify(Object.fromEntries(Object.entries(o || {}).sort(([a], [b]) => (a < b ? -1 : 1)))); }

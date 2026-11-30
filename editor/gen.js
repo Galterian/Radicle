@@ -489,7 +489,9 @@ function gmCard(d, { compact = false } = {}) {
           h('span', null, h('b', null, 'Actions '), `${dd.actions_per_round ?? '?'} a round`),
           dd.innate_effect ? h('span', null, h('b', null, 'Innate '), fx(dd.innate_effect)) : null,
           dd.on_action_rider ? h('span', null, h('b', null, 'Rider '), `+${dd.on_action_rider.bonus_damage} damage on ${dd.on_action_rider.action}`) : null,
-          power !== null ? h('span', null, h('b', null, 'Power '), `${power}${d.check?.base_power != null ? ` (was ${d.check.base_power}, ±15 % allowed)` : d.check?.range ? ` (monsters: ${d.check.range[0]}–${d.check.range[1]})` : ''}`) : null)),
+          power !== null ? h('span', null, h('b', null, 'Power '), `${power}${d.check?.base_power != null ? ` (was ${d.check.base_power}, ±15 % advised)` : d.check?.range ? ` (monsters: ${d.check.range[0]}–${d.check.range[1]})` : ''}`) : null),
+        // the power score only informs (user 2026-11-29): a warning on the card, never a block
+        ...(d.check?.warnings || []).map(w => h('div', { class: 'au-hint', style: { color: '#e0b050' } }, `⚠ ${String(w).replace(/^[\w-]+: /, '')} — a warning only, it does not block`))),
       h('div', { class: 'gm-sec' }, h('div', { class: 'gm-sec-k' }, 'Its deck'), h('div', { class: 'gm-rewards' }, ...(dd.deck_effects || []).map(e => h('span', { class: 'gm-reward k-effect' }, fx(e))))));
   }
   if (b.building) {

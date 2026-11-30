@@ -1,0 +1,200 @@
+// Smith charges (user spec 2026-11-29, memory project_smith_charges): a Smith charges one item per category with 20
+// temporary charges (Spears 10) for 1 skill card. Pure and deterministic — the resolver (peer.mjs simulate) reads every
+// unit's state from its snapshot string `charges_json`, the owner applies the outcome records after the action.
+// Never saved in the profile; gone when spent, on death or on leaving the dimension (a new process starts empty).
+//
+// Spending: an Attack spends 1 weapon charge, a Block 1 equipment, a Move 1 special, a Posture 1 perk; Empty Move /
+// Empty Posture spend nothing. The card the player put down counts (r.declared), not a class stance.
+// Passive items (Shield, Heavy armour, Hide in shadows) work while the item holds charges; every drawback holds while
+// the item holds charges (Spears / Katana: also while broken — "no Attack until a blacksmith").
+//
+// State: { s: { weapon|equipment|special|perk: { id, kind, n, max, hits?, blk?, broken? } }, ha, sh, sp, hn, mt, mn, sd }
+//   ha / sh: the turn Heavy armour / Shield last stopped a hit; sp: the turn I sprinted (no Attack / Block that turn);
+//   hn: the action at which a Hammer blow obliges an Empty action; mt / mn: the turn and count of my Moves / Empty Moves;
+//   sd: the cast a Shield already delayed by one action (`<effect_id>:<card_id>`).
+
+export const CHARGE_CATEGORIES = ['weapon', 'equipment', 'special', 'perk'];
+export const CHARGE_SLOT_OF = { A: 'weapon', B: 'equipment', M: 'special', P: 'perk' };
+export const CHARGE_KINDS = {
+  bow: 'weapon', great_axe: 'weapon', spears: 'weapon', hammer: 'weapon', katana: 'weapon',
+  shield: 'equipment', heavy_armour: 'equipment', parry: 'equipment', disarm: 'equipment', sunder: 'equipment',
+  move_behind: 'special', sprint: 'special', squeeze: 'special', hide: 'special', charge: 'special',
+  martial_arts: 'perk', steal: 'perk',
+};
+export const CHARGE_MAX = 20;
+export const STEAL_N = 5;            // Sunder block and the Steal perk take 5 charges (ruling 2026-11-29)
+export const KATANA_CRIT_AT = 3;     // the 3rd successful Attack deals 2
+export const KATANA_BREAK_AT = 3;    // 3 successful enemy blocks break it
+export const CHASE_RANGE = 3;        // "chasing" = moved toward you in the last action, within 3
+
+const int = (x, d = 0) => (Number.isInteger(x) ? x : d);
+export function emptyCharges() { return { s: {}, ha: -1, sh: -1, sp: -1, hn: -1, mt: -1, mn: 0, sd: '' }; }
+export function parseCharges(str) {
+  let o = null;
+  if (str && typeof str === 'object') o = str;
+  else { try { o = JSON.parse(str || 'null'); } catch { o = null; } }
+  const st = emptyCharges();
+  if (!o || typeof o !== 'object') return st;
+  for (const cat of CHARGE_CATEGORIES) {
+    const it = o.s?.[cat];
+    if (!it || typeof it !== 'object' || CHARGE_KINDS[it.kind] !== cat) continue;
+    st.s[cat] = { id: String(it.id || ''), kind: it.kind, n: Math.max(0, int(it.n)), max: Math.max(1, int(it.max, CHARGE_MAX)), ...(it.hits ? { hits: int(it.hits) } : {}), ...(it.blk ? { blk: int(it.blk) } : {}), ...(it.broken ? { broken: 1 } : {}) };
+  }
+  for (const k of ['ha', 'sh', 'sp', 'hn', 'mt']) st[k] = int(o[k], -1);
+  st.mn = Math.max(0, int(o.mn));
+  st.sd = typeof o.sd === 'string' ? o.sd : '';
+  return st;
+}
+// The snapshot string: '' while nothing is charged (no slot, nothing broken).
+export function chargesJson(st) {
+  if (!st || !Object.keys(st.s || {}).length) return '';
+  return JSON.stringify({ s: st.s, ha: st.ha, sh: st.sh, sp: st.sp, hn: st.hn, mt: st.mt, mn: st.mn, sd: st.sd });
+}
+// The item charged in a slot (n > 0), else null.
+export const itemIn = (st, cat) => { const it = st?.s?.[cat]; return it && it.n > 0 ? it : null; };
+export const kindIn = (st, cat) => itemIn(st, cat)?.kind || null;
+export const brokenIn = (st, cat) => !!st?.s?.[cat]?.broken;
+export const movesThisTurn = (st, turn) => (st.mt === turn ? st.mn : 0);
+export const spendSlotOf = (code) => CHARGE_SLOT_OF[code] || null;
+
+// Chasing (2026-11-29 assumption): `from` = where the other unit stood before its last move ({ q, r, a }), `now` its
+// tile, `me` mine; it moved in the action just before `action`, ends within 3 of me and closer than it was.
+export function isChasing(from, now, me, action, dist) {
+  if (!from || !now || !me || from.a !== action - 1) return false;
+  const d = dist(now, me);
+  return d <= CHASE_RANGE && d < dist(from, me);
+}
+export function parseMoveFrom(s) {
+  const m = /^(-?\d+),(-?\d+),(-?\d+)$/.exec(String(s || ''));
+  return m ? { q: Number(m[1]), r: Number(m[2]), a: Number(m[3]) } : null;
+}
+
+// Drawbacks (resolver, before the moves): the reason the played code may not be played, or null. The action is then
+// lost (it resolves as an Empty Posture that emits nothing). ctx: { turn, action, near (an enemy adjacent), chased }.
+export function chargeBan(st, code, ctx) {
+  const w = st.s.weapon, wk = kindIn(st, 'weapon'), ek = kindIn(st, 'equipment'), sk = kindIn(st, 'special'), pk = kindIn(st, 'perk');
+  const threat = ctx.near || ctx.chased;
+  if (st.hn === ctx.action && code !== 'EP' && code !== 'EM') return 'Hammer: after its blow only an Empty Move or Empty Posture';
+  if (code === 'A') {
+    if (w?.broken) return `${w.kind === 'katana' ? 'Katana' : 'Spears'} broken: no Attack until a blacksmith`;
+    if (wk === 'bow' && ctx.near) return 'Bow: no Attack while an enemy is next to you';
+  }
+  if ((code === 'A' || code === 'B') && st.sp === ctx.turn) return 'Sprint: no Attack or Block in the turn you sprinted';
+  if (code === 'M' || code === 'EM') {
+    const mv = movesThisTurn(st, ctx.turn);
+    if (ek === 'heavy_armour' && mv >= (ctx.near ? 1 : 2)) return `Heavy armour: at most ${ctx.near ? '1 Move while an enemy is near' : '2 Moves a turn'}`;
+    if (sk === 'hide' && threat && mv >= 2) return 'Hide in shadows: at most 2 Moves a turn while chased or an enemy is near';
+    if (code === 'EM' && sk === 'move_behind' && ctx.near) return 'Move behind: no Empty Move while an enemy is near';
+    if (code === 'EM' && sk === 'charge' && threat) return 'Charge: no Empty Move while chased or an enemy is near';
+  }
+  if ((code === 'EP' || code === 'EM') && pk === 'martial_arts' && threat) return 'Martial arts: no Empty action while an enemy is near or chasing';
+  return null;
+}
+// The item a unit uses this action: the declared card's slot holds charges (the charge is spent).
+export const usedItem = (st, declared) => { const cat = spendSlotOf(declared); return cat ? itemIn(st, cat) : null; };
+
+// Katana: the attack that would be the 3rd successful one deals 2.
+export const katanaCrit = (it) => !!it && it.kind === 'katana' && int(it.hits) >= KATANA_CRIT_AT - 1;
+// Which slot a Steal takes from: the fullest charged slot (ties: weapon, equipment, special, perk).
+export function stealSlot(st) {
+  let best = null;
+  for (const cat of CHARGE_CATEGORIES) { const it = itemIn(st, cat); if (it && (!best || it.n > st.s[best].n)) best = cat; }
+  return best;
+}
+// Where stolen charges go: the thief when its slot of that category is empty or holds the same item, else the first
+// ally (sorted ids) next to it that qualifies, else nowhere (they are lost).
+export function stealTarget(states, thief, allies, cat, id) {
+  const ok = (u) => { const it = states(u)?.s?.[cat]; return !it || it.n <= 0 || it.id === id; };
+  if (ok(thief)) return thief;
+  return [...allies].sort().find(ok) || null;
+}
+
+// Hex helpers (axial).
+const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+export const hexDist = (a, b) => (Math.abs(a.q - b.q) + Math.abs(a.r - b.r) + Math.abs(a.q + a.r - b.q - b.r)) / 2;
+export const neighbours = (h) => DIRS.map(([dq, dr]) => ({ q: h.q + dq, r: h.r + dr }));
+// Move behind: the enemy's neighbour farthest from where I start, the one nearest the line through us first
+// (ties: q, r).
+export function behindHex(me, foe) {
+  const far = { q: 2 * foe.q - me.q, r: 2 * foe.r - me.r };
+  return neighbours(foe).sort((a, b) => hexDist(b, me) - hexDist(a, me) || hexDist(a, far) - hexDist(b, far) || a.q - b.q || a.r - b.r)[0];
+}
+// Charge: the hex directly beyond the adjacent enemy (my step's direction continued), or null when not adjacent.
+export function pushHex(me, foe) {
+  if (hexDist(me, foe) !== 1) return null;
+  return { q: foe.q + (foe.q - me.q), r: foe.r + (foe.r - me.r) };
+}
+// Squeeze: the hex beyond an occupied one on the way (from → over → beyond), or null.
+export function hopHex(from, over) {
+  if (hexDist(from, over) !== 1) return null;
+  return { q: over.q + (over.q - from.q), r: over.r + (over.r - from.r) };
+}
+// Hide in shadows: a monster sees the hider only in front of it — the hex it faces and that hex's two neighbours next to
+// the monster. `facing` = the monster's last step direction { dq, dr } (null: it sees nobody hiding).
+export function inFrontOf(monster, facing, h) {
+  if (!facing) return false;
+  const f = { q: monster.q + facing.dq, r: monster.r + facing.dr };
+  if (h.q === f.q && h.r === f.r) return true;
+  return hexDist(h, f) === 1 && hexDist(h, monster) === 1;
+}
+
+// The owner applies the outcome records of one action to its own state (pure: returns a new state).
+// rec: { t: spend|hit|crit|blocked|break|take|give|flag|hn|move|sd, cat?, n?, k?, v?, id?, kind?, max? }
+export function applyCharges(st0, recs, { turn, action } = {}) {
+  const st = parseCharges(st0);   // a fresh copy (parseCharges builds new objects)
+  const notes = [];
+  for (const r of recs || []) {
+    const it = r.cat ? st.s[r.cat] : null;
+    switch (r.t) {
+      case 'spend':
+        if (it && it.n > 0) { it.n -= 1; if (it.n === 0 && it.kind === 'spears') { it.broken = 1; notes.push('the Spears are spent — no Attack until a blacksmith'); } }
+        break;
+      case 'hit': if (it) it.hits = int(it.hits) + 1; break;
+      case 'crit': if (it) it.hits = 0; break;
+      case 'blocked':
+        if (it && it.kind === 'katana') { it.blk = int(it.blk) + 1; if (it.blk >= KATANA_BREAK_AT) { it.n = 0; it.broken = 1; notes.push('the Katana breaks — no Attack until a blacksmith'); } }
+        break;
+      case 'break': if (it) { delete st.s[r.cat]; notes.push(`your ${it.kind.replace(/_/g, ' ')} is broken — back to the regular one`); } break;
+      case 'take': if (it) { const k = Math.min(it.n, int(r.n)); it.n -= k; if (it.n <= 0 && !it.broken) delete st.s[r.cat]; notes.push(`${k} charge(s) stolen`); } break;
+      case 'give': {
+        const cur = st.s[r.cat];
+        if (cur && cur.n > 0 && cur.id !== r.id) break;
+        const max = Math.max(1, int(r.max, CHARGE_MAX));
+        if (cur && cur.id === r.id && cur.n > 0) cur.n = Math.min(max, cur.n + int(r.n));
+        else st.s[r.cat] = { id: r.id, kind: r.kind, n: Math.min(max, int(r.n)), max };
+        notes.push(`+${r.n} ${r.kind.replace(/_/g, ' ')} charge(s)`);
+        break;
+      }
+      case 'flag': if (['ha', 'sh', 'sp'].includes(r.k)) st[r.k] = int(r.v, turn); break;
+      case 'hn': st.hn = int(r.v, (action ?? 0) + 1); break;
+      case 'move': if (st.mt !== turn) { st.mt = turn; st.mn = 0; } st.mn += 1; break;
+      case 'sd': st.sd = String(r.v || ''); break;
+      default: break;
+    }
+  }
+  for (const cat of CHARGE_CATEGORIES) { const it = st.s[cat]; if (it && it.n <= 0 && !it.broken) delete st.s[cat]; }
+  return { st, notes };
+}
+// A visit to the Smith: the item fills its category's slot with def.charges (replacing whatever was there).
+export function buyCharge(st0, def) {
+  const st = parseCharges(st0);
+  const cat = CHARGE_KINDS[def.kind];
+  if (!cat || cat !== def.category) return st;
+  const max = Math.max(1, Math.min(CHARGE_MAX, int(def.charges, CHARGE_MAX)));
+  st.s[cat] = { id: def.id, kind: def.kind, n: max, max };
+  return st;
+}
+
+// Small pure pieces the resolver uses (kept here so tools/charges-check.mjs tests exactly what runs).
+export const reachBonus = (kind) => (kind === 'bow' || kind === 'spears' ? 1 : 0);   // +1 range, stacks with Ranged Weapon
+// Which passive item stops this combat hit: Heavy armour the first of the turn (any kind), else the Shield the first
+// ranged one of the turn. `used`: what already stopped a hit of this unit in this action ('ha' / 'sh').
+export function defendStop(st, { ranged, turn, used = new Set() }) {
+  const has = (k) => Object.values(st.s).some(it => it.n > 0 && it.kind === k);
+  if (has('heavy_armour') && st.ha !== turn && !used.has('ha')) return 'ha';
+  if (ranged && has('shield') && st.sh !== turn && !used.has('sh')) return 'sh';
+  return null;
+}
+export const parryHeal = (room, dmg) => (room > 0 && dmg > 0 ? Math.min(room, dmg) : 0);
+// Great Axe: every living unit within 1 of the swinger (ids sorted) — enemies, allies and neutrals alike.
+export const axeTargets = (me, units) => units.filter(u => u.id !== me.id && u.life > 0 && hexDist(u, me) <= 1).map(u => u.id).sort();
