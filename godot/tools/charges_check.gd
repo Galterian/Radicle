@@ -30,5 +30,8 @@ func _init() -> void:
 	ok(CB.badge(ch, "P").is_empty(), "an item with 0 charges (not broken) shows nothing")
 	ok(CB.badge(ch, "EP").is_empty() and CB.badge(ch, "EM").is_empty(), "Empty actions never show a charge")
 	ok(CB.badge(null, "A").is_empty() and CB.badge({}, "A").is_empty(), "no charges message → nothing")
+	var bn := {"EP": "Martial arts: no Empty action while an enemy is near or chasing", "A": "Bow: no Attack while an enemy is next to you"}
+	ok(CB.ban(bn, "A").begins_with("Bow") and CB.ban(bn, "EP").begins_with("Martial"), "a banned card names its reason")
+	ok(CB.ban(bn, "B") == "" and CB.ban(null, "A") == "" and CB.ban({}, "A") == "", "an allowed card / no list → no ban")
 	print("all charge badge checks passed (%d)" % n if fails == 0 else "%d of %d charge badge checks FAILED" % [fails, n])
 	quit(1 if fails else 0)

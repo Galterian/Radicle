@@ -1282,6 +1282,12 @@ func set_hand(hand: Array, chosen: int, locked: bool, targets: Dictionary) -> vo
 		b.disabled = locked
 		var col: Color = CODE_COLORS.get(code, Color("#b58ad6") if is_skill else Color.WHITE)
 		b.modulate = col.lightened(0.35) if i == chosen else col.darkened(0.15)
+		# 2026-11-30: a card a charged item forbids this action — greyed, not clickable, the reason in its tooltip
+		var ban: String = ChargeBadgeScript.ban(_server_hand.get("banned", null), code)
+		if ban != "":
+			b.disabled = true
+			b.tooltip_text = "⛔ Not this action — %s\n\n%s" % [ban, b.tooltip_text]
+			b.modulate = Color(0.55, 0.55, 0.55, 0.6)
 	_lock_btn.disabled = locked
 	_lock_btn.text = "LOCKED" if locked else "LOCK\n[Space]"
 

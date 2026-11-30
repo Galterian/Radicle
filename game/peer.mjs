@@ -77,7 +77,7 @@ import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // 
 import { agendaGoal, questMet } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
 import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile } from './js/village-traps.js';
-import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
+import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
 import { villageWanderers } from './js/villages.js';   // phase D: a test game's walked-home wanderer (trapSeekerTestHome)
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
 import { tileInRing, hexWalkableAt } from './join-plan.mjs';
@@ -2242,7 +2242,7 @@ const sensedTraps = () => {
 // R6 (2026-11-29): the raid line on my HUD (raidHeroTick) and the raid I march in (a villager's raid_id) — here, before
 // any handMsg / snapshot is built.
 let raidStatusLine = '', raidSnapId = '';
-const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), charges: chargesForUI(), ptowers: ptowersForUI(), ...extra });
+const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), charges: chargesForUI(), banned: chargesBannedNow(), ptowers: ptowersForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
 // Phase 4: a class with a `blocked` hook (Necromancer) says why its card cannot be clicked now (null = it can).
@@ -4363,6 +4363,7 @@ async function doPlanningEnd() {
   if (entity.life <= 0) { myLastReveal = null; return; }
   // If this is an NPC (not the player tab's peer), auto-plan via weighted AI.
   if (!IS_HUMAN) { if (prePlan?.action === hg.action) await prePlan.done; else await npcPlan(); }   // S8: planned during the window
+  if (!IS_HUMAN) chargeLegalize();   // 2026-11-30: never a card my charged items forbid this action (planning only)
 
   const { reveal: planned, commitHash, code } = buildPlan(false);
   myLastReveal = planned;
@@ -8252,7 +8253,10 @@ function llmOptions() {
     const spots = near ? [...freeNear].sort((a, b) => hexDistance({ tile_q: a.q, tile_r: a.r }, near) - hexDistance({ tile_q: b.q, tile_r: b.r }, near) || a.q - b.q || a.r - b.r) : freeNear;
     spots.slice(0, 3).forEach((t, i) => opts.push({ label: `Build a barricade ${i === 0 && near ? `between you and ${_nameOf(near)}` : `on free hex ${i + 1} next to you`}`, plan: { code, build: { q: t.q, r: t.r } } }));
   }
-  return opts.slice(0, 9);
+  // 2026-11-30: never offer the model a card my charged items forbid this action (a cast rides on P / EP)
+  const chBan = chargesBannedNow();
+  const okOpts = opts.filter(o => { const c = o.plan?.code || (o.plan?.cast != null ? (has('P') ? 'P' : 'EP') : null); return !c || !chBan[c]; });
+  return (okOpts.length ? okOpts : opts).slice(0, 9);
 }
 // Banter (user 2026-11-23, llm-brain.mjs askBanter): my UI asks for a short funny scene between the units it sees
 // ({kind:'banter', ids}); ONE bulk request writes every line, the answer goes back to my UI only ({kind:'banter',
@@ -8770,6 +8774,49 @@ function chargesWords() {
   return CHARGE_CATEGORIES.map(c => myCharges.s[c]).filter(Boolean).map(it => `${chargeLabel(it)} ${it.broken ? 'broken' : it.n}`).join(', ') || 'none';
 }
 // The hand message's view of my charges: per category the item, charges left and its picture (GameModels card).
+// ---- planning around the charge drawbacks (2026-11-30, swarm-1117) — planning only, the resolver enforces as before ----
+// My ban context from the live snapshots (the resolver judges the frozen view with the same charges.mjs chargeBan):
+// an enemy next to me, an enemy that moved toward me last action within 3.
+function myChargeCtx() {
+  const me = { q: entity.tile.q, r: entity.tile.r }, here = { tile_q: me.q, tile_r: me.r };
+  const foes = npcEnemies().filter(p => Number.isInteger(p.tile_q));
+  return { turn: hg.turn, action: hg.action, near: foes.some(p => hexDistance(here, p) <= 1),
+    chased: foes.some(p => isChasing(parseMoveFrom(p.mv_from), { q: p.tile_q, r: p.tile_r }, me, hg.action, chHexDist)) };
+}
+let chBanMemo = { key: '', at: 0, out: {} };
+function chargesBannedNow() {
+  if (!Object.keys(myCharges?.s || {}).length && myCharges?.hn !== hg.action) return {};
+  if (chBanMemo.key === `${hg.action}` && Date.now() - chBanMemo.at < 1000) return chBanMemo.out;
+  let out = {};
+  try { out = bannedCodes(myCharges, myChargeCtx()); } catch { out = {}; }
+  chBanMemo = { key: `${hg.action}`, at: Date.now(), out };
+  return out;
+}
+// A bot's plan (npcPlan / llmApply picked it): a banned code becomes the first legal fallback (charges.mjs legalPick)
+// I can play; every option banned → the plan stays (the action is lost either way).
+let chLegalSaid = '';
+function chargeLegalize() {
+  const banned = chargesBannedNow();
+  if (!Object.keys(banned).length) return;
+  let code = 'EP';
+  try { code = dryPlan(() => '').code || 'EP'; } catch { return; }
+  if (!banned[code]) return;
+  const idx = (c) => hand.findIndex(x => x?.kind === 'action' && x.code === c);
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const occ = new Set(livePeers().filter(p => p && (p.life ?? 0) > 0 && p.peer_id !== PEER_ID_STRING && Number.isInteger(p.tile_q)).map(p => `${p.tile_q},${p.tile_r}`));
+  const tileTarget = target && typeof target === 'object' && Number.isInteger(target.q) ? target
+    : hexNeighbours(me.q, me.r).find(t => !occ.has(`${t.q},${t.r}`) && !!dimMap?.has(t.q, t.r) && hexWalkableAt(MAP_SEED, t.q, t.r) && !isLabyrinthWallAt(MAP_SEED, t.q, t.r)) || null;
+  const avail = ['A', 'B', 'M', 'P'].filter(c => idx(c) >= 0).concat(tileTarget ? ['EM', 'EP'] : ['EP']);
+  const alt = legalPick(code, avail, banned);
+  const say = (t) => { if (t !== chLegalSaid) { chLegalSaid = t; console.log(`[${PEER_LABEL}] charges plan: ${t}`); } };
+  if (alt === code) { say(`every option is banned this action (${code}: ${banned[code]}; I hold ${avail.join('/')}) — it is lost`); return; }
+  const foe = npcEnemies().filter(p => Number.isInteger(p.tile_q)).sort((a, b) => hexDistance({ tile_q: me.q, tile_r: me.r }, a) - hexDistance({ tile_q: me.q, tile_r: me.r }, b))[0] || null;
+  queuedSkills = []; queuedExtra = null; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false; queuedDestroy = null; queuedBuild = null; queuedSiege = null;
+  if (alt === 'EP') { queued = ['EMPTY']; target = null; }
+  else if (alt === 'EM') { queued = ['EMPTY']; target = tileTarget; }
+  else { queued = [idx(alt)]; target = alt === 'A' ? (foe?.peer_id || null) : alt === 'M' ? (tileTarget || foe?.peer_id || null) : null; }
+  console.log(`[${PEER_LABEL}] charges plan: ${code} is banned (${banned[code]}) — I play ${alt} instead`);
+}
 function chargesForUI() {
   const out = {};
   for (const c of CHARGE_CATEGORIES) {
@@ -12048,6 +12095,9 @@ wss.on('connection', (ws) => {
           s === 'EMPTY' || s === 'EP' || s === 'EM' ||
           (typeof s === 'number' && s >= 0 && s < hand.length && hand[s].kind === 'action')
         );
+        // 2026-11-30: a card my charged items forbid this action is refused (the hand shows why); the resolver enforces anyway
+        const chBan = chargesBannedNow(), pickCode = typeof picks[0] === 'number' ? hand[picks[0]].code : picks[0] === 'EP' || picks[0] === 'EM' ? picks[0] : picks[0] === 'EMPTY' && chBan.EP && chBan.EM ? 'EP' : null;
+        if (pickCode && chBan[pickCode]) { ws.send(JSON.stringify(handMsg({ notice: `⛔ ${pickCode} is forbidden this action — ${chBan[pickCode]}` }))); return; }
         queued = picks;
         const isAct = c => c && c.kind === 'action';
         const primary = typeof picks[0] === 'number' ? picks[0] : null;

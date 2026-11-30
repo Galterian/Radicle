@@ -1109,8 +1109,11 @@ function renderDeck() {
       // phase E: the charged item of this card's category — its picture and charges left (nothing when uncharged)
       const chg = state.charges?.[CHARGE_CAT[code]];
       const chgHtml = chg && (chg.n > 0 || chg.broken) ? `<div class="chg${chg.broken ? ' broken' : ''}" title="${escHtml(`${chg.name}: ${chg.text} — ${chg.drawback}`)}">${chg.pic ? `<img src="${assetUrl(chg.pic)}" alt="">` : ''}<span>${chg.broken ? '✕' : chg.n}</span></div>` : '';
-      setCardHtml(cardDiv, `${chgHtml}<div class="nm">${escHtml(short)}</div><div class="ds">${escHtml(help?.card || '')}</div><div class="cd">${isExtra ? '2nd · ' : ''}${card.card_id.slice(-5)}${n ? ` +${n}✦` : ''}</div>`);
-      slot.title = (help?.full || '') + (chg && (chg.n > 0 || chg.broken) ? `
+      const ban = state.banned?.[code];   // 2026-11-30: forbidden by a charged item this action (peer chargesBannedNow)
+      setCardHtml(cardDiv, `${chgHtml}<div class="nm">${escHtml(short)}</div>${ban ? `<div class="ban">⛔ ${escHtml(ban)}</div>` : `<div class="ds">${escHtml(help?.card || '')}</div>`}<div class="cd">${isExtra ? '2nd · ' : ''}${card.card_id.slice(-5)}${n ? ` +${n}✦` : ''}</div>`);
+      slot.title = (ban ? `⛔ Not this action — ${ban}
+
+` : '') + (help?.full || '') + (chg && (chg.n > 0 || chg.broken) ? `
 
 ⚒ ${chg.name} (${chg.broken ? 'broken' : `${chg.n}/${chg.max} charges`}): ${chg.text}
 Drawback: ${chg.drawback}` : '');
@@ -1124,6 +1127,7 @@ Drawback: ${chg.drawback}` : '');
     slot.classList.toggle('effect', effect);
     slot.classList.toggle('disabled', (skill && !skillUsable(card)) || castLocksOut(card) || (effect && effectLockedOut(card, i)) || inBonusPlan(card));
     slot.classList.toggle('haste-held', inBonusPlan(card));
+    slot.classList.toggle('banned', !!card && card.kind === 'action' && !!state.banned?.[card.code]);
     slot.classList.toggle('queued', !skill && !effect && state.queued[0] === i);
     slot.classList.toggle('queued-extra', isExtra);
     slot.classList.toggle('queued-skill', skillQueued || effectQueued);
@@ -3267,7 +3271,8 @@ function connect() {
         if (m.phylactery_target !== undefined) state.phylacteryTarget = m.phylactery_target || null;
         if (Array.isArray(m.channels)) state.channels = m.channels;
         if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
-        if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
+        if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;
+        if (m.banned && typeof m.banned === 'object') state.banned = m.banned;   // 2026-11-30: codes my charged items forbid this action   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
         if (Array.isArray(m.sensed_traps)) {
           const seen = new Set(state.sensedTraps.map(t => `${t.by}:${t.q},${t.r}:${t.effect_id}`));
           for (const t of m.sensed_traps) if (!seen.has(`${t.by}:${t.q},${t.r}:${t.effect_id}`)) showPeek(`Super Sense: a ${t.name} trap (${t.elements.map(e => e.replace('elem_', '')).join('+')}) lies at (${t.q},${t.r}), laid by ${t.by_name} — it ${t.trigger === 'enter' ? 'springs on whoever steps in' : 'springs when its owner is targeted'}.`);
@@ -4023,6 +4028,9 @@ function queueSlot(key) {
   // back is the archive pile — Possess and Summoning take their creature from there.
   if (card?.kind === 'creature' || card?.kind === 'class') { logUI(`${card.name} does nothing in your hand — click the archive pile, then this card: it goes back to the archive at this resolution${card.kind === 'creature' ? ' (Possess / Summoning take creatures from there)' : ''}`, 'phase'); return; }
   if (inBonusPlan(card)) { logUI('that card is already committed to a bonus round', 'phase'); return; }
+  // 2026-11-30: a card my charged items forbid this action is not queued (the peer refuses it too)
+  if (card?.kind === 'action' && state.banned?.[card.code]) { logUI(`⛔ ${card.code} not this action — ${state.banned[card.code]}`, 'phase'); return; }
+  if (key === 'EMPTY' && state.banned?.EP && state.banned?.EM) { logUI(`⛔ no Empty action this action — ${state.banned.EP}`, 'phase'); return; }
   if (isEffect(card)) {
     const first = state.queuedEffect !== null ? state.hand[state.queuedEffect] : null;
     // Blessing held and clicked: this card goes under it (replaces the old one).

@@ -90,6 +90,23 @@ export function chargeBan(st, code, ctx) {
   if ((code === 'EP' || code === 'EM') && pk === 'martial_arts' && threat) return 'Martial arts: no Empty action while an enemy is near or chasing';
   return null;
 }
+// Planning (2026-11-30, swarm-1117: >2000 actions lost to bans): the codes chargeBan forbids this action — the SAME
+// predicate the resolver uses, so a planner / the hand UI cannot drift from it. → { code: reason } (only banned ones).
+export const PLAN_CODES = ['A', 'B', 'M', 'P', 'EM', 'EP'];
+export function bannedCodes(st, ctx) {
+  const out = {};
+  if (!st?.s) return out;
+  for (const c of PLAN_CODES) { const why = chargeBan(st, c, ctx); if (why) out[c] = why; }
+  return out;
+}
+// What to play instead of a banned `wanted` code: the first legal one of its fallbacks that I can play (`avail`: the
+// codes in my hand plus EM / EP). Every option banned → `wanted` itself (the least bad: the action is lost anyway).
+const FALLBACK = { A: ['B', 'P', 'M', 'EP', 'EM'], B: ['P', 'A', 'EP', 'M', 'EM'], M: ['EM', 'P', 'EP', 'B', 'A'], P: ['EP', 'B', 'A', 'M', 'EM'], EM: ['M', 'EP', 'P', 'B', 'A'], EP: ['P', 'B', 'A', 'M', 'EM'] };
+export function legalPick(wanted, avail, banned) {
+  if (!banned?.[wanted]) return wanted;
+  const can = new Set(avail || []);
+  return (FALLBACK[wanted] || PLAN_CODES).find(c => can.has(c) && !banned[c]) || wanted;
+}
 // The item a unit uses this action: the declared card's slot holds charges (the charge is spent).
 export const usedItem = (st, declared) => { const cat = spendSlotOf(declared); return cat ? itemIn(st, cat) : null; };
 

@@ -21,3 +21,11 @@ static func badge(charges: Variant, code: String) -> Dictionary:
 	var name := String(d.get("name", d.get("kind", "")))
 	var tip := "%s (%s): %s\nDrawback: %s" % [name, "broken" if broken else "%d/%d charges" % [n, int(d.get("max", 20))], String(d.get("text", "")), String(d.get("drawback", ""))]
 	return {"text": "x" if broken else str(n), "pic": String(d.get("pic", "")) if d.get("pic", null) != null else "", "broken": broken, "tip": tip}
+
+
+## 2026-11-30: why the card `code` is forbidden this action (the peer's hand message `banned: { code: reason }`,
+## game/charges.mjs bannedCodes — the resolver's own predicate), "" when it is allowed.
+static func ban(banned: Variant, code: String) -> String:
+	if typeof(banned) != TYPE_DICTIONARY:
+		return ""
+	return String((banned as Dictionary).get(code, ""))

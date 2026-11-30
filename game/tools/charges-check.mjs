@@ -147,5 +147,24 @@ eq('chasing: not when it moved earlier', C.isChasing({ q: 5, r: 0, a: 13 }, { q:
 eq('chasing: not beyond 3', C.isChasing({ q: 6, r: 0, a: 14 }, { q: 4, r: 0 }, { q: 0, r: 0 }, 15, dist), false);
 eq('mv_from parse', C.parseMoveFrom('-3,4,77'), { q: -3, r: 4, a: 77 });
 
+// ---- planning (2026-11-30): bannedCodes is chargeBan over every code; legalPick the fallback ----
+{
+  const ma = with1('perk', 'martial_arts');
+  for (const st of [with1('weapon', 'bow'), ma, with1('equipment', 'heavy_armour'), with1('special', 'charge'), C.emptyCharges()]) for (const cx of [ctx(), ctx({ near: true }), ctx({ chased: true })]) {
+    const b = C.bannedCodes(st, cx);
+    eq(`plan: bannedCodes = chargeBan for every code (${Object.keys(st.s).join(',') || 'none'}, near ${!!cx.near}, chased ${!!cx.chased})`, C.PLAN_CODES.map(c => b[c] || null), C.PLAN_CODES.map(c => C.chargeBan(st, c, cx)));
+  }
+  const bMA = C.bannedCodes(ma, ctx({ near: true }));
+  eq('plan: Martial arts near an enemy bans both Empty actions only', Object.keys(bMA).sort(), ['EM', 'EP']);
+  eq('plan: a banned EP becomes the Posture card', C.legalPick('EP', ['A', 'P', 'EM', 'EP'], bMA), 'P');
+  eq('plan: no Posture card → Block', C.legalPick('EP', ['B', 'M', 'EM', 'EP'], bMA), 'B');
+  eq('plan: a banned EM becomes the Move card', C.legalPick('EM', ['M', 'EM', 'EP'], bMA), 'M');
+  eq('plan: an allowed pick stays', C.legalPick('A', ['A', 'EP'], bMA), 'A');
+  const bHm = C.bannedCodes(hm, ctx({ action: 16 }));
+  eq('plan: Hammer next action — an Attack becomes an Empty action', C.legalPick('A', ['A', 'B', 'P', 'M', 'EM', 'EP'], bHm), 'EP');
+  const both = { ...bHm, EP: 'x', EM: 'y' };
+  eq('plan: every option banned → the wanted one (least bad: lost anyway)', C.legalPick('A', ['A', 'EP', 'EM'], both), 'A');
+  eq('plan: no charges → nothing banned', C.bannedCodes(C.emptyCharges(), ctx({ near: true })), {});
+}
 console.log(fails ? `${fails} of ${n} charge checks FAILED` : `all charge checks passed (${n})`);
 process.exit(fails ? 1 : 0);

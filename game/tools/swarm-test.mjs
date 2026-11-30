@@ -21,6 +21,7 @@ import { EFFECT_RULES } from '../effects.mjs';
 import { loadEffectDefs } from '../effect-engine.mjs';
 import { naturalKind } from '../natural-perms.mjs';
 import { ELEM_STAT } from '../monster-deck.mjs';
+import { legalPick } from '../charges.mjs';   // 2026-11-30: card picks around the Smith charge bans (the peer's hand msg `banned`)
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const launcher = process.argv[2] || 'http://127.0.0.1:7357';
@@ -105,7 +106,21 @@ const agents = [];
 function startAgent(peerId, port, attempt = 0) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
   const a = { peerId, port, ws, map: createKnownMap('0x0', [initialBlock()]), peers: new Map(), me: null, hand: [], rounds: 0, attacks: 0, moves: 0, skillsPlayed: 0, trances: 0, dest: null };
-  const send = o => { try { ws.send(JSON.stringify(o)); } catch {} };
+  // A queued card my charged items forbid this action (hand msg `banned`, the resolver's charges.mjs chargeBan) becomes
+  // the first legal fallback (charges.mjs legalPick) — the peer would refuse it anyway (2026-11-30, swarm-1117)
+  const chargeSafe = (o) => {
+    const bn = a.banned;
+    if (o?.kind !== 'queue' || !bn || !Object.keys(bn).length || !Array.isArray(o.slots) || !o.slots.length) return o;
+    const s0 = o.slots[0], code = typeof s0 === 'number' ? a.hand[s0]?.code : s0 === 'EMPTY' ? (bn.EP && bn.EM ? 'EP' : null) : s0;
+    if (!code || !bn[code]) return o;
+    const idx = (c) => a.hand.findIndex(x => x && x.kind === 'action' && x.code === c);
+    const alt = legalPick(code, ['A', 'B', 'M', 'P'].filter(c => idx(c) >= 0).concat(['EM', 'EP']), bn);
+    if (alt === code) return o;
+    a.banAvoided = (a.banAvoided || 0) + 1;
+    if (a.banAvoided <= 3 || a.banAvoided % 20 === 0) console.log(`[swarm] ${peerId.slice(0, 14)} charge ban: ${code} forbidden (${String(bn[code]).slice(0, 60)}) → ${alt} (${a.banAvoided})`);
+    return { kind: 'queue', slots: [alt === 'EM' || alt === 'EP' ? 'EMPTY' : idx(alt)], skills: [] };
+  };
+  const send = o => { try { ws.send(JSON.stringify(chargeSafe(o))); } catch {} };
   ws.addEventListener('open', () => send({ kind: 'bot_driver' }));   // Phase C: no player watches this hero (its talks stay templates)
   ws.onclose = () => { if (!a.me && attempt < 10) setTimeout(() => startAgent(peerId, port, attempt + 1), 2000); };
   const isAction = c => !!c && c.kind === 'action';
@@ -549,7 +564,7 @@ function startAgent(peerId, port, attempt = 0) {
     const m = JSON.parse(e.data);
     if (m.kind === 'hello') { a.me = m.peer_id; a.hand = m.hand || []; if (m.map) { a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); } for (const p of m.peers || []) a.peers.set(p.peer_id, p); log(`  ${peerId} hello: map ${a.map.size()} hexes / ${a.map.blockCount()} blocks`); }
     if (m.kind === 'map') { if (m.map.seed !== a.map.seed) a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); }
-    if (m.kind === 'hand') { if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
+    if (m.kind === 'hand') { if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.banned && typeof m.banned === 'object') a.banned = m.banned; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
     if (m.kind === 'talk' && m.who === 'hero' && m.npc === a.parleyWith) {   // Phase C: one parley topic, then done
       // the first menu comes before their node told us its archive (p_trade "asking…"): ask again, up to 3 times
       const waiting = (m.topics || []).some(t => t.id === 'p_trade' && /^asking/.test(t.disabled || ''));
