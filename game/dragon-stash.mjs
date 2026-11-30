@@ -14,7 +14,7 @@
 // my characters at once): the earliest (at, author, key) wins; the other gives its card back when it settles.
 //
 // Write-ahead (like the Phase C trades, profile.mjs): character.stash_pending = [{ op: 'deposit'|'withdraw', dep, v,
-// card, state, at, act? }], character.stash_done = dep ids finished (last 200). Each step is one profile write:
+// card, state, at, act? }], character.stash_done = 'd:<dep>' / 'w:<dep>' finished (last 200; my own deposit may come back to me). Each step is one profile write:
 //   deposit:  begin (card held: trade_hold 'ds:<dep>', 'reserved') → edit published → apply (card out, done)
 //   withdraw: begin ('claimed') → edit published → apply (card in, still held, 'held') → settle after
 //             STASH_SETTLE_ACTIONS (hold off, done) or lose (another withdraw won: the card goes again, done)
@@ -119,18 +119,20 @@ export function stashFor(units, v, keyId, st = stashState(units, v)) {
 }
 
 // ---- the write-ahead steps on a character object (profile.mjs characterOf, or a profile-less game's memory copy) ----
-const recOf = (c, dep) => (Array.isArray(c?.stash_pending) ? c.stash_pending : []).find(r => r.dep === dep) || null;
-const drop = (c, dep) => { c.stash_pending = (c.stash_pending || []).filter(r => r.dep !== dep); };
-const done = (c, dep) => { const a = Array.isArray(c.stash_done) ? c.stash_done : []; if (!a.includes(dep)) a.push(dep); if (a.length > STASH_KEEP) a.splice(0, a.length - STASH_KEEP); c.stash_done = a; };
+// one record / done mark per (op, dep): my own deposit may come back to me (the same dep id, the other op)
+const recOf = (c, dep, op) => (Array.isArray(c?.stash_pending) ? c.stash_pending : []).find(r => r.dep === dep && r.op === op) || null;
+const drop = (c, dep, op) => { c.stash_pending = (c.stash_pending || []).filter(r => !(r.dep === dep && r.op === op)); };
+const doneKey = (dep, op) => `${op === 'withdraw' ? 'w' : 'd'}:${dep}`;
+const done = (c, dep, op) => { const a = Array.isArray(c.stash_done) ? c.stash_done : []; const k = doneKey(dep, op); if (!a.includes(k)) a.push(k); if (a.length > STASH_KEEP) a.splice(0, a.length - STASH_KEEP); c.stash_done = a; };
 const uid = () => `ds_${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
 export const stashPendingOf = (c) => (Array.isArray(c?.stash_pending) ? c.stash_pending : []);
-export const stashDoneOf = (c, dep) => !!c?.stash_done?.includes(dep);
+export const stashDoneOf = (c, dep, op = 'deposit') => !!c?.stash_done?.includes(doneKey(dep, op));
 /** Deposit step 1: hold the card. → { ok, dup?, rec?, why? } */
 export function depositBeginOn(c, { dep, nonce, v, card, act = 0, at = new Date().toISOString() }) {
   if (!c || !DEP_RE.test(String(dep)) || !v) return { ok: false, why: 'bad deposit' };
-  const old = recOf(c, dep);
+  const old = recOf(c, dep, 'deposit');
   if (old) return { ok: true, dup: true, rec: old };
-  if (stashDoneOf(c, dep)) return { ok: false, why: 'that deposit is done' };
+  if (stashDoneOf(c, dep, 'deposit')) return { ok: false, why: 'that deposit is done' };
   const k = stashCard(card);
   const x = k && (c.cards || []).find(y => y.where === 'archive' && !y.trade_hold && sameStashCard(y, k));
   if (!x) return { ok: false, why: 'the card is no longer free in the archive' };
@@ -141,35 +143,35 @@ export function depositBeginOn(c, { dep, nonce, v, card, act = 0, at = new Date(
 }
 /** Deposit step 3 (its edit is out): the held card leaves the archive. → { ok, dup?, gave?, why? } */
 export function depositApplyOn(c, dep) {
-  const r = recOf(c, dep);
-  if (!r) return stashDoneOf(c, dep) ? { ok: true, dup: true } : { ok: false, why: 'no such deposit' };
+  const r = recOf(c, dep, 'deposit');
+  if (!r) return stashDoneOf(c, dep, 'deposit') ? { ok: true, dup: true } : { ok: false, why: 'no such deposit' };
   const i = (c.cards || []).findIndex(y => y.trade_hold === holdOf(dep));
   const gave = i >= 0 ? c.cards.splice(i, 1)[0] : null;
-  drop(c, dep); done(c, dep);
+  drop(c, dep, 'deposit'); done(c, dep, 'deposit');
   return { ok: true, gave: gave ? stashCard(gave) : null };
 }
 /** A deposit that never went out (no identity): the card is free again. */
 export function depositCancelOn(c, dep) {
-  const r = recOf(c, dep);
-  if (!r || r.op !== 'deposit') return { ok: !!stashDoneOf(c, dep), dup: true };
+  const r = recOf(c, dep, 'deposit');
+  if (!r) return { ok: !!stashDoneOf(c, dep, 'deposit'), dup: true };
   for (const y of c.cards || []) if (y.trade_hold === holdOf(dep)) delete y.trade_hold;
-  drop(c, dep);
+  drop(c, dep, 'deposit');
   return { ok: true };
 }
 /** Withdraw step 1: the claim is written before its edit goes out. */
 export function withdrawBeginOn(c, { dep, v, card, act = 0, at = new Date().toISOString() }) {
   if (!c || !DEP_RE.test(String(dep)) || !v || !stashCard(card)) return { ok: false, why: 'bad withdraw' };
-  const old = recOf(c, dep);
+  const old = recOf(c, dep, 'withdraw');
   if (old) return { ok: true, dup: true, rec: old };
-  if (stashDoneOf(c, dep)) return { ok: false, why: 'already withdrawn' };
+  if (stashDoneOf(c, dep, 'withdraw')) return { ok: false, why: 'already withdrawn' };
   const rec = { op: 'withdraw', dep, v, card: { ...stashCard(card), ...(card.met ? { met: true } : {}), ...(card.custom ? { custom: true } : {}) }, state: 'claimed', at, act };
   (c.stash_pending ||= []).push(rec);
   return { ok: true, rec };
 }
 /** Withdraw step 3 (its edit is out): the card enters the archive, held until it settles. */
 export function withdrawApplyOn(c, dep, { from = 'dragon stash', act = 0 } = {}) {
-  const r = recOf(c, dep);
-  if (!r) return stashDoneOf(c, dep) ? { ok: true, dup: true } : { ok: false, why: 'no such withdraw' };
+  const r = recOf(c, dep, 'withdraw');
+  if (!r) return stashDoneOf(c, dep, 'withdraw') ? { ok: true, dup: true } : { ok: false, why: 'no such withdraw' };
   if (r.state === 'held') return { ok: true, dup: true };
   const k = r.card;
   const x = { uid: uid(), kind: k.kind, id: k.id, where: 'archive', from: String(from).slice(0, 60), new: true, stashed: true, taken_at: new Date().toISOString(), trade_hold: holdOf(dep) };
@@ -182,20 +184,20 @@ export function withdrawApplyOn(c, dep, { from = 'dragon stash', act = 0 } = {})
 }
 /** My withdraw won: the card is free. */
 export function withdrawSettleOn(c, dep) {
-  const r = recOf(c, dep);
-  if (!r) return stashDoneOf(c, dep) ? { ok: true, dup: true } : { ok: false, why: 'no such withdraw' };
+  const r = recOf(c, dep, 'withdraw');
+  if (!r) return stashDoneOf(c, dep, 'withdraw') ? { ok: true, dup: true } : { ok: false, why: 'no such withdraw' };
   if (r.state !== 'held') return { ok: false, why: 'not applied yet' };
   for (const y of c.cards || []) if (y.trade_hold === holdOf(dep)) delete y.trade_hold;
-  drop(c, dep); done(c, dep);
+  drop(c, dep, 'withdraw'); done(c, dep, 'withdraw');
   return { ok: true };
 }
 /** Another withdraw of that deposit won (or the deposit is gone): my copy goes again. */
 export function withdrawLoseOn(c, dep) {
-  const r = recOf(c, dep);
+  const r = recOf(c, dep, 'withdraw');
   if (!r) return { ok: true, dup: true };
   const i = (c.cards || []).findIndex(y => y.trade_hold === holdOf(dep));
   const removed = i >= 0 ? c.cards.splice(i, 1)[0] : null;
-  drop(c, dep); done(c, dep);
+  drop(c, dep, 'withdraw'); done(c, dep, 'withdraw');
   return { ok: true, removed: removed ? stashCard(removed) : null };
 }
 

@@ -95,19 +95,25 @@ export const usedItem = (st, declared) => { const cat = spendSlotOf(declared); r
 
 // Katana: the attack that would be the 3rd successful one deals 2.
 export const katanaCrit = (it) => !!it && it.kind === 'katana' && int(it.hits) >= KATANA_CRIT_AT - 1;
-// Which slot a Steal takes from: the fullest charged slot (ties: weapon, equipment, special, perk).
-export function stealSlot(st) {
-  let best = null;
-  for (const cat of CHARGE_CATEGORIES) { const it = itemIn(st, cat); if (it && (!best || it.n > st.s[best].n)) best = cat; }
-  return best;
+// Which slot a Steal takes from (user ruling 2026-11-30): a RANDOM one of the victim's charged categories (weapon,
+// equipment, special, perk — a broken or empty slot is not charged), picked from a seeded hash (`sha(salt)`, the
+// action's reveal salt) so every peer picks the same; null when nothing is charged.
+export function stealSlot(st, sha, salt) {
+  const cats = CHARGE_CATEGORIES.filter(cat => { const it = itemIn(st, cat); return !!it && it.n > 0; });
+  if (!cats.length) return null;
+  return cats[parseInt(sha(`steal:${salt}`).slice(0, 8), 16) % cats.length];
 }
-// Where stolen charges go: the thief when its slot of that category is empty or holds the same item, else the first
-// ally (sorted ids) next to it that qualifies, else nowhere (they are lost).
-export function stealTarget(states, thief, allies, cat, id) {
-  const ok = (u) => { const it = states(u)?.s?.[cat]; return !it || it.n <= 0 || it.id === id; };
-  if (ok(thief)) return thief;
-  return [...allies].sort().find(ok) || null;
+// What stolen charges become (ruling 2026-11-30, Steal 4b and Sunder 2e alike): charges of the thief's OWN item in that
+// category (steal 5 Hammer → my Katana +5), capped at its full count (20, Spears 10 — the excess is lost); when the
+// thief's slot is empty (or its item broken) it gets the victim's item itself with those charges.
+// → { id, kind, max, own } for the 'give' record.
+export function stealTarget(thiefSt, cat, victimItem) {
+  const mine = itemIn(thiefSt, cat);
+  if (mine && mine.n > 0) return { id: mine.id, kind: mine.kind, max: mine.max || CHARGE_MAX, own: true };
+  return { id: victimItem.id, kind: victimItem.kind, max: victimItem.max || CHARGE_MAX, own: false };
 }
+// How many of `n` given charges land (the item's cap): `cur` = the thief's item now (or null).
+export const stealLands = (cur, n, max) => Math.max(0, Math.min(int(n), (max || CHARGE_MAX) - (cur && cur.n > 0 ? int(cur.n) : 0)));
 
 // Hex helpers (axial).
 const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];

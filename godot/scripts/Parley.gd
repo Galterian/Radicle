@@ -24,6 +24,12 @@ var _card_box: VBoxContainer = null
 var _pop: PanelContainer = null
 var _pop_box: VBoxContainer = null
 var _refresh_t := 0.0
+## The village Dragon's stash (2026-11-30, main.js stashPopup): a talk message with `stash` {mode, v, village, dragon,
+## cards:[{dep?, kind, id, name, card}]} opens the list; a click sends {kind:'stash_move', npc, op, card | dep}.
+var stash: Dictionary = {}         # the open stash popup's list ({} = closed)
+var stash_npc := ""
+var _stash: PanelContainer = null
+var _stash_box: VBoxContainer = null
 
 
 func _ready() -> void:
@@ -47,6 +53,15 @@ func _ready() -> void:
 	add_child(_pop)
 	_pop_box = VBoxContainer.new()
 	_pop.add_child(_pop_box)
+	_stash = PanelContainer.new()
+	_stash.name = "StashPopup"
+	_stash.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_stash.custom_minimum_size = Vector2(CARD_W, 0)
+	_stash.add_theme_stylebox_override("panel", _box(Color(0.06, 0.07, 0.12, 0.96), Color(1.0, 0.84, 0.43)))
+	_stash.visible = false
+	add_child(_stash)
+	_stash_box = VBoxContainer.new()
+	_stash.add_child(_stash_box)
 	relayout(Vector2(1600, 1000), false, 0.0)
 	set_process(true)
 
@@ -61,6 +76,9 @@ func relayout(vp: Vector2, mobile: bool, _safe_bottom: float) -> void:
 	_pop.custom_minimum_size = Vector2(pw, 0)
 	_pop.offset_left = -pw * 0.5
 	_pop.offset_top = 24.0 if mobile else 64.0
+	_stash.custom_minimum_size = Vector2(cw, 0)
+	_stash.offset_left = -cw - 10
+	_stash.offset_top = 110.0 if mobile else 80.0
 
 
 func _process(dt: float) -> void:
@@ -168,9 +186,36 @@ func reply(id: String, yes: bool) -> void:
 	_render_pop()
 
 
+## A click on a card of the stash popup: one move; the peer's answer re-draws the list.
+func stash_move(i: int) -> void:
+	var cards: Array = stash.get("cards", []) if typeof(stash.get("cards", null)) == TYPE_ARRAY else []
+	if stash_npc == "" or i < 0 or i >= cards.size() or typeof(cards[i]) != TYPE_DICTIONARY:
+		return
+	var c: Dictionary = cards[i]
+	if _s(stash, "mode") == "withdraw":
+		send_requested.emit("stash_move", {"npc": stash_npc, "op": "withdraw", "dep": _s(c, "dep")})
+	else:
+		send_requested.emit("stash_move", {"npc": stash_npc, "op": "deposit", "card": c.get("card", {})})
+	log_requested.emit("dragon stash: %s %s" % ["withdraw" if _s(stash, "mode") == "withdraw" else "deposit", _s(c, "name") if _s(c, "name") != "" else _s(c, "id")])
+	stash["busy"] = true
+	_render_stash()
+
+
+func close_stash() -> void:
+	stash = {}
+	stash_npc = ""
+	_stash.visible = false
+
+
 func on_message(m: Dictionary) -> void:
 	match _s(m, "kind"):
 		"talk":
+			if typeof(m.get("stash", null)) == TYPE_DICTIONARY:
+				stash = (m["stash"] as Dictionary).duplicate(true)
+				stash_npc = _s(m, "npc")
+				var sa: Variant = m.get("answer", null)
+				stash["answer"] = _s(sa, "text") if typeof(sa) == TYPE_DICTIONARY and (_s(sa, "topic") == "stash_in" or _s(sa, "topic") == "stash_out") else ""
+				_render_stash()
 			if _s(m, "npc") != talk_npc or talk_npc == "":
 				return
 			var keep: Variant = talk.get("answer", null)
@@ -265,6 +310,45 @@ func _render_pop() -> void:
 			b.pressed.connect(func(): reply(id, yes))
 			row.add_child(b)
 		_pop_box.add_child(row)
+
+
+func _render_stash() -> void:
+	for c in _stash_box.get_children():
+		c.queue_free()
+	_stash.visible = stash_npc != ""
+	if stash_npc == "":
+		return
+	var row := HBoxContainer.new()
+	var head := _lbl("%s of %s — %s" % [_s(stash, "dragon") if _s(stash, "dragon") != "" else "The Dragon", _s(stash, "village") if _s(stash, "village") != "" else "the village",
+		"Withdraw from dragon stash:" if _s(stash, "mode") == "withdraw" else "Depose to dragon stash:"], 13, Color(1.0, 0.93, 0.75), true)
+	head.set_meta("stash_head", true)
+	row.add_child(head)
+	var x := Button.new()
+	x.text = "X"
+	x.set_meta("stash_close", true)
+	x.pressed.connect(close_stash)
+	row.add_child(x)
+	_stash_box.add_child(row)
+	if _s(stash, "answer") != "":
+		var a := _lbl(_s(stash, "answer"), 12, Color(1.0, 0.84, 0.43), true)
+		a.set_meta("stash_answer", true)
+		_stash_box.add_child(a)
+	var cards: Array = stash.get("cards", []) if typeof(stash.get("cards", null)) == TYPE_ARRAY else []
+	if cards.is_empty():
+		_stash_box.add_child(_lbl("Nothing of yours is kept here." if _s(stash, "mode") == "withdraw" else "No free card in your archive.", 12, Color(0.6, 0.64, 0.72)))
+	for i in cards.size():
+		var c: Variant = cards[i]
+		if typeof(c) != TYPE_DICTIONARY:
+			continue
+		var b := Button.new()
+		b.text = "%s %s" % ["*" if _s(c, "kind") == "skill" else "o", _s(c, "name") if _s(c, "name") != "" else _s(c, "id")]
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.add_theme_font_size_override("font_size", 12)
+		b.disabled = bool(stash.get("busy", false))
+		b.set_meta("stash_card", i)
+		var idx: int = i
+		b.pressed.connect(func(): stash_move(idx))
+		_stash_box.add_child(b)
 
 
 static func _box(bg: Color, border: Color) -> StyleBoxFlat:

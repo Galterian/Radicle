@@ -47,6 +47,9 @@ var _slot_code: Array[Label] = []
 var _slot_name: Array[Label] = []
 var _slot_desc: Array[Label] = []
 var _slot_icon: Array[TextureRect] = []    # real skill-card icon when the slot holds a skill_* id
+var _slot_chg: Array[PanelContainer] = []  # phase E: the charged item badge (picture + charges left), top right
+var _slot_chg_pic: Array[TextureRect] = []
+var _slot_chg_lbl: Array[Label] = []
 var _lock_btn: Button
 var _class_ability_btn: Button = null
 var _log: RichTextLabel
@@ -175,6 +178,7 @@ var _root: Control = null
 ## the peer's messages (on_message) and sends what it asks for (send_requested).
 const ProposalVotesScript := preload("res://scripts/ProposalVotes.gd")   # preload: no class-cache dependency
 var pv: ProposalVotesScript = null
+const ChargeBadgeScript := preload("res://scripts/ChargeBadge.gd")   # phase E: the Smith charge over an action card
 const ParleyScript := preload("res://scripts/Parley.gd")   # Phase C talk card: my followers' commands, friendly heroes' parley
 var parley: ParleyScript = null
 # How many pixels of extra bottom padding to add on Android so the hand bar
@@ -330,6 +334,28 @@ func _ready() -> void:
 		stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		stack.add_theme_constant_override("separation", 0)
 		b.add_child(stack)
+		# phase E: the Smith charge badge — anchored to the slot's top-right corner (anchors, not .position)
+		var cb := PanelContainer.new()
+		cb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		cb.offset_left = -46; cb.offset_right = -2; cb.offset_top = 2; cb.offset_bottom = 22
+		cb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cb.add_theme_stylebox_override("panel", _box(Color(0.04, 0.05, 0.07, 0.85)))
+		cb.visible = false
+		var cbr := HBoxContainer.new()
+		cbr.add_theme_constant_override("separation", 2)
+		cbr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cb.add_child(cbr)
+		var cpic := TextureRect.new()
+		cpic.custom_minimum_size = Vector2(18, 18)
+		cpic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		cpic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		cpic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cbr.add_child(cpic)
+		var clb := _label("", 11, Color(0.95, 0.83, 0.55))
+		clb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cbr.add_child(clb)
+		b.add_child(cb)
+		_slot_chg.append(cb); _slot_chg_pic.append(cpic); _slot_chg_lbl.append(clb)
 		# Real skill-card icon (from data/skills.json resources.sprites.icon). Hidden
 		# unless the slot carries a skill_* id and the texture loaded.
 		var si := TextureRect.new()
@@ -1198,6 +1224,7 @@ func set_hand(hand: Array, chosen: int, locked: bool, targets: Dictionary) -> vo
 	for i in range(_slots.size()):
 		var b := _slots[i]
 		if i >= hand.size():
+			_set_charge_badge(i, "")
 			_slot_code[i].text = "-"
 			_slot_name[i].text = ""
 			_slot_desc[i].text = ""
@@ -1251,11 +1278,28 @@ func set_hand(hand: Array, chosen: int, locked: bool, targets: Dictionary) -> vo
 			short = code
 		_slot_desc[i].text = short
 		b.tooltip_text = full
+		_set_charge_badge(i, code)
 		b.disabled = locked
 		var col: Color = CODE_COLORS.get(code, Color("#b58ad6") if is_skill else Color.WHITE)
 		b.modulate = col.lightened(0.35) if i == chosen else col.darkened(0.15)
 	_lock_btn.disabled = locked
 	_lock_btn.text = "LOCKED" if locked else "LOCK\n[Space]"
+
+
+## phase E: the charged item over an Attack / Block / Move / Posture slot (ChargeBadge.gd; nothing when uncharged).
+func _set_charge_badge(i: int, code: String) -> void:
+	if i >= _slot_chg.size():
+		return
+	var bd: Dictionary = ChargeBadgeScript.badge(_server_hand.get("charges", null), code)
+	_slot_chg[i].visible = not bd.is_empty()
+	if bd.is_empty():
+		return
+	_slot_chg_lbl[i].text = String(bd.get("text", ""))
+	_slot_chg_lbl[i].add_theme_color_override("font_color", Color(1, 0.35, 0.35) if bool(bd.get("broken", false)) else Color(0.95, 0.83, 0.55))
+	var pic := String(bd.get("pic", ""))
+	_slot_chg_pic[i].texture = Assets.load_texture(pic) if pic != "" else null
+	_slot_chg_pic[i].visible = _slot_chg_pic[i].texture != null
+	_slots[i].tooltip_text += "\n\n" + String(bd.get("tip", ""))
 
 
 ## Show the object info card for a map feature / scatter / landmark on hex `h`.

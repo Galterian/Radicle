@@ -2315,7 +2315,10 @@ function objectAtBase(q, r) {
   const den = dg && denAt(seed, q, r);
   const denNote = den ? `\n\n${denCardText(seed, den, allWorldEdits(), (g) => state.entities.find(p => p.peer_id === `peer:${g.label}`)?.name || '')}` : '';
   const towerNote = o.tower && o.village ? `\n\nTower now: ${towerHp(allWorldEdits(), q, r)}/${TOWER_HP} HP (each stone 1 damage, range ${TOWER_RANGE}; at 0 HP it falls — the builder mends it, at full HP).` : '';
-  return { ...o, kind, desc: `${o.village ? `${desc}${villageCardText(o, broken)}` : desc}${towerNote}${denNote}`, q, r, fortress: fz && !broken ? fz : null };
+  // a hired Builder's tower (2026-11-30, peer.mjs ptowersForUI): whose, its element, its HP, my slots
+  const pt = o.bonus?.tower ? (state.ptowers || []).find(t => t.q === q && t.r === r) : null;
+  const ptNote = pt ? `\n\nTower of ${pt.elem_name} · ${pt.mine ? 'yours' : pt.owner_name || 'a hero\'s'} · ${pt.hp}/${pt.hp_max} HP · shoots range ${pt.range}${pt.mine ? ` · your towers ${pt.my_count}/${pt.max}` : ''}.` : '';
+  return { ...o, kind, desc: `${o.village ? `${desc}${villageCardText(o, broken)}` : desc}${towerNote}${ptNote}${denNote}`, q, r, fortress: fz && !broken ? fz : null, ...(pt ? { ptower: pt } : {}) };
 }
 // A village building's card (chaosD6-GameModels): whose village it is, what it makes, and — on the centre (the
 // relationship building) — my standing, the thresholds and the open quests with who gives them.
@@ -2504,6 +2507,37 @@ function tradeMarksFrom(list) {
   for (const p of list || []) if (p?.trade_mark_json) { try { tradeMarkShow(p.peer_id, JSON.parse(p.trade_mark_json)); } catch { /* not a mark */ } }
 }
 function parleyDone(id) { document.querySelector(`.parley-ask[data-id="${CSS.escape(String(id || ''))}"]`)?.remove(); }
+// The village Dragon's stash (user 2026-11-30, peer.mjs stashMove): "Depose to dragon stash:" lists my free archive
+// cards, "Withdraw from dragon stash:" what my profile keeps with this Dragon. Click a card = move it; my peer answers
+// with the talk card and the list again (the popup refreshes). ✕ closes it.
+function stashPopup(m) {
+  const s = m.stash;
+  let box = document.getElementById('stash-popup');
+  if (!box) { box = document.createElement('div'); box.id = 'stash-popup'; box.className = 'parley-ask stash-popup'; document.body.appendChild(box); }
+  box.dataset.npc = m.npc; box.dataset.mode = s.mode;
+  box.innerHTML = '';
+  const head = document.createElement('div'); head.className = 'parley-text';
+  head.textContent = `🐉 ${s.dragon || 'The Dragon'} of ${s.village || 'the village'} — ${s.mode === 'withdraw' ? 'Withdraw from dragon stash:' : 'Depose to dragon stash:'}`;
+  const close = document.createElement('button'); close.type = 'button'; close.className = 'parley-no stash-close'; close.textContent = '✕'; close.title = 'close';
+  close.onclick = (ev) => { ev.stopPropagation(); box.remove(); };
+  head.prepend(close);
+  box.appendChild(head);
+  if (m.answer?.text && (m.answer.topic === 'stash_in' || m.answer.topic === 'stash_out')) { const a = document.createElement('div'); a.className = 'stash-answer'; a.textContent = m.answer.text; box.appendChild(a); }
+  const list = document.createElement('div'); list.className = 'stash-list';
+  if (!s.cards?.length) { const e = document.createElement('div'); e.className = 'stash-empty'; e.textContent = s.mode === 'withdraw' ? 'Nothing of yours is kept here.' : 'No free card in your archive.'; list.appendChild(e); }
+  for (const c of s.cards || []) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'parley-yes stash-card';
+    b.textContent = `${c.kind === 'skill' ? '✦' : '◆'} ${c.name || c.id}`; b.title = `${c.kind} ${c.id}${c.card?.ref ? ' (proposal card)' : ''}`;
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      for (const x of list.querySelectorAll('button')) x.disabled = true;   // one move per click; the answer re-draws the list
+      send(s.mode === 'withdraw' ? { kind: 'stash_move', npc: m.npc, op: 'withdraw', dep: c.dep } : { kind: 'stash_move', npc: m.npc, op: 'deposit', card: c.card });
+      logUI(`🐉 ${s.mode === 'withdraw' ? 'withdraw' : 'deposit'}: ${c.name || c.id}`, 'phase');
+    };
+    list.appendChild(b);
+  }
+  box.appendChild(list);
+}
 // Live cards (user 2026-11-24: "my Ivoryglade Tree of Gold relationship should be tracked once I click on the
 // building. Live data."): an open card re-reads its object (relationship, quests, bank) or its villager every 2 s.
 setInterval(() => {
@@ -2530,7 +2564,7 @@ function showObjectCard(obj, clientX, clientY, keepPos = false) {
   card.querySelector('.oc-name').textContent = obj.label || obj.kind;
   card.querySelector('.oc-kind').textContent = obj.obstacle
     ? `${obj.kind}${obj.owner_short ? ` · ${obj.mine ? 'yours' : obj.owner_name || obj.owner_short}` : ''}`
-    : `${obj.tower ? 'tower' : obj.kind}${obj.family ? ` · ${obj.family}` : ''}${obj.biome ? ` · ${obj.biome}` : ''}`;   // a village tower stays kind 'wall' for the rules
+    : `${obj.tower || obj.ptower ? 'tower' : obj.kind}${obj.ptower ? ` · ${obj.ptower.elem_name} · ${obj.ptower.mine ? 'yours' : obj.ptower.owner_name}` : ''}${obj.family ? ` · ${obj.family}` : ''}${obj.biome ? ` · ${obj.biome}` : ''}`;   // a village tower stays kind 'wall' for the rules
   // Stat pills: for an obstacle, show the element it answers to and the hp
   // threshold needed to destroy it outright. For anything else, hide the row.
   const statsEl = card.querySelector('.oc-stats');
@@ -2554,7 +2588,7 @@ function showObjectCard(obj, clientX, clientY, keepPos = false) {
       // flag would keep showing "aimed" while nothing is banked (2026-11-15 fix).
       const aimed = state.destroy?.building === `${fz.q},${fz.r}`;
       statsEl.hidden = false;
-      statsEl.innerHTML = `<span class="oc-pill thresh" title="stat-buy it: each ${fz.stat} emission within ${FORTRESS.near} hex banks your ${fz.stat}; the bank must reach this">${fz.stat} ${fz.value}</span>
+      statsEl.innerHTML = `${obj.ptower ? `<span class="oc-pill elem" title="this tower's element (picked when it was built): emit it to stat-buy the tower down">${escHtml(obj.ptower.elem_name)}</span><span class="oc-pill hp" title="tower hit points">${obj.ptower.hp}/${obj.ptower.hp_max} hp</span>` : ''}<span class="oc-pill thresh" title="stat-buy it: each ${fz.stat} emission within ${FORTRESS.near} hex banks your ${fz.stat}; the bank must reach this">${fz.stat} ${fz.value}</span>
         <span class="oc-pill hp" title="what you have banked against it so far">bank ${bank}/${fz.value}</span>
         <button type="button" class="oc-break${aimed ? ' armed' : ''}" ${near && state.phase === 'planning' && !state.locked ? '' : 'disabled'} title="${near ? `your ${fz.stat} is ${mine}; breaking it point-buys ${fortressBonusDice(fz.value)} dice — the highest becomes a ${fz.stat} bonus token (like Artifice's)` : `stand within ${FORTRESS.near} hex of it first`}">${aimed ? '✓ aimed — click to cancel' : `💥 stat buy (+${mine} → ${Math.min(fz.value, bank + mine)}/${fz.value})`}</button>`;
       statsEl.querySelector('.oc-break')?.addEventListener('click', (ev) => {
@@ -3233,6 +3267,7 @@ function connect() {
         if (m.phylactery_target !== undefined) state.phylacteryTarget = m.phylactery_target || null;
         if (Array.isArray(m.channels)) state.channels = m.channels;
         if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
+        if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
         if (Array.isArray(m.sensed_traps)) {
           const seen = new Set(state.sensedTraps.map(t => `${t.by}:${t.q},${t.r}:${t.effect_id}`));
           for (const t of m.sensed_traps) if (!seen.has(`${t.by}:${t.q},${t.r}:${t.effect_id}`)) showPeek(`Super Sense: a ${t.name} trap (${t.elements.map(e => e.replace('elem_', '')).join('+')}) lies at (${t.q},${t.r}), laid by ${t.by_name} — it ${t.trigger === 'enter' ? 'springs on whoever steps in' : 'springs when its owner is targeted'}.`);
@@ -3542,6 +3577,7 @@ function connect() {
         state.ui.talk = { ...m, answer: m.answer || (keep?.text && keep.text !== '…' ? keep : null) };
         if (state.ui.objectCard?.talk === m.npc) showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
       }
+      if (m.kind === 'talk' && m.stash) stashPopup(m);   // the village Dragon's stash (2026-11-30): its card list
       if (m.kind === 'standoff') {
         logUI(m.winner ? `standoff — only ${m.winner} remains; rounds continue until a challenger joins` : 'a challenger has arrived — the fight resumes', 'damage');
       }

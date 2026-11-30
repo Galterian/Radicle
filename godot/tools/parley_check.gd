@@ -106,6 +106,27 @@ func _init() -> void:
 	pl.on_message({"kind": "banter", "lines": [{"peer_id": "peer:ally-1", "text": "Not interested"}]})
 	ok(logs.back() == "Anna: \"Not interested\"", "balloon logged with the name (%s)" % logs.back())
 
+	# ---- the village Dragon's stash (2026-11-30, main.js stashPopup)
+	pl.on_message({"kind": "talk", "npc": "peer:dragon-1", "topics": [], "answer": {"topic": "stash_in", "ask": "Depose to dragon stash:", "text": "Show me what you would leave with me."},
+		"stash": {"mode": "deposit", "v": "vil:1,2", "village": "Highbridge", "dragon": "Ember", "cards": [{"kind": "skill", "id": "haste", "name": "Haste", "card": {"kind": "skill", "id": "haste"}}, {"kind": "effect", "id": "fireball", "name": "Fireball", "card": {"kind": "effect", "id": "fireball"}}]}})
+	await process_frame
+	var sc := _with_meta(pl, "stash_card", [])
+	ok(pl.get_node("StashPopup").visible and sc.size() == 2 and "Fireball" in (sc[1] as Button).text, "the deposit popup lists my free cards")
+	ok(_with_meta(pl, "stash_answer", []).size() == 1, "the Dragon's answer shows")
+	(sc[1] as Button).pressed.emit()
+	await process_frame
+	ok(sent.back()[0] == "stash_move" and sent.back()[1].get("op") == "deposit" and sent.back()[1].get("npc") == "peer:dragon-1" and sent.back()[1].get("card", {}).get("id") == "fireball", "a click deposits that card")
+	ok((_with_meta(pl, "stash_card", [])[0] as Button).disabled, "one move per click until the answer")
+	pl.on_message({"kind": "talk", "npc": "peer:dragon-1", "topics": [], "answer": {"topic": "stash_out", "ask": "Withdraw from dragon stash:", "text": "Which one?"},
+		"stash": {"mode": "withdraw", "v": "vil:1,2", "village": "Highbridge", "dragon": "Ember", "cards": [{"dep": "0123456789abcdef", "kind": "effect", "id": "fireball", "name": "Fireball", "card": {"kind": "effect", "id": "fireball"}}]}})
+	await process_frame
+	sc = _with_meta(pl, "stash_card", [])
+	ok(sc.size() == 1 and not (sc[0] as Button).disabled, "the withdraw popup lists my stash here")
+	(sc[0] as Button).pressed.emit()
+	ok(sent.back()[0] == "stash_move" and sent.back()[1].get("op") == "withdraw" and sent.back()[1].get("dep") == "0123456789abcdef", "a click withdraws by deposit id")
+	(_with_meta(pl, "stash_close", [])[0] as Button).pressed.emit()
+	ok(not pl.get_node("StashPopup").visible and pl.stash_npc == "", "X closes the stash popup")
+
 	# ---- trade marks (TradeMarks.gd, parity of renderer.js drawTradeMarks)
 	var tm: Node2D = TM.new()
 	var clock := [1_000_000.0]

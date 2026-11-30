@@ -285,6 +285,20 @@ function startAgent(peerId, port, attempt = 0) {
       const smith = (a.chargeBuys || 0) < 6 && a.rounds - (a.smithAt ?? -99) >= 10 ? [...a.peers.values()].find(p => /smith/.test(p.npc_id || '') && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 2) : null;
       if (smith && Math.random() < Number(process.env.SWARM_CHARGES_P ?? 0.3)) { a.smithAt = a.rounds; send({ kind: 'talk', npc: smith.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} smith visit (${String(smith.name || smith.npc_id).slice(0, 24)})`); }
     }
+    // Hired builder towers (2026-11-30): a village Builder within 2 — now and then (SWARM_BUILDER_P, every 15 rounds) open
+    // its menu to hire it; my own hired Builder within 3 — every 8 rounds, to order a tower (else a Barricade).
+    {
+      const own = a.rounds - (a.builderAt ?? -99) >= 8 ? [...a.peers.values()].find(p => /builder/.test(p.npc_id || '') && p.owner_peer_id === peerId && (p.life ?? 0) > 0 && !p.village_leaving && Number.isInteger(p.tile_q) && dist(p) <= 3) : null;
+      const vil = !own && (a.builderHires || 0) < 2 && a.rounds - (a.builderAt ?? -99) >= 15 ? [...a.peers.values()].find(p => /builder/.test(p.npc_id || '') && !p.owner_peer_id && !p.follower && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 2) : null;
+      const b = own || (vil && Math.random() < Number(process.env.SWARM_BUILDER_P ?? 0.3) ? vil : null);
+      if (b) { a.builderAt = a.rounds; a.builderWith = b.peer_id; send({ kind: 'talk', npc: b.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} builder visit (${own ? 'mine' : 'village'}: ${String(b.name || b.npc_id).slice(0, 24)})`); }
+    }
+    // The village Dragon's stash (2026-11-30): a village Dragon within 3 — now and then (SWARM_STASH_P, every 15 rounds
+    // at most, 8 moves a bot) deposit an archive card, or withdraw one the profile keeps there. Peers log `dragon stash:`.
+    {
+      const dragon = (a.stashMoves || 0) < 8 && a.rounds - (a.stashAt ?? -99) >= 15 ? [...a.peers.values()].find(p => /_dragon$/.test(p.npc_id || '') && p.village_id && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= (process.env.TEST_STASH_NEAR === '1' ? 40 : 3)) : null;
+      if (dragon && (a.dragonGoal === dragon.peer_id || Math.random() < Number(process.env.SWARM_STASH_P ?? 0.3))) { a.dragonGoal = null; a.stashAt = a.rounds; a.stashWith = dragon.peer_id; send({ kind: 'talk', npc: dragon.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} dragon visit (${String(dragon.name || dragon.npc_id).slice(0, 24)})`); }
+    }
     const slotOf = code => a.hand.findIndex(c => isAction(c) && c.code === code);
     const actionIdx = a.hand.map((c, i) => isAction(c) ? i : -1).filter(i => i >= 0);
     // Recast / untap my own class when it is owed (a Posture emission — Invisibility survives it). A tapped
@@ -501,10 +515,18 @@ function startAgent(peerId, port, attempt = 0) {
     }
     const gk = a.gk && !a.raidJoined ? a.peers.get(a.gk) : null;
     const fg = a.friendGoal && a.rounds <= (a.friendGoalUntil ?? 0) ? a.peers.get(a.friendGoal) : null;
+    // the Dragon's stash: now and then (SWARM_STASH_WALK, per round) walk up to a village Dragon within 30 for 12 rounds
+    if (!a.dragonGoal && (a.stashMoves || 0) < 8 && Math.random() < Number(process.env.SWARM_STASH_WALK ?? 0.03)) {
+      const dg = [...a.peers.values()].filter(p => /_dragon$/.test(p.npc_id || '') && p.village_id && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 30).sort((x, y) => dist(x) - dist(y))[0];
+      if (dg) { a.dragonGoal = dg.peer_id; a.dragonGoalUntil = a.rounds + 12; console.log(`[swarm] ${peerId.slice(0, 14)} walking to the Dragon ${String(dg.name || dg.npc_id).slice(0, 24)} (${dist(dg)} hexes)`); }
+    }
+    if (a.dragonGoal && a.rounds > (a.dragonGoalUntil ?? 0)) a.dragonGoal = null;
+    const dragonGoal = a.dragonGoal ? a.peers.get(a.dragonGoal) : null;
     if (fg && Number.isInteger(fg.tile_q) && dist(fg) > 2 && !gk && !(near && dist(near) <= 2)) { a.dest = { q: fg.tile_q, r: fg.tile_r }; a.friendWalks = (a.friendWalks || 0) + 1; }
     if (gk && dist(gk) <= 3 && !a.gateWith) { a.gateWith = gk.peer_id; send({ kind: 'talk', npc: gk.peer_id }); }
     if (gk && dist(gk) > 2 && Number.isInteger(gk.tile_q) && !(near && dist(near) <= 2)) { a.dest = { q: gk.tile_q, r: gk.tile_r }; a.gkWalks = (a.gkWalks || 0) + 1; }
     else if (visit && dist(visit) > 2 && (a.talkTopics || [null]).some(t => !a.talked?.has(t)) && !(near && dist(near) <= 2)) { a.dest = { q: visit.tile_q, r: visit.tile_r }; a.visitWalks = (a.visitWalks || 0) + 1; }
+    else if (dragonGoal && dist(dragonGoal) > 2 && !(near && dist(near) <= 2)) { a.dest = { q: dragonGoal.tile_q, r: dragonGoal.tile_r }; a.dragonWalks = (a.dragonWalks || 0) + 1; }
     else if (trapGoal) { a.dest = { q: trapGoal.q, r: trapGoal.r }; a.trapWalks = (a.trapWalks || 0) + 1; }
     // Class precondition walk (botClassPolicy goal): a building / trap, a wild monster or an enemy (classProfile).
     else if (classGoal) a.dest = { q: classGoal.q, r: classGoal.r };
@@ -572,6 +594,29 @@ function startAgent(peerId, port, attempt = 0) {
       const open = (m.topics || []).find(t => t.id === 'charges' && !t.disabled);
       const pick = items.length ? (items.filter(t => !t.ready)[Math.floor(Math.random() * items.filter(t => !t.ready).length)] || null) : open && Math.random() < 0.5 && (a.chargeBuys || 0) < 6 ? open : null;
       if (pick) { if (items.length) a.chargeBuys = (a.chargeBuys || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: pick.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} smith → ${pick.id} (${String(m.name || m.npc).slice(0, 24)})`); }
+    }
+    // Hired builder towers (2026-11-30): the Builder I visited — mine: order a tower (a Barricade when the towers are
+    // full); a village one: pay its "Hire me" when I can (peers log `hire:` / `hired builder` / `tower:`)
+    if (m.kind === 'talk' && m.npc === a.builderWith && !m.answer && !m.stash) {
+      a.builderWith = null;
+      const tp = m.topics || [];
+      const tower = tp.find(t => t.id === 'build:tower' && !t.disabled && !t.ready), wall = tp.find(t => t.id === 'build:barricade' && !t.disabled && !t.ready);
+      const hire = tp.find(t => String(t.id).startsWith('quest:') && /^Hire me/.test(t.ask || '') && t.ready && !t.disabled);
+      const pick = tower || (wall && Math.random() < 0.5 ? wall : null) || hire;
+      if (pick) { if (pick === hire) a.builderHires = (a.builderHires || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: pick.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} builder → ${pick.id} (${String(m.name || m.npc).slice(0, 24)})`); }
+    }
+    // the Dragon's menu: withdraw when my profile keeps something here (half the time), else deposit; its popup: one card
+    if (m.kind === 'talk' && m.npc === a.stashWith && !m.who) {
+      if (m.stash) {
+        a.stashWith = null;
+        const c = (m.stash.cards || [])[0];
+        if (c) { a.stashMoves = (a.stashMoves || 0) + 1; send(m.stash.mode === 'withdraw' ? { kind: 'stash_move', npc: m.npc, op: 'withdraw', dep: c.dep } : { kind: 'stash_move', npc: m.npc, op: 'deposit', card: c.card }); console.log(`[swarm] ${peerId.slice(0, 14)} dragon stash ${m.stash.mode} → ${String(c.name || c.id).slice(0, 30)}`); }
+      } else if (!m.answer) {
+        const out = (m.topics || []).find(t => t.id === 'stash_out' && !t.disabled), inn = (m.topics || []).find(t => t.id === 'stash_in' && !t.disabled);
+        const pick = out && (!inn || Math.random() < 0.5) ? out : inn;
+        if (pick) send({ kind: 'talk', npc: m.npc, topic: pick.id, bot: true });
+        else { a.stashWith = null; const why = (id) => (m.topics || []).find(t => t.id === id)?.disabled || 'no topic'; console.log(`[swarm] ${peerId.slice(0, 14)} dragon: nothing to move (deposit: ${why('stash_in')}; withdraw: ${why('stash_out')})`); }
+      }
     }
     if (m.kind === 'parley_ask') {   // another hero's popup: answer it after a moment, lightly random
       const yes = Math.random() < (m.ask === 'raid' ? 0.6 : 0.5);

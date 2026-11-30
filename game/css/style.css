@@ -1565,6 +1565,12 @@ html.mobile #banter-strip { font-size: 11px; max-width: calc(100vw - var(--m-pan
 .parley-ask .parley-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .parley-ask button { cursor: pointer; border-radius: 5px; padding: 4px 10px; font-size: 13px; border: 1px solid #7aa6d9; background: #121c2a; color: #cfe0f5; }
 .parley-ask button.parley-yes { border-color: #7fd18b; color: #c9f5cf; }
+/* the village Dragon's stash popup (2026-11-30, main.js stashPopup) */
+#stash-popup { position: fixed; top: 64px; right: 16px; z-index: 61; width: min(360px, 92vw); max-height: 70vh; overflow: auto; }
+#stash-popup .stash-close { float: right; padding: 0 6px; margin-left: 6px; }
+#stash-popup .stash-answer { margin: 6px 0; color: #ffd66e; font-style: italic; }
+#stash-popup .stash-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#stash-popup .stash-empty { color: #9aa4b8; }
 
 /* phase E (2026-11-29): the Smith charge over an Attack / Block / Move / Posture card — the item's portrait + charges left */
 .slot .card .chg { position: absolute; top: 2px; right: 3px; display: flex; align-items: center; gap: 2px; background: #0b0d12cc; border: 1px solid #c9a25a; border-radius: 4px; padding: 1px 3px 1px 1px; z-index: 2; pointer-events: none; }

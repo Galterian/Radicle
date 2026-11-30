@@ -56,6 +56,7 @@ var fx: FxPlayer
 const TradeMarksScript := preload("res://scripts/TradeMarks.gd")
 var trade_marks: Node2D = null
 const VillageTrapsScript := preload("res://scripts/VillageTraps.gd")   # phase D village traps (2026-11-29)
+const PTowerCardScript := preload("res://scripts/PTowerCard.gd")   # hired Builder towers (2026-11-30)
 var village_traps: Node2D = null
 var cam: CameraRig
 var hud: Hud
@@ -1066,6 +1067,10 @@ func interrupt_channel() -> void:
 func object_at(h: Vector2i) -> Dictionary:
 	if not gen.has(h):
 		return {}
+	# a hired Builder's tower (2026-11-30): the peer's `ptowers` list names it — element, owner, HP
+	var pt: Dictionary = PTowerCardScript.card(hud._server_hand.get("ptowers", null), h.x, h.y) if hud != null else {}
+	if not pt.is_empty():
+		return pt
 	var obj: Dictionary = gen.feature_at(h.x, h.y)
 	if obj.is_empty() and gen.bigfeature != null and gen.biome != null:
 		obj = gen.bigfeature.big_feature_at(h.x, h.y, gen.biome)

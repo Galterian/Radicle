@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Oracles for the Smith charges (phase E, user 2026-11-29; game/charges.mjs — what peer.mjs simulate runs).
 //   node tools/charges-check.mjs   → "all charge checks passed (N)" / exit 1
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,17 +97,26 @@ eq('2d disarm: the attacker\'s weapon breaks back to the regular one', apply(wit
 // ---- 2e Sunder / 4b Steal ----
 const thief = C.emptyCharges(), victim = with1('weapon', 'bow', { n: 12 });
 eq('2e sunder: 5 of the attacker\'s weapon charges leave it', apply(victim, [{ t: 'take', cat: 'weapon', n: C.STEAL_N }]).s.weapon.n, 7);
-eq('2e sunder: to the blocker when its slot is free', C.stealTarget((id) => ({ me: thief, a: with1('weapon', 'bow') })[id], 'me', ['a'], 'weapon', 'chg_bow'), 'me');
-eq('2e sunder: else to an ally next to it holding the same item', C.stealTarget((id) => ({ me: with1('weapon', 'katana'), a: with1('weapon', 'bow') })[id], 'me', ['a'], 'weapon', 'chg_bow'), 'a');
-eq('2e sunder: no free slot — lost', C.stealTarget((id) => ({ me: with1('weapon', 'katana'), a: with1('weapon', 'hammer') })[id], 'me', ['a'], 'weapon', 'chg_bow'), null);
+// ruling 2026-11-30: the charges taken become the thief's OWN item's charges of that category; an empty slot gets the victim's item
+eq('2e/4b: an empty slot gets the victim item', C.stealTarget(thief, 'weapon', victim.s.weapon), { id: 'chg_bow', kind: 'bow', max: 20, own: false });
+eq('2e/4b: they become my own item (steal Hammer → my Katana)', C.stealTarget(with1('weapon', 'katana', { n: 7 }), 'weapon', with1('weapon', 'hammer').s.weapon), { id: 'chg_katana', kind: 'katana', max: 20, own: true });
+eq('2e/4b: a broken item of mine counts as an empty slot', C.stealTarget(with1('weapon', 'katana', { n: 0, broken: 1 }), 'weapon', victim.s.weapon).id, 'chg_bow');
+eq('2e/4b: my Spears cap at 10 — the excess is lost', C.stealLands({ n: 8 }, 5, 10), 2);
+eq('2e/4b: all 5 land below the cap', C.stealLands({ n: 7 }, 5, 20), 5);
+eq('2e/4b: an empty slot takes them all', C.stealLands(null, 5, 20), 5);
+eq('2e/4b: my Katana +5 (transformed)', apply(with1('weapon', 'katana', { n: 7 }), [{ t: 'give', cat: 'weapon', id: 'chg_katana', kind: 'katana', n: 5, max: 20 }]).s.weapon.n, 12);
 eq('2e sunder: the gain fills an empty slot', apply(thief, [{ t: 'give', cat: 'weapon', id: 'chg_bow', kind: 'bow', n: 5, max: 20 }]).s.weapon, { id: 'chg_bow', kind: 'bow', n: 5, max: 20 });
 eq('2e sunder: capped at the item\'s 20', apply(with1('weapon', 'bow', { n: 18 }), [{ t: 'give', cat: 'weapon', id: 'chg_bow', kind: 'bow', n: 5, max: 20 }]).s.weapon.n, 20);
 eq('2e sunder: a different item in the slot keeps it', apply(with1('weapon', 'katana'), [{ t: 'give', cat: 'weapon', id: 'chg_bow', kind: 'bow', n: 5, max: 20 }]).s.weapon.kind, 'katana');
 eq('2e/4b steal: fewer than 5 left — what is there', apply(with1('weapon', 'bow', { n: 3 }), [{ t: 'take', cat: 'weapon', n: 5 }]).s, {});
-const two = with1('weapon', 'bow', { n: 4 }); two.s.special = { id: 'chg_sprint', kind: 'sprint', n: 9, max: 20 };
-eq('4b steal: from the fullest item', C.stealSlot(two), 'special');
-eq('4b steal: a tie goes to the weapon', C.stealSlot((() => { const x = with1('weapon', 'bow', { n: 9 }); x.s.perk = { id: 'chg_steal', kind: 'steal', n: 9, max: 20 }; return x; })()), 'weapon');
-eq('4b steal: nothing charged — nothing to take', C.stealSlot(C.emptyCharges()), null);
+const shaT = (x) => createHash('sha256').update(x, 'utf8').digest('hex');
+const four = with1('weapon', 'bow', { n: 4 }); four.s.equipment = { id: 'chg_shield', kind: 'shield', n: 2, max: 20 }; four.s.special = { id: 'chg_sprint', kind: 'sprint', n: 9, max: 20 }; four.s.perk = { id: 'chg_steal', kind: 'steal', n: 1, max: 20 };
+const picks = new Set(); for (let k = 0; k < 60; k++) picks.add(C.stealSlot(four, shaT, `salt${k}`));
+eq('4b steal: a random charged category — all four come up over 60 salts', [...picks].sort(), ['equipment', 'perk', 'special', 'weapon']);
+eq('4b steal: the same salt picks the same (every peer)', C.stealSlot(four, shaT, 'abc'), C.stealSlot(four, shaT, 'abc'));
+const one1 = with1('weapon', 'bow', { n: 0, broken: 1 }); one1.s.perk = { id: 'chg_steal', kind: 'steal', n: 3, max: 20 };
+eq('4b steal: only charged slots (a broken one is not)', [0, 1, 2, 3, 4, 5].map(k => C.stealSlot(one1, shaT, `s${k}`)).every(c => c === 'perk'), true);
+eq('4b steal: nothing charged — nothing to take', C.stealSlot(C.emptyCharges(), shaT, 'x'), null);
 // ---- 3a Move behind ----
 eq('3a move behind: the hex behind the enemy', C.behindHex({ q: 0, r: 0 }, { q: 1, r: 0 }), { q: 2, r: 0 });
 eq('3a move behind: from 2 away too', C.behindHex({ q: 0, r: 0 }, { q: 2, r: -1 }), { q: 3, r: -2 });
