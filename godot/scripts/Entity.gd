@@ -42,7 +42,7 @@ var _last_play_key: String = ""   # (sheet|state|facing|anim) of the most recent
 
 # A dragon's unit id (npc_<race>_dragon, mon_dragon) — not a dragon knight / rider. Same test as js/renderer.js DRAGON_RE.
 static func _is_dragon(ent_id: String) -> bool:
-	return RegEx.create_from_string("(^|[:_/])(mon_)?[a-z_]*dragon$").search(ent_id) != null
+	return RegEx.create_from_string("(^|[:_/])(mon_)?[a-z_]*dragon$").search(ent_id) != null or ent_id.begins_with("wbc3:Dragons/")   # + a picked WBC3 dragon look (2026-12-01)
 
 func setup(ent_id: String, ent_kind: String, dl: DataLoader, start: Vector2i, fac: String, fallback_sheets: Dictionary = {}) -> void:
 	id = ent_id

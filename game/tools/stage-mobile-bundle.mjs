@@ -66,6 +66,9 @@ for (const d of DATA_DIRS) {
     e.isDirectory() ? walk(path.posix.join(dir, e.name)) : [path.posix.join(dir, e.name)]);
   for (const rel of walk(d)) copies.push([path.join(GAME, rel), path.join(DEST, rel)]);
 }
+// The WBC3 look catalog of the new-character picker (js/wbc3.js, ~45 KB): read by wbc3-catalog.mjs and served at
+// /js/wbc3_units.json. Only the catalog ships — the sprite sheets load on demand from the OCI /pack/ (user 2026-12-01).
+copies.push([path.join(GAME, 'js/wbc3_units.json'), path.join(DEST, 'js/wbc3_units.json')]);
 copies.push([path.join(ROOT, 'assets/features/feature_table.json'), path.join(DEST, 'js/catalog/feature_table.json')]);
 copies.push([path.join(ROOT, 'assets/terrain_bigfeatures/bigfeature_table.json'), path.join(DEST, 'js/catalog/bigfeature_table.json')]);
 for (const f of fs.readdirSync(path.join(ROOT, 'data')).filter(f => f.endsWith('.json'))) copies.push([path.join(ROOT, 'data', f), path.join(DEST, 'data', f)]);

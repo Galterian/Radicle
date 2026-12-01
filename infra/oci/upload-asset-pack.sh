@@ -61,6 +61,16 @@ print(MEDIA_ROOT)
 PY
 )
 
+# WBC3_ONLY=1: only the WBC3 look picker's sheets the manifest lacks (game/tools/out/wbc3-pack-missing.txt, written by
+# `node game/tools/wbc3-picker-check.mjs`). They are NOT added to the manifest on purpose: the phone fetches them on
+# demand (peer.mjs / mobile-menu.mjs fetchPackAsset), never in the first-launch bootstrap (user 2026-12-01).
+if [[ "${WBC3_ONLY:-0}" == "1" ]]; then
+  W=game/tools/out/wbc3-pack-missing.txt
+  [[ -f $W ]] || { echo "missing $W — run: node game/tools/wbc3-picker-check.mjs" >&2; exit 1; }
+  : > "$FILELIST"
+  grep -v '^\s*$' "$W" > "$MEDIALIST" || true
+fi
+
 COUNT=$(( $(wc -l < "$FILELIST") + $(wc -l < "$MEDIALIST") ))
 echo "[upload] media root: $MEDIA_ROOT ($(wc -l < "$MEDIALIST") files listed from there)"
 echo "[upload] manifest files to send: $COUNT"

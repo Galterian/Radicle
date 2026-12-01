@@ -70,7 +70,13 @@ export function parseMoveFrom(s) {
 }
 
 // Drawbacks (resolver, before the moves): the reason the played code may not be played, or null. The action is then
-// lost (it resolves as an Empty Posture that emits nothing). ctx: { turn, action, near (an enemy adjacent), chased }.
+// lost (it resolves as an Empty Posture that emits nothing). ctx: { turn, action, near (an enemy adjacent), chased,
+// held? }. held = the A/B/M/P codes of every action card in MY hand (the played one included) — given only by the unit's
+// own node (planner / hand UI); the resolver never passes it (user 2026-12-01: no hidden card is ever revealed), so the
+// hand rules below are own-node rules and the resolver judges shared state only.
+// Martial arts Posture (user 2026-12-01; reading: "2 more action cards" = 2 OTHER non-Empty action cards A/B/M/P): a
+// Posture that would spend the Martial arts charge needs MA_POSTURE_OTHERS other action cards in the hand.
+export const MA_POSTURE_OTHERS = 2;
 export function chargeBan(st, code, ctx) {
   const w = st.s.weapon, wk = kindIn(st, 'weapon'), ek = kindIn(st, 'equipment'), sk = kindIn(st, 'special'), pk = kindIn(st, 'perk');
   const threat = ctx.near || ctx.chased;
@@ -80,6 +86,7 @@ export function chargeBan(st, code, ctx) {
     if (wk === 'bow' && ctx.near) return 'Bow: no Attack while an enemy is next to you';
   }
   if ((code === 'A' || code === 'B') && st.sp === ctx.turn) return 'Sprint: no Attack or Block in the turn you sprinted';
+  if (code === 'P' && pk === 'martial_arts' && Array.isArray(ctx.held) && ctx.held.length - 1 < MA_POSTURE_OTHERS) return `Martial arts: its Posture needs ${MA_POSTURE_OTHERS} other action cards in your hand`;
   if (code === 'M' || code === 'EM') {
     const mv = movesThisTurn(st, ctx.turn);
     if (ek === 'heavy_armour' && mv >= (ctx.near ? 1 : 2)) return `Heavy armour: at most ${ctx.near ? '1 Move while an enemy is near' : '2 Moves a turn'}`;
@@ -87,7 +94,9 @@ export function chargeBan(st, code, ctx) {
     if (code === 'EM' && sk === 'move_behind' && ctx.near) return 'Move behind: no Empty Move while an enemy is near';
     if (code === 'EM' && sk === 'charge' && threat) return 'Charge: no Empty Move while chased or an enemy is near';
   }
-  if ((code === 'EP' || code === 'EM') && pk === 'martial_arts' && threat) return 'Martial arts: no Empty action while an enemy is near or chasing';
+  // Hammer wins over Martial arts (user 2026-11-30): in the action right after a Hammer blow (only EM / EP allowed) the
+  // Martial arts lock does not apply, so the unit keeps a legal action.
+  if ((code === 'EP' || code === 'EM') && pk === 'martial_arts' && threat && st.hn !== ctx.action) return 'Martial arts: no Empty action while an enemy is near or chasing';
   return null;
 }
 // Planning (2026-11-30, swarm-1117: >2000 actions lost to bans): the codes chargeBan forbids this action — the SAME
@@ -97,6 +106,56 @@ export function bannedCodes(st, ctx) {
   const out = {};
   if (!st?.s) return out;
   for (const c of PLAN_CODES) { const why = chargeBan(st, c, ctx); if (why) out[c] = why; }
+  return out;
+}
+// Play it safe (user 2026-11-30, swarm-1236): an enemy within RISK_RANGE hexes can step next to me during the action, so a
+// bot plans as if it already did (near + chasing) — the "enemy near / chasing" drawbacks (Charge, Martial arts, Heavy
+// armour, Hide, Move behind) count as banned. Attack keeps the real situation: the only near-ban on A is the Bow's, and a
+// bow shoots from range on purpose. ctx.close: an enemy within RISK_RANGE. Planning only; the resolver uses chargeBan.
+export const RISK_RANGE = 3;
+export function riskyCodes(st, ctx) {
+  const out = bannedCodes(st, ctx);
+  if (!st?.s || !ctx?.close) return out;
+  const worst = { ...ctx, near: true, chased: true };
+  for (const c of PLAN_CODES) { if (c === 'A' || out[c]) continue; const why = chargeBan(st, c, worst); if (why) out[c] = `${why} (an enemy within ${RISK_RANGE} hexes may close in)`; }
+  return out;
+}
+// legalPick over the risky set; when nothing safe is left, over the codes really banned now (riskyCodes ⊇ bannedCodes).
+export function safePick(wanted, avail, risky, banned) {
+  const alt = legalPick(wanted, avail, risky);
+  return risky?.[alt] ? legalPick(wanted, avail, banned) : alt;
+}
+// Dead end (user 2026-12-01; own node only — needs ctx.held): the played code is banned and so is every other option
+// (each action card held, Empty Move, Empty Posture) → the node declares a pass (reveal `pass: 1`: an Empty Move in
+// place, no element), which every resolver accepts as always legal.
+// The resolver's side: a reveal declaring a pass (`pass: 1` on an Empty Move, not a trance) is always legal — no charge
+// ban applies to it; it does not move and emits no element.
+export const declaredPass = (code, pass, trance) => (pass === 1 || pass === true) && !trance && code === 'EM';
+export function forcedPass(st, code, ctx) {
+  if (!Array.isArray(ctx?.held) || !chargeBan(st, code, ctx)) return false;
+  return [...new Set([...ctx.held, 'EM', 'EP'])].every(c => !!chargeBan(st, c, ctx));
+}
+// Seeded picks (user 2026-12-01). `sha` = a sha256 hex function (peer: sha256Hex), `ids` = the charge item ids, `defs` =
+// id → { category }. The order is by sha(`${seed}:${id}`) — the same on every node for the same seed.
+const bySeed = (ids, seed, sha) => [...new Set(ids)].sort().map(id => ({ id, h: sha(`${seed}:${id}`) })).sort((a, b) => (a.h < b.h ? -1 : a.h > b.h ? 1 : 0)).map(x => x.id);
+// A village Smith's stock: SMITH_STOCK different items (any categories — one may repeat), listed by category then id.
+// seed: `${MAP_SEED}:smith:${village id}`.
+export const SMITH_STOCK = 4;
+export function smithStock(ids, defs, seed, sha, n = SMITH_STOCK) {
+  const pick = new Set(bySeed(ids.filter(id => defs?.[id]), seed, sha).slice(0, n));
+  const cat = (id) => CHARGE_CATEGORIES.indexOf(defs[id].category);
+  return [...pick].sort((a, b) => cat(a) - cat(b) || a.localeCompare(b));
+}
+// A monster's items: den / lair / hive guardians MONSTER_DEN_ITEMS of different categories, monsters guarding on the
+// map (lurkers, wild guards) MONSTER_WILD_ITEMS. seed: `${MAP_SEED}:monster:${its label}`.
+export const MONSTER_DEN_ITEMS = 2, MONSTER_WILD_ITEMS = 1;
+export function monsterLoadout(ids, defs, seed, sha, n) {
+  const out = [], cats = new Set();
+  for (const id of bySeed(ids.filter(id => defs?.[id]), seed, sha)) {
+    if (out.length >= n) break;
+    if (cats.has(defs[id].category)) continue;
+    cats.add(defs[id].category); out.push(id);
+  }
   return out;
 }
 // What to play instead of a banned `wanted` code: the first legal one of its fallbacks that I can play (`avail`: the

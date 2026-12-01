@@ -305,6 +305,8 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
   // A name that already has Doors on Radicle continues THAT world (user 2026-11-28, option 1): its Doors' seed, the one
   // every joiner reads (mapFromDoors) — else the host and the joiners would play two different maps.
   let MAP_SEED = seedForNewDimension(DIM_ID);
+  // TEST_MAP_SEED (test modes only, 2026-12-01): replay a swarm's map in a private test (its log's "map: seed …" line)
+  if (test && process.env.TEST_MAP_SEED) { MAP_SEED = process.env.TEST_MAP_SEED; console.log(`[launcher] TEST_MAP_SEED: map seed ${MAP_SEED}`); }
   if (!test) {
     try {
       const old = (await listPublishedDimensions({ sync: false })).find(d => dimIdOf(d) === DIM_ID && d.doors?.length);

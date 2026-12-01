@@ -166,5 +166,80 @@ eq('mv_from parse', C.parseMoveFrom('-3,4,77'), { q: -3, r: 4, a: 77 });
   eq('plan: every option banned → the wanted one (least bad: lost anyway)', C.legalPick('A', ['A', 'EP', 'EM'], both), 'A');
   eq('plan: no charges → nothing banned', C.bannedCodes(C.emptyCharges(), ctx({ near: true })), {});
 }
+// ---- user rulings 2026-11-30: Hammer wins over Martial arts (resolver); bots play it safe within 3 hexes (planning) ----
+{
+  const hmMa = apply(with1('weapon', 'hammer'), [{ t: 'spend', cat: 'weapon' }, { t: 'hn', v: 16 }]);
+  hmMa.s.perk = { id: 'chg_martial_arts', kind: 'martial_arts', n: 20, max: 20 };
+  const nearA16 = ctx({ action: 16, near: true, chased: true });
+  eq('rule: Hammer + Martial arts, the action after the blow, enemy near: EM / EP allowed', [C.chargeBan(hmMa, 'EP', nearA16), C.chargeBan(hmMa, 'EM', nearA16)], [null, null]);
+  eq('rule: ... and A / B / M / P still banned by the Hammer', ['A', 'B', 'M', 'P'].map(c => /^Hammer/.test(C.chargeBan(hmMa, c, nearA16) || '')), [true, true, true, true]);
+  eq('rule: Martial arts locks again the action after', !!C.chargeBan(hmMa, 'EP', ctx({ action: 17, near: true })), true);
+  eq('rule: so the planner always has a legal action after a Hammer blow', C.legalPick('A', ['A', 'B', 'EP'], C.bannedCodes(hmMa, nearA16)), 'EP');
+  const ma = with1('perk', 'martial_arts'), chg = with1('special', 'charge'), ha = with1('equipment', 'heavy_armour'), bow = with1('weapon', 'bow');
+  const close = ctx({ close: true }), far = ctx();
+  eq('risk: Martial arts, enemy within 3 → EP / EM risky', Object.keys(C.riskyCodes(ma, close)).sort(), ['EM', 'EP']);
+  eq('risk: Charge, enemy within 3 → EM risky', Object.keys(C.riskyCodes(chg, close)), ['EM']);
+  eq('risk: Heavy armour after 1 Move, enemy within 3 → M / EM risky', Object.keys(C.riskyCodes(apply(ha, [{ t: 'move' }]), close)).sort(), ['EM', 'M']);
+  eq('risk: Heavy armour, no Move yet → nothing risky', C.riskyCodes(ha, close), {});
+  eq('risk: a bow keeps shooting from range', C.riskyCodes(bow, close), {});
+  eq('risk: no enemy within 3 → the real bans', [C.riskyCodes(ma, far), C.riskyCodes(chg, far)], [{}, {}]);
+  eq('risk: always covers the real bans', Object.keys(C.riskyCodes(bow, ctx({ near: true, close: true }))), ['A']);
+  eq('risk: the reason says why', /may close in/.test(C.riskyCodes(ma, close).EP), true);
+  eq('risk: Hammer + Martial arts after the blow, enemy close → EM / EP still safe', Object.keys(C.riskyCodes(hmMa, ctx({ action: 16, close: true }))).sort(), ['A', 'B', 'M', 'P']);
+  const rMa = C.riskyCodes(ma, close), bMa = C.bannedCodes(ma, close);
+  eq('safePick: a risky EP becomes the Posture card', C.safePick('EP', ['P', 'EM', 'EP'], rMa, bMa), 'P');
+  eq('safePick: nothing safe in hand → keep the risky-but-legal EP', C.safePick('EP', ['EM', 'EP'], rMa, bMa), 'EP');
+  const bMaNear = C.bannedCodes(ma, ctx({ near: true, close: true }));
+  eq('safePick: really banned and nothing safe → the wanted one', C.safePick('EP', ['EM', 'EP'], C.riskyCodes(ma, ctx({ near: true, close: true })), bMaNear), 'EP');
+  eq('safePick: no risk → unchanged', C.safePick('EM', ['M', 'EM'], {}, {}), 'EM');
+}
+// ---- user spec 2026-12-01: Martial arts Posture needs 2 other action cards; a dead end is a forced pass; Smith stock; monster loadouts ----
+{
+  const ma = with1('perk', 'martial_arts');
+  const P = (held, o = {}) => C.chargeBan(ma, 'P', ctx({ held, ...o }));
+  eq('MA posture: 1 other action card → disabled', /2 other action cards/.test(P(['A', 'P']) || ''), true);
+  eq('MA posture: 2 other action cards → allowed', P(['A', 'B', 'P']), null);
+  eq('MA posture: a 2nd Posture counts as another card', P(['P', 'P', 'M']), null);
+  eq('MA posture: the resolver (no ctx.held — the hand is never revealed) does not judge it', P(null), null);
+  eq('MA posture: other perks are not touched', C.chargeBan(with1('perk', 'parry'), 'P', ctx({ held: ['P'] })), null);
+  eq('MA posture: Attack untouched', C.chargeBan(ma, 'A', ctx({ held: ['A'] })), null);
+  eq('MA posture: a used-up Martial arts (0 charges) does not disable it', C.chargeBan(with1('perk', 'martial_arts', { n: 0 }), 'P', ctx({ held: ['P'] })), null);
+  eq('MA posture: bannedCodes / the hand UI see it', Object.keys(C.bannedCodes(ma, ctx({ held: ['P', 'A'] }))), ['P']);
+  const near = (held) => ctx({ near: true, held });
+  eq('pass: MA, enemy near, only a Posture (disabled) → forced pass', C.forcedPass(ma, 'EP', near(['P'])), true);
+  eq('pass: MA, enemy near, an empty hand → forced pass', C.forcedPass(ma, 'EM', near([])), true);
+  eq('pass: an Attack card left → no pass (the action is lost: a legal card was there)', C.forcedPass(ma, 'EP', near(['A'])), false);
+  eq('pass: the played code allowed → no pass', C.forcedPass(ma, 'EP', ctx({ held: [] })), false);
+  eq('pass: no hand info (the resolver) → never a pass by itself — only a declared one', C.forcedPass(ma, 'EP', ctx({ near: true })), false);
+  const mc = with1('perk', 'martial_arts'); mc.s.special = { id: 'chg_charge', kind: 'charge', n: 20, max: 20 };
+  eq('pass: Charge + MA, chased, only Moves in hand but heavy-armour-free → the Move is legal, no pass', C.forcedPass(mc, 'EM', ctx({ chased: true, held: ['M'] })), false);
+  const hmMa = apply(with1('weapon', 'hammer'), [{ t: 'spend', cat: 'weapon' }, { t: 'hn', v: 16 }]); hmMa.s.perk = { id: 'chg_martial_arts', kind: 'martial_arts', n: 20, max: 20 };
+  eq('pass: after a Hammer blow the Empty actions stay legal → no pass', C.forcedPass(hmMa, 'A', ctx({ action: 16, near: true, held: ['A'] })), false);
+  eq('declared pass: EM + pass → always legal', C.declaredPass('EM', 1, null), true);
+  eq('declared pass: only an Empty Move', [C.declaredPass('EP', 1, null), C.declaredPass('M', 1, null)], [false, false]);
+  eq('declared pass: no flag → an ordinary Empty Move (bans apply)', C.declaredPass('EM', undefined, null), false);
+  eq('declared pass: never a trance', C.declaredPass('EM', 1, ['A', 'M']), false);
+  eq('declared pass: shared-state bans stay for an undeclared Empty Move', !!C.chargeBan(ma, 'EM', ctx({ near: true })), true);
+  const sha = (x) => createHash('sha256').update(x).digest('hex');
+  const catF = path.resolve(HERE, '..', '..', 'assets', 'gamemodels', 'catalog.json');
+  const defs = fs.existsSync(catF) ? JSON.parse(fs.readFileSync(catF, 'utf8')).charges || {} : {};
+  const ids = Object.keys(defs);
+  if (ids.length) {
+    const st1 = C.smithStock(ids, defs, '0x0:smith:vil_0_0', sha), st1b = C.smithStock([...ids].reverse(), defs, '0x0:smith:vil_0_0', sha);
+    eq('smith: 4 different items', [st1.length, new Set(st1).size], [4, 4]);
+    eq('smith: seeded (same seed + village → same stock, any input order)', st1b, st1);
+    const many = Array.from({ length: 40 }, (_, i) => C.smithStock(ids, defs, `0x0:smith:vil_${i}_0`, sha));
+    eq('smith: villages differ', new Set(many.map(x => x.join(','))).size > 20, true);
+    eq('smith: every stock 4 known items, listed by category', many.every(x => x.length === 4 && x.every(id => defs[id]) && x.every((id, i) => i === 0 || C.CHARGE_CATEGORIES.indexOf(defs[x[i - 1]].category) <= C.CHARGE_CATEGORIES.indexOf(defs[id].category))), true);
+    eq('smith: a category may repeat', many.some(x => new Set(x.map(id => defs[id].category)).size < 4), true);
+    eq('smith: an NPC list smaller than 4 → all of it', C.smithStock(ids.slice(0, 3), defs, 's', sha).length, 3);
+    const den = Array.from({ length: 60 }, (_, i) => C.monsterLoadout(ids, defs, `0x0:monster:den_${i}_0_0`, sha, C.MONSTER_DEN_ITEMS));
+    eq('monster: den guardian 2 items of different categories', den.every(x => x.length === 2 && defs[x[0]].category !== defs[x[1]].category), true);
+    eq('monster: map guard 1 item', C.monsterLoadout(ids, defs, '0x0:monster:lurker_3_4', sha, C.MONSTER_WILD_ITEMS).length, 1);
+    eq('monster: seeded by label', C.monsterLoadout(ids, defs, '0x0:monster:foe-1', sha, 2), C.monsterLoadout([...ids].reverse(), defs, '0x0:monster:foe-1', sha, 2));
+    eq('monster: the loadouts vary (≥ 12 items seen over 60 dens)', new Set(den.flat()).size >= 12, true);
+    eq('monster: full charges', C.buyCharge(C.emptyCharges(), { id: den[0][0], ...defs[den[0][0]] }).s[defs[den[0][0]].category].n, defs[den[0][0]].charges);
+  }
+}
 console.log(fails ? `${fails} of ${n} charge checks FAILED` : `all charge checks passed (${n})`);
 process.exit(fails ? 1 : 0);

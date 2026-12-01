@@ -29,12 +29,15 @@ export const GUN_MEMBER_CORE = [
   'tile_q', 'tile_r', 'life', 'life_max',
   'turn', 'round', 'action', 'phase', 'phase_ends_at', 'last_seen',
   'map_blocks', 'map_tiles', 'map_root', 'replaces',   // map_root: M3 digest root, so Gun-only peers sync by root
+  // the WBC3 look ref (js/wbc3.js, 2026-12-01): its race feeds village reputation → traps / towers in the resolver, so a
+  // Gun-only peer must never lose it (peer.mjs heroRaceOf reads it with character_id, both core)
+  'resources_id',
 ];
 // Kept while the record fits, dropped from the END of this list first. multiaddrs_csv (mergePeerState
 // dials it; buildDoor's bootstrap list) is trimmed address by address before it goes entirely.
 export const GUN_MEMBER_OPTIONAL = [
   'multiaddrs_csv', 'gun_url', 'nostr_pubkey', 'nostr_relays_csv',
-  'source_id', 'team_name', 'profile_char_id', 'resources_id',
+  'source_id', 'team_name', 'profile_char_id',
 ];
 export const GUN_MEMBER_KEYS = [...GUN_MEMBER_CORE, ...GUN_MEMBER_OPTIONAL];
 const KEYSET = new Set(GUN_MEMBER_KEYS);
@@ -82,8 +85,17 @@ export function slimMemberRecord(snap, { cap = GUN_MEMBER_CAP } = {}) {
 
 // What to put now, given the last record put (null = nothing put yet). Returns null when nothing is due.
 // A field that left the record (dropped by the cap) is put as null — Gun's delete.
-export function gunMemberPatch(prev, rec, { now = Date.now(), lastPutAt = 0, keepaliveMs = GUN_KEEPALIVE_MS, minPutMs = GUN_MIN_PUT_MS } = {}) {
+// lastFullAt (when the whole record was last put): once a keep-alive has passed since, the WHOLE record goes again.
+// Gun now and then loses the very first put on a fresh chained path (2026-12-01, gun-member-check ~1 run in 3), and
+// as later puts carry changed fields only, the static core (name, character_id, resources_id …) would never arrive
+// for a peer hearing us over Gun alone; the periodic full put heals that within a minute (≤ 2 KB a minute).
+export function gunMemberPatch(prev, rec, { now = Date.now(), lastPutAt = 0, lastFullAt, keepaliveMs = GUN_KEEPALIVE_MS, minPutMs = GUN_MIN_PUT_MS } = {}) {
   if (!prev) return { ...rec };
+  if (lastFullAt != null && now - lastFullAt >= keepaliveMs) {
+    const full = { ...rec };
+    for (const k of Object.keys(prev)) if (!(k in rec)) full[k] = null;
+    return full;
+  }
   const patch = {};
   let meaningful = false, urgent = false;
   for (const k of new Set([...Object.keys(prev), ...Object.keys(rec)])) {

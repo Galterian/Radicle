@@ -5,7 +5,8 @@
 import { createRenderer, setSkillUi as setRendererSkillUi, tokenSpritePath } from './renderer.js';
 import { hexDistance as hexDistanceQR, stepToward, findPath } from './hex.js';
 import { createKnownMap, initialBlock, HERO_SIGHT_RADIUS, ALLY_SIGHT_RADIUS, DEFAULT_REVEAL_RADIUS, featureAt as worldItemAt } from './map.js';   // worldItemAt: the seed's bonus items (Shrine, Crystal …), NOT features.js featureAt (buildings / walls)
-import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged } from './sprites.js';
+import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged, lookUsable } from './sprites.js';
+import { wbc3RefRace } from './wbc3.js';
 import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, setPlacedBuildings } from './features.js';
 import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE } from './villages.js';
 import { denAt, denCardText } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
@@ -200,7 +201,9 @@ const sounds = createSoundBank();
 try { sounds.set(localStorage.getItem('chaosd6.muted') === '1'); } catch { /* no storage */ }
 let rendererRef = null;   // set in wireInput(); the ws handler needs it for attack triggers
 // A profile character (user ruling 2026-11-13) shows the unit it picked: resources_id names that unit.
-const sourceIdOf = (p) => p?.resources_id || p?.source_id || p?.sourceId || p?.character_id || p?.creature_id || null;
+// A WBC3 look pick (resources_id 'wbc3:<Race>/<Unit>', user 2026-12-01) counts once the catalog knows it and its sheet
+// loads; unknown / offline → the default look (the base character's unit).
+const sourceIdOf = (p) => (lookUsable(p?.resources_id) ? p.resources_id : null) || p?.source_id || p?.sourceId || p?.character_id || p?.creature_id || null;
 const resOf = (p) => resourcesFor(sourceIdOf(p));
 
 // Direct DOM poke rather than importing from launcher.js — launcher.js is the
@@ -2366,7 +2369,8 @@ const rewardText = (r) => r.kind === 'reputation' ? `+${r.value}% relationship` 
 const elementlessName = (id) => String(id || '').replace(/^(effect|skill)_/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 // My relationship with a village in percent (js/villages.js villageRep over the world-edit ledger: quests, hurt
 // villagers, broken buildings, uninvited entries; from a start of 65 − |its race's goodness − mine| / 2, 2026-11-29 #2).
-const heroRaceOfPeer = (peerId) => { const e = (state.entities || []).find(x => x.peer_id === peerId); return resourcesFor(e?.character_id || e?.source_id)?.wbc3_race || ''; };
+// a WBC3 look pick gives its race (= peer.mjs heroRaceOf)
+const heroRaceOfPeer = (peerId) => { const e = (state.entities || []).find(x => x.peer_id === peerId); return wbc3RefRace(e?.resources_id) || resourcesFor(e?.character_id || e?.source_id)?.wbc3_race || ''; };
 const myHeroRace = () => heroRaceOfPeer(state.myPeerId);
 const villageRepOf = (v, peerId) => v ? villageRep(state.map.seed, v, peerId, ledgerUnits(state.entities || []), heroRaceOfPeer(peerId)) : 0;
 // "quest giver + guard" — an NPC's role and the roles it absorbed (the 11-unit village, 2026-11-29)
@@ -4030,7 +4034,8 @@ function queueSlot(key) {
   if (inBonusPlan(card)) { logUI('that card is already committed to a bonus round', 'phase'); return; }
   // 2026-11-30: a card my charged items forbid this action is not queued (the peer refuses it too)
   if (card?.kind === 'action' && state.banned?.[card.code]) { logUI(`⛔ ${card.code} not this action — ${state.banned[card.code]}`, 'phase'); return; }
-  if (key === 'EMPTY' && state.banned?.EP && state.banned?.EM) { logUI(`⛔ no Empty action this action — ${state.banned.EP}`, 'phase'); return; }
+  if (key === 'EMPTY' && state.banned?.EP && state.banned?.EM && !state.banned?._pass) {   // a dead end (_pass): the Empty action is a pass
+  logUI(`⛔ no Empty action this action — ${state.banned.EP}`, 'phase'); return; }
   if (isEffect(card)) {
     const first = state.queuedEffect !== null ? state.hand[state.queuedEffect] : null;
     // Blessing held and clicked: this card goes under it (replaces the old one).

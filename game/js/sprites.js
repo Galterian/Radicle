@@ -9,6 +9,8 @@
 // Everything here is best-effort: until a sheet is loaded (or if an entity has
 // no resources at all) callers fall back to the old disc marker.
 
+import { WBC3_CATALOG_URL, isWbc3Ref, wbc3Known, wbc3Resources, wbc3Grids, wbc3Unit } from './wbc3.js';
+
 // Row order of every WBC3 8-direction unit sheet, verified visually on the
 // Knight Champion (mounted) and Minotaur sheets: clockwise starting from
 // "facing away from the viewer". Row 0 = N … row 4 = S (facing the camera).
@@ -26,6 +28,9 @@ export function dirIndexFromVector(dx, dy) {
 // frames.json + resources
 
 let frames = null;                 // path -> grid
+const extraGrids = {};             // path -> grid of WBC3 look sheets (js/wbc3_units.json), when frames.json lacks one
+let wbc3Cat = null;                // the WBC3 look catalog (null until loaded / when unavailable)
+const wbc3Res = new Map();         // ref -> resources block
 let framesLoading = null;
 const resourcesById = new Map();   // source_id -> resources
 let resourcesLoading = null;
@@ -60,6 +65,7 @@ export function loadResources() {
     // Skills and effects carry `resources` too (effect strip + fx sounds), so a
     // revealed skill id resolves through the same resourcesFor() lookup.
     // + the GameModels catalog (2026-11-24): villagers / wanderers are creatures whose sprites live in their NPC entry.
+    loadWbc3Catalog();   // the WBC3 look picks (user 2026-12-01) resolve on their own, without holding the rest up
     resourcesLoading = Promise.all([one('/data/characters.json'), one('/data/creatures.json'), one('/data/creatures_builtin.json'), one('/data/skills.json'), one('/data/effects.json'), one('/assets/gamemodels/catalog.json')]).then(docs => {
       for (const doc of docs) {
         const entries = Array.isArray(doc) ? doc : doc?.npcs ? Object.entries(doc.npcs).map(([id, n]) => ({ id, name: n.name, resources: n.resources })) : (doc?.entries || []);
@@ -80,7 +86,40 @@ export function loadResources() {
 
 export function resourcesFor(sourceId) {
   if (!sourceId) return null;
+  if (isWbc3Ref(sourceId)) {
+    if (!wbc3Cat) return null;
+    let r = wbc3Res.get(sourceId);
+    if (r === undefined) {
+      r = wbc3Resources(wbc3Cat, sourceId);
+      if (r) { r._entryName = r.wbc3_name; Object.assign(extraGrids, wbc3Grids(wbc3Unit(wbc3Cat, sourceId))); }
+      wbc3Res.set(sourceId, r);
+    }
+    return r;
+  }
   return resourcesById.get(sourceId) || null;
+}
+
+// The WBC3 look catalog (js/wbc3.js): small, shipped with the game code; the sheets load on demand from /assets/.
+// Unavailable → every wbc3 ref is unknown → the default look.
+let wbc3Loading = null;
+export function loadWbc3Catalog() {
+  if (!wbc3Loading) {
+    wbc3Loading = fetch(WBC3_CATALOG_URL).then(r => (r.ok ? r.json() : null)).catch(() => null)
+      .then(j => { wbc3Cat = j && Array.isArray(j.units) ? j : null; wbc3Res.clear(); notify(); return wbc3Cat; });
+  }
+  return wbc3Loading;
+}
+export const wbc3Catalog = () => wbc3Cat;
+/** A look ref worth drawing: anything that is not a WBC3 ref, or a WBC3 ref the catalog knows (else the caller falls
+ *  back to the default look — unknown ref, catalog not loaded yet, or not reachable). */
+// A WBC3 look whose idle / walk sheet failed to load (offline phone, a file the pack lacks) is not usable either.
+export function lookUsable(id) {
+  if (!id) return false;
+  if (!isWbc3Ref(id)) return true;
+  if (!wbc3Cat || !wbc3Known(wbc3Cat, id)) return false;
+  const sp = resourcesFor(id)?.sprites || {};
+  const s = sheets.get(sp.idle?.path || sp.walk?.path || '');
+  return !(s && s.failed);
 }
 
 export function assetUrl(path) {
@@ -146,7 +185,7 @@ function fallbackGrid(w, h) {
 
 function applyGrid(sheet) {
   const w = sheet.img.naturalWidth, h = sheet.img.naturalHeight;
-  const g = frames ? frames[sheet.path] : null;
+  const g = (frames ? frames[sheet.path] : null) || extraGrids[sheet.path] || null;
   let cols, rows, cw, ch;
   if (g && g.cols > 0 && g.rows > 0) {
     cols = g.cols; rows = g.rows; cw = w / cols; ch = h / rows;

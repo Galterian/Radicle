@@ -3,6 +3,8 @@ extends RefCounted
 ## Loads ../data/*.json (VersionedEntry files) in index.json load order and exposes the
 ## active version of each entry plus its non-versioned `resources` block (asset mapping).
 
+const WBC3 := preload("res://scripts/Wbc3Units.gd")   # WBC3 look picks (user 2026-12-01)
+
 var files: Dictionary = {}      # "characters" -> parsed file (Dictionary or Array)
 var entries: Dictionary = {}    # kind -> { id -> entry }
 var load_order: Array = []
@@ -136,6 +138,9 @@ func data_of(kind: String, id: String) -> Dictionary:
 
 
 func resources_of(kind: String, id: String) -> Dictionary:
+	# a WBC3 look pick "wbc3:<Race>/<Unit>" (user 2026-12-01, Wbc3Units.gd = js/wbc3.js): any kind, {} when unknown
+	if WBC3.is_ref(id):
+		return WBC3.resources(id)
 	var e := get_entry(kind, id)
 	var r = e.get("resources", {})
 	return r if typeof(r) == TYPE_DICTIONARY else {}
@@ -146,6 +151,8 @@ func ids(kind: String) -> Array:
 
 
 func name_of(kind: String, id: String) -> String:
+	if WBC3.is_ref(id):
+		return String(WBC3.unit(id).get("name", id))
 	var e := get_entry(kind, id)
 	return str(e.get("name", id))
 

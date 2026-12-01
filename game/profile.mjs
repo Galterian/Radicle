@@ -12,7 +12,9 @@
 //     class_id         data/classes.json id, or a foreign class id with
 //     class_ref        its handshake ref {id, sha256, libs, …} (CH: a player-branch class of chaosD6-Classes)
 //     resources        { kind: 'character'|'creature', id } — the Warlords III Battlecry unit whose
-//                      sprites / portrait / sounds this character uses
+//                      sprites / portrait / sounds this character uses; or { kind: 'wbc3', id: 'wbc3:<Race>/<Unit>' }
+//                      (user 2026-12-01): any WBC3 hero / unit of js/wbc3_units.json — its LOOK (sprites) and RACE only
+//     race             the WBC3 race a 'wbc3' look gives (set by createCharacter from the catalog, not the client)
 //     combo            3 letters of A/B/M/P with at least two A/B (BAM, APB, AMA …)
 //     actions          { A, B, M, P } — action cards in the deck (any count)
 //     cards            [{ uid, kind: 'skill'|'effect', id, where: 'deck'|'archive', from?, ref?, source? }]
@@ -32,7 +34,9 @@ import { playableEffects, EFFECT_RULES, builtinEffectCatalog } from './effects.m
 import { fancyLabel } from './js/names.js';
 import { readCollection } from './defs-collection.mjs';
 import { SKILLS_IMPLEMENTED, NEGATING_SKILLS, TRANCE, builtinSkillCatalog } from './skills.mjs';   // S1; skill isolation: + builtinSkillCatalog
-import { collectionOf, ratingOf, ratingsForUI } from './proposal-votes.mjs';   // a met / custom proposal whose votes say "needs rework" is not offered (2026-11-28)
+import { collectionOf, ratingOf, ratingsForUI } from './proposal-votes.mjs';
+import { loadWbc3Catalog } from './wbc3-catalog.mjs';   // WBC3 look picker (user 2026-12-01)
+import { WBC3_KIND, wbc3Known, wbc3RefRace } from './js/wbc3.js';   // a met / custom proposal whose votes say "needs rework" is not offered (2026-11-28)
 
 // S1: the skills the resolver plays, the negating ones and Battle Trance come from skills.mjs (SKILL_RULES).
 export const PROFILE_SKILLS = [...SKILLS_IMPLEMENTED];
@@ -120,7 +124,7 @@ export function loadCatalog(dataDir) {
   ].filter(e => e.resources?.sprites && Object.keys(e.resources.sprites).length)
     .map(e => ({ kind: e.kind, id: e.id, name: e.name, unit: e.resources.wbc3_name || e.name, race: e.resources.wbc3_race || '', portrait: portraitOf(e.resources), sound: soundOf(e.resources), sounds: soundsOf(e.resources), idle: e.resources.sprites.idle?.path || null }));
   const cat = {
-    characters, creatures, classes, skills, effects, units,
+    characters, creatures, classes, skills, effects, units, wbc3: loadWbc3Catalog(),
     skillIds: PROFILE_SKILLS.filter(id => skills[id]),
     effectIds: playableEffects(effects).sort(),
   };
@@ -203,7 +207,10 @@ export function validateCharacter(c, cat) {
   else if (vals.reduce((a, b) => a + b, 0) !== STAT_SUM) err.push(`the four stats must sum to ${STAT_SUM} (now ${vals.reduce((a, b) => a + b, 0)})`);
   // CH: a foreign (player-branch) class carries its handshake ref (class_ref); the peer's classes handshake checks it.
   if (!cat.classes[c.class_id] && !foreignRefOf({ id: c.class_id, ref: c.class_ref })) err.push(`unknown class ${c.class_id}`);
-  if (!cat.units.some(u => u.kind === c.resources?.kind && u.id === c.resources?.id)) err.push('unknown unit resources');
+  // a WBC3 look (user 2026-12-01) must be in the catalog when the character is made; a created (locked) one whose ref
+  // left the catalog keeps working — it is drawn with the default look (js/wbc3.js), its deck stays editable
+  if (c.resources?.kind === WBC3_KIND) { if (!c.locked && !wbc3Known(cat.wbc3, c.resources.id)) err.push(`unknown WBC3 unit ${c.resources.id}`); }
+  else if (!cat.units.some(u => u.kind === c.resources?.kind && u.id === c.resources?.id)) err.push('unknown unit resources');
   if (!cat.characters[c.base_character]) err.push(`unknown base character ${c.base_character}`);
   if (!comboValid(c.combo)) err.push('the combo needs 3 actions with at least two A/B');
   for (const k of ACTION_CODES) { const n = c.actions?.[k]; if (!Number.isInteger(n) || n < 0 || n > ACTION_MAX) err.push(`${k} cards: 0–${ACTION_MAX}`); }
@@ -234,6 +241,11 @@ export function createCharacter(p, draft, cat, { file = '' } = {}) {
     if (rw) fail(`${cc.name || c.class_id} needs rework (${rw.n} test votes, mean ${rw.mean}): it can be taken again once its author updates it`);
     c.class_ref = structuredClone(cc.ref);
   } else delete c.class_ref;
+  // the race comes with a WBC3 look, from the catalog (never the client's word); other looks keep the base character's
+  c.locked = false;
+  // (the same ref-text rule every peer applies: an "Other (no race)" look → 'none', neutral to villages)
+  if (c.resources?.kind === WBC3_KIND) c.race = wbc3Known(cat.wbc3, c.resources.id) ? wbc3RefRace(c.resources.id) : undefined; else delete c.race;
+  if (c.race === undefined) delete c.race;
   const err = validateCharacter(c, cat);
   if (err.length) fail(err.join('; '));
   // The template from newDraft fixes the 4 skills + 10 effects + combo; the editor may only touch

@@ -1042,7 +1042,7 @@ export function createRenderer(canvas, state) {
       if (!a.anim || a.sourceId !== e.sourceId || a.team !== color) {
         const res = resourcesFor(e.sourceId);
         // dragons (a village's npc_<race>_dragon, the wild mon_dragon) twice as big as other units (user 2026-11-28)
-        if (res) { a.anim = createUnitAnim(res, { team: color, size: DRAGON_RE.test(String(e.sourceId || '')) ? 2 : 1 }); a.sourceId = e.sourceId; a.team = color; }
+        if (res) { a.anim = createUnitAnim(res, { team: color, size: DRAGON_RE.test(String(e.sourceId || '')) || /^wbc3:Dragons\//.test(String(e.sourceId || '')) ? 2 : 1 }); a.sourceId = e.sourceId; a.team = color; }   // + a picked WBC3 dragon look (2026-12-01)
       }
       const mv = moves.get(e.peerId);
       const moving = !!mv && (now - mv.startAt) < MOVE_DURATION_MS && (mv.fromPx.x !== tilePx(mv.toQ, mv.toR).x || mv.fromPx.y !== tilePx(mv.toQ, mv.toR).y);

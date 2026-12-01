@@ -37,7 +37,8 @@ assert.ok(r2.bytes <= GUN_MEMBER_CAP, `capped ${r2.bytes}`);
 assert.equal(slimMemberRecord({ ...full, team_name: 'x'.repeat(500) }).rec.team_name.length, 160, 'long single field truncated');
 assert.ok(r2.dropped.includes('multiaddrs_csv(trimmed)'), r2.dropped.join());
 assert.ok(r2.rec.multiaddrs_csv.split(',').length >= 1 && r2.rec.multiaddrs_csv.split(',').length < 30);
-assert.ok(r2.dropped.indexOf('resources_id') < r2.dropped.indexOf('multiaddrs_csv(trimmed)'), 'drop order: tail of OPTIONAL first');
+assert.ok(r2.dropped.indexOf('profile_char_id') < r2.dropped.indexOf('multiaddrs_csv(trimmed)'), 'drop order: tail of OPTIONAL first');
+assert.ok(!r2.dropped.includes('resources_id') && r2.rec.resources_id === full.resources_id, 'resources_id (the look ref the race comes from) is core: never dropped');
 for (const k of ['peer_id', 'tile_q', 'life', 'turn', 'map_tiles']) assert.ok(k in r2.rec);
 const r3 = slimMemberRecord({ ...fat, multiaddrs_csv: 'x'.repeat(5000) });   // one unsplittable address
 assert.ok(!('multiaddrs_csv' in r3.rec) && r3.bytes <= GUN_MEMBER_CAP && r3.dropped.includes('multiaddrs_csv'));
@@ -61,6 +62,9 @@ assert.equal(gunMemberPatch(rec, moved, { now: t0 + GUN_MIN_PUT_MS - 1, lastPutA
 const mp = gunMemberPatch(rec, moved, { now: t0 + GUN_MIN_PUT_MS, lastPutAt: t0 });
 assert.deepEqual(Object.keys(mp).sort(), ['last_seen', 'tile_q']);
 assert.equal(gunMemberPatch(rec, rec, { now: t0 + 10 * GUN_KEEPALIVE_MS, lastPutAt: t0 }), null, 'identical → nothing');
+const fullAgain = gunMemberPatch(rec, tick, { now: t0 + GUN_KEEPALIVE_MS, lastPutAt: t0 + GUN_KEEPALIVE_MS - 500, lastFullAt: t0 });
+assert.deepEqual(fullAgain, tick, 'a keep-alive after the last full put → the whole record again (heals a lost first put)');
+assert.equal(Object.keys(gunMemberPatch(rec, tick, { now: t0 + 500, lastPutAt: t0, lastFullAt: t0 })).length, 4, 'before that: changed fields only');
 const gone = { ...rec }; delete gone.team_name;
 assert.equal(gunMemberPatch(rec, gone, { now: t0 + GUN_MIN_PUT_MS, lastPutAt: t0 }).team_name, null);
 console.log(`ok  dedupe: move patch ${recordBytes(mp)} B, keep-alive ${recordBytes(ka)} B`);
@@ -138,19 +142,26 @@ console.log(`ok  door summaries: A holds ${A.held}/${km.size()} hexes (exact), C
   const writes = [];
   gun._.on('put', function (msg) { this.to.next(msg); const p = msg?.put; if (p && typeof p['#'] === 'string') writes.push({ soul: p['#'], key: p['.'] }); });
   const node = gun.get('chaosd6').get('dimensions').get('dim-check').get('doors').get('door-primary').get('members').get('peer:alice');
-  let last = null, lastAt = 0, puts = 0;
+  let last = null, lastAt = 0, fullAt = 0, puts = 0;
   const putTimes = [];
   const ROUND = 6000, RES = 900, HB = 15000, SPAN = 10 * 60_000;
   let t = 0, action = 0, phase = 'planning', ends = ROUND, tile = 0, life = 9, nextHb = HB;
   const snap = () => ({ ...full, turn: Math.floor(action / 3), round: action % 3, action, phase, phase_ends_at: 1_000_000 + ends, tile_q: tile, life, last_seen: new Date(1_000_000 + t).toISOString(), map_tiles: 1419 + action });
   const publish = () => {
     const { rec } = slimMemberRecord(snap());
-    const patch = gunMemberPatch(last, rec, { now: t, lastPutAt: lastAt });
+    const patch = gunMemberPatch(last, rec, { now: t, lastPutAt: lastAt, lastFullAt: fullAt });
     if (!patch) return;
     assert.ok(recordBytes(patch) <= GUN_MEMBER_CAP);
     node.put(patch); last = rec; lastAt = t; puts++; putTimes.push(t);
+    if (Object.keys(rec).every(k => k in patch)) fullAt = t;
   };
   publish();
+  // A real peer's puts are seconds apart; the sim's are not. Issued in one synchronous burst, before Gun has resolved the
+  // fresh chained path, Gun keeps only some of the queued puts (that was the "9 keys" flake, 2026-12-01). So: let the first
+  // put land, and yield to the event loop after every later put, like a peer between two phase changes.
+  const memberSoulW = 'chaosd6/dimensions/dim-check/doors/door-primary/members/peer:alice';
+  for (let i = 0; i < 50 && !(gun._.graph[memberSoulW] && gun._.graph[memberSoulW].name === full.name); i++) await new Promise(r => setTimeout(r, 20));
+  const firstLanded = !!(gun._.graph[memberSoulW] && gun._.graph[memberSoulW].name === full.name);
   const graph0 = () => Object.keys(gun._.graph).length;
   let g1 = null;
   while (t < SPAN) {
@@ -162,6 +173,7 @@ console.log(`ok  door summaries: A holds ${A.held}/${km.size()} hexes (exact), C
       else { phase = 'planning'; action++; ends = t + ROUND; if (action % 4 === 0) tile++; if (action % 7 === 0) life--; }
       publish();
     }
+    await new Promise(r => setImmediate(r));
     if (t >= 60_000 && g1 === null) g1 = graph0();
   }
   const memberSoul0 = 'chaosd6/dimensions/dim-check/doors/door-primary/members/peer:alice';
@@ -170,18 +182,25 @@ console.log(`ok  door summaries: A holds ${A.held}/${km.size()} hexes (exact), C
   const gaps = putTimes.slice(1).map((x, i) => x - putTimes[i]);
   const souls = new Set(writes.map(w => w.soul));
   const memberSoul = 'chaosd6/dimensions/dim-check/doors/door-primary/members/peer:alice';
-  const keys = new Set(writes.filter(w => w.soul === memberSoul).map(w => w.key));
+  // The keys Gun wrote: the per-key put messages it emitted PLUS the keys of the record it holds. The sim replays 10
+  // minutes in ~0.5 s of real time, so Gun (HAM state = the real clock) merges puts landing in the same millisecond and
+  // a key's write can reach the hook only inside a merged message — counting the hook alone saw 9 keys now and then.
+  const keys = new Set(writes.filter(w => w.soul === memberSoul && w.key).map(w => w.key));
+  for (const k of Object.keys(gun._.graph[memberSoul] || {})) if (k !== '_') keys.add(k);
   assert.ok(perAction <= 3, `${perAction.toFixed(2)} puts per action (GUN_URGENT: ≤ 2 phase changes + 1 rate-limited change)`);
   assert.ok(Math.max(...gaps) <= GUN_KEEPALIVE_MS, `max gap ${Math.max(...gaps)} ms`);
   for (const s of souls) assert.ok(memberSoul.startsWith(s), `soul outside the member path: ${s}`);
   for (const k of keys) assert.ok(GUN_MEMBER_KEYS.includes(k), `key ${k}`);
   assert.ok(![...souls].some(s => /\/map/.test(s)), 'no map soul');
   assert.ok(souls.has(memberSoul) && keys.size >= 10, `Gun saw the puts: ${souls.size} souls, ${keys.size} keys`);
+  { const g = gun._.graph[memberSoul] || {};
+    const miss = ['peer_id', 'name', 'character_id', 'resources_id', 'alliance', 'life_max'].filter(k => g[k] !== full[k]);
+    assert.equal(miss.length, 0, `static core in Gun's record after 10 min (a lost first put must heal): missing ${miss}`); }
   const gEnd = graph0();
   assert.ok(gEnd > 0 && gEnd <= 7, `graph ${gEnd} nodes (member + its 6 path nodes)`);
   const rec = gun._.graph[memberSoul]; const clean = { ...rec }; delete clean._;
-  assert.ok(recordBytes(clean) <= GUN_MEMBER_CAP, `graph record ${recordBytes(clean)} B`);
-  console.log(`ok  10-min sim: ${action} actions, ${puts} puts (${perAction.toFixed(2)}/action — literal "≤ 1/action" would need dropping GUN_URGENT), max gap ${Math.max(...gaps) / 1000} s, ${souls.size} souls (member path only), ${keys.size} keys ⊆ GUN_MEMBER_KEYS, graph ${gEnd} nodes after 10 min, record ${recordBytes(clean)} B`);
+  assert.ok(recordBytes(clean) <= GUN_MEMBER_CAP, `graph record ${recordBytes(clean)} B, first put ${firstLanded ? 'landed' : 'LOST (healed by the periodic full put)'}`);
+  console.log(`ok  10-min sim: ${action} actions, ${puts} puts (${perAction.toFixed(2)}/action — literal "≤ 1/action" would need dropping GUN_URGENT), max gap ${Math.max(...gaps) / 1000} s, ${souls.size} souls (member path only), ${keys.size} keys ⊆ GUN_MEMBER_KEYS, graph ${gEnd} nodes after 10 min, record ${recordBytes(clean)} B, first put ${firstLanded ? 'landed' : 'LOST (healed by the periodic full put)'}`);
 }
 
 console.log('all gun-member checks passed');

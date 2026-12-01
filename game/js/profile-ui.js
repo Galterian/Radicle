@@ -22,6 +22,9 @@
 // The top of this file is pure (no DOM) so a node script can import and check the helpers.
 import { ACTION_HELP } from './rules_text.js';
 import { effectSource, makeSourceBadge } from './effect_source.js';
+import { WBC3_KIND, wbc3Unit, wbc3Resources, wbc3NameSuggestion } from './wbc3.js';   // WBC3 look picker (user 2026-12-01)
+import { loadWbc3Catalog } from './sprites.js';
+import { createWbc3Picker } from './wbc3-picker.js';
 
 // Mirrors profile.mjs LIMITS; the server's copy (GET /api/profile → limits) wins when present.
 export const DEFAULT_LIMITS = {
@@ -1053,7 +1056,17 @@ async function openCharacterEditor(mode, charId) {
   const portrait = h('img', { class: 'pe-portrait', alt: '' });
   const unitName = h('div', { class: 'pe-unit-name' });
   let audio = null, voiceAt = 0;
-  const curUnit = () => units.find(u => u.kind === c.resources?.kind && u.id === c.resources?.id) || null;
+  // A WBC3 look (user 2026-12-01): its info sheet as the portrait, its own voice (select / ready / order lines) + the class's.
+  let wbc3Cat = null;
+  const curUnit = () => {
+    if (c.resources?.kind === WBC3_KIND) {
+      const w = wbc3Unit(wbc3Cat, c.resources.id), r = w && wbc3Resources(wbc3Cat, w.id);
+      return w ? { kind: WBC3_KIND, id: w.id, name: w.name, unit: `${w.hero ? '★ ' : ''}${w.name}`, race: w.race || '', group: w.group || '', portrait: r.sprites.info?.path || null, info: true,
+          sounds: ['select', 'ready', 'order'].flatMap(k => (r.sounds?.[k] || []).map(x => ({ path: x.path, ...(x.quote ? { line: x.quote } : {}) }))) }
+        : { kind: WBC3_KIND, id: c.resources.id, name: c.resources.id, unit: c.resources.id.replace(/^wbc3:/, ''), race: '', portrait: null, sounds: [] };
+    }
+    return units.find(u => u.kind === c.resources?.kind && u.id === c.resources?.id) || null;
+  };
   // The voice (user 2026-11-23): EVERY line of the unit, one per click — mixed with the class's voice (a custom class
   // speaks with a unit of its own): unit, class, unit, class, … then the rest of the longer list.
   const voiceLines = () => {
@@ -1078,7 +1091,9 @@ async function openCharacterEditor(mode, charId) {
     const src = assetUrl(u?.portrait);
     portrait.hidden = !src;
     if (src) portrait.src = src;
-    unitName.textContent = u ? `${u.unit}${u.race ? ` (${u.race})` : ''}` : 'unknown unit';
+    portrait.classList.toggle('info', !!u?.info);
+    unitName.textContent = u ? `${u.unit}${u.race ? ` (${u.race})` : ''}${u.kind === WBC3_KIND ? (u.race ? ' · WBC3 look, race ' + u.race : ` · WBC3 look${u.group ? ` (${u.group})` : ''}, no race — neutral to every village`) : ''}` : 'unknown unit';
+    if (unitCtl) unitCtl.disabled = u?.kind === WBC3_KIND;
     const n = voiceLines().length;
     playBtn.disabled = !n;
     voiceLabel.textContent = n ? `${n} line${n === 1 ? '' : 's'}` : '';
@@ -1094,8 +1109,31 @@ async function openCharacterEditor(mode, charId) {
         showUnit(); refresh();
       } })
     : null;
+  // The WBC3 picker (create only): race tabs → heroes & units → preview → pick. The pick sets the look + race and
+  // suggests a name of that race (kept only while the name field still holds the drawn / suggested one).
+  let suggested = c.name || '';
+  const takenNames = new Set((S.profile?.characters || []).map(x => x.name));
+  let picker = null;
+  const pickerBox = h('div', { class: 'pe-wbc3', hidden: true });
+  const pickBtn = create ? h('button', { type: 'button', class: 'pe-wbc3-btn', text: '⚔ Pick a WBC3 hero or unit…', title: 'any Warlords Battlecry 3 hero or unit, by race: it gives the look and the race; stats stay yours', onclick: () => {
+    if (!picker) {
+      const before = c.resources ? { ...c.resources } : null;
+      picker = createWbc3Picker({ value: c.resources?.kind === WBC3_KIND ? c.resources.id : null, onPick: (w) => {
+        if (w) {
+          c.resources = { kind: WBC3_KIND, id: w.id };
+          if (!c.name || c.name === suggested) { suggested = wbc3NameSuggestion(wbc3Cat, w.id, takenNames); c.name = suggested; nameIn.value = suggested; }
+        } else c.resources = before?.kind === WBC3_KIND ? null : before;
+        if (!c.resources) { const u0 = units[0]; if (u0) c.resources = { kind: u0.kind, id: u0.id }; }
+        voiceAt = 0; showUnit(); refresh();
+      } });
+      pickerBox.append(picker.el);
+    }
+    pickerBox.hidden = !pickerBox.hidden;
+    pickBtn.textContent = pickerBox.hidden ? '⚔ Pick a WBC3 hero or unit…' : '▴ hide the WBC3 picker';
+  } }) : null;
   showUnit();
-  left.append(section(['Unit ', !create && lockTag()], unitCtl, h('div', { class: 'pe-unit' }, portrait, h('div', { class: 'pe-unit-meta' }, unitName, h('div', { class: 'pe-voice' }, playBtn, voiceLabel)))));
+  loadWbc3Catalog().then(x => { wbc3Cat = x; showUnit(); });
+  left.append(section(['Unit ', !create && lockTag()], unitCtl, pickBtn, pickerBox, h('div', { class: 'pe-unit' }, portrait, h('div', { class: 'pe-unit-meta' }, unitName, h('div', { class: 'pe-voice' }, playBtn, voiceLabel)))));
 
   // Combo (random, never editable)
   left.append(section(['Combo ', h('span', { class: 'pe-lock', text: '🎲 random, fixed' })],
