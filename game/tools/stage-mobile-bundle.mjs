@@ -50,7 +50,8 @@ while (queue.length) {
   if (!/\.(mjs|js)$/.test(rel)) continue;
   const src = stripComments(fs.readFileSync(path.join(GAME, rel), 'utf8'));
   for (const m of src.matchAll(IMPORT_RE)) {
-    const dep = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1]));
+    // A query / hash is part of the module URL, not the file name (unit-host.mjs: './unit-host-probe.mjs?unit=__probe&n=0').
+    const dep = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1].replace(/[?#].*$/, '')));
     if (!dep.startsWith('..') && !dep.startsWith('node_modules/') && !dep.startsWith('tools/out/')) queue.push(dep);
   }
   if (rel.startsWith('tools/')) for (const m of src.matchAll(JSON_NEAR_RE)) {
