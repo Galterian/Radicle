@@ -22,6 +22,10 @@ import { loadEffectDefs } from '../effect-engine.mjs';
 import { naturalKind } from '../natural-perms.mjs';
 import { ELEM_STAT } from '../monster-deck.mjs';
 import { legalPick, safePick } from '../charges.mjs';   // 2026-11-30: card picks around the Smith charge bans (the peer's hand msg `banned`)
+import { seedMathRandom } from '../seeded-random.mjs';
+// SWARM_RANDOM_SEED (2026-12-02, repeatable A/B swarms): the bots' choices come from the seed. Network timing still
+// differs run to run, so two runs drift apart after a while — but they start the same.
+if (seedMathRandom(process.env.SWARM_RANDOM_SEED, 'swarm-test')) console.log(`[swarm] SWARM_RANDOM_SEED ${process.env.SWARM_RANDOM_SEED}: bot choices are repeatable`);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const launcher = process.argv[2] || 'http://127.0.0.1:7357';
@@ -68,6 +72,7 @@ const buildingKind = (seed, q, r) => {
 // Building walls (2026-12-01): SWARM_WALLS_P (per action, default 0 = off) — walk to a walls building within 14 and
 // stand on it SWARM_WALLS_STAY actions (default 24), so its ring rises arc by arc and a complete one says "already built".
 const WALLS_P = Number(process.env.SWARM_WALLS_P ?? 0), WALLS_STAY = Math.max(3, Number(process.env.SWARM_WALLS_STAY ?? 24));
+const WALLS_FIRST = process.env.SWARM_WALLS_FIRST === '1';
 const _wallsMemo = new Map();
 const isWallsBuilding = (seed, q, r) => {
   const k = `${seed}:${q},${r}`;
@@ -433,6 +438,26 @@ function startAgent(peerId, port, attempt = 0) {
         return;
       }
     }
+    // Building walls (SWARM_WALLS_P, 2026-12-01): walk to a walls building, stand on it WALLS_STAY actions.
+    // SWARM_WALLS_FIRST=1 (2026-12-02, the walls load scenario): this runs before the fight branches and a monster in
+    // reach does not call the walk off — the walls rise even in the combat swarm. Default: after them, as before.
+    const wallsStep = () => {
+      if (WALLS_P > 0 && !a.wallsGoal && a.rounds - (a.wallsAt ?? -99) >= 30 && Math.random() < WALLS_P) {
+        const b = wallsNear(a.map.seed, { q: me.tile_q, r: me.tile_r }, 14);
+        if (b) { a.wallsGoal = b; a.wallsUntil = a.rounds + 3 * b.d + 12; a.wallsStay = null; console.log(`[swarm] ${peerId.slice(0, 14)} walking to the walls building (${b.q},${b.r}), ${b.d} hexes`); }
+      }
+      if (a.wallsGoal) {
+        const g = a.wallsGoal, on = me.tile_q === g.q && me.tile_r === g.r;
+        if (on && a.wallsStay === null) { a.wallsStay = a.rounds + WALLS_STAY; a.wallsStands = (a.wallsStands || 0) + 1; console.log(`[swarm] ${peerId.slice(0, 14)} stands on the walls building (${g.q},${g.r}) for ${WALLS_STAY} actions`); }
+        if (on && a.rounds < a.wallsStay) { queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: null }); send({ kind: 'lock' }); return true; }
+        if (!on && a.wallsStay === null && a.rounds <= a.wallsUntil && (WALLS_FIRST || !(near && dist(near) <= 2))) {
+          a.dest = { q: g.q, r: g.r }; queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: { q: g.q, r: g.r } }); send({ kind: 'lock' }); a.moves++; a.wallsWalks = (a.wallsWalks || 0) + 1; return true;
+        }
+        a.wallsGoal = null; a.wallsAt = a.rounds;
+      }
+      return false;
+    };
+    if (WALLS_FIRST && wallsStep()) return;   // SWARM_WALLS_FIRST: walls before the fight
     // Invisibility in hand and not invisible yet: cast it (Posture / Empty Posture, 2 emissions), mostly.
     const invIdx = amInvis ? -1 : a.hand.findIndex(c => isEffect(c) && EFFECT_RULES[c.effect_id]?.hides);
     if (invIdx >= 0 && Math.random() < 0.7) {
@@ -524,20 +549,7 @@ function startAgent(peerId, port, attempt = 0) {
       send({ kind: 'target', target: near.peer_id }); send({ kind: 'lock' });
       return;
     }
-    // Building walls (SWARM_WALLS_P, 2026-12-01): walk to a walls building, stand on it WALLS_STAY actions.
-    if (WALLS_P > 0 && !a.wallsGoal && a.rounds - (a.wallsAt ?? -99) >= 30 && Math.random() < WALLS_P) {
-      const b = wallsNear(a.map.seed, { q: me.tile_q, r: me.tile_r }, 14);
-      if (b) { a.wallsGoal = b; a.wallsUntil = a.rounds + 3 * b.d + 12; a.wallsStay = null; console.log(`[swarm] ${peerId.slice(0, 14)} walking to the walls building (${b.q},${b.r}), ${b.d} hexes`); }
-    }
-    if (a.wallsGoal) {
-      const g = a.wallsGoal, on = me.tile_q === g.q && me.tile_r === g.r;
-      if (on && a.wallsStay === null) { a.wallsStay = a.rounds + WALLS_STAY; a.wallsStands = (a.wallsStands || 0) + 1; console.log(`[swarm] ${peerId.slice(0, 14)} stands on the walls building (${g.q},${g.r}) for ${WALLS_STAY} actions`); }
-      if (on && a.rounds < a.wallsStay) { queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: null }); send({ kind: 'lock' }); return; }
-      if (!on && a.wallsStay === null && a.rounds <= a.wallsUntil && !(near && dist(near) <= 2)) {
-        a.dest = { q: g.q, r: g.r }; queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: { q: g.q, r: g.r } }); send({ kind: 'lock' }); a.moves++; a.wallsWalks = (a.wallsWalks || 0) + 1; return;
-      }
-      a.wallsGoal = null; a.wallsAt = a.rounds;
-    }
+    if (!WALLS_FIRST && wallsStep()) return;   // building walls (wallsStep, defined above)
     // Hunt the nearest living monster (that is what stresses the resolver);
     // wander 3–9 hexes only when none is known.
     // Holding Resurrect with a corpse in view: walk to it (the raise needs contact).

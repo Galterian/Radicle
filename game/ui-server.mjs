@@ -51,6 +51,10 @@ function villageNearSpawn(seed) {
   return villageCatalogReady() ? villageOfCell(seed, 0, 0) : null;
 }
 import { randomBytes } from 'node:crypto';
+import { seedMathRandom } from './seeded-random.mjs';
+// SWARM_RANDOM_SEED (2026-12-02, repeatable A/B swarms — only the swarm scripts set it): the host's random hero and the
+// "random" monster joins come out the same every run.
+if (seedMathRandom(process.env.SWARM_RANDOM_SEED, 'launcher')) console.log(`[launcher] SWARM_RANDOM_SEED ${process.env.SWARM_RANDOM_SEED}: random picks are repeatable`);
 import { definitionsCollectionText, readCollection } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { handleEditorRequest } from './editor-api.mjs';   // rules editor /rules/* (+ its node API), launcher only
 import { handleProfileApi, attachProfileSync, profilePath, loadProfile, characterOf, topCharacter, teamCharacters, profileEnv } from './profile.mjs';
@@ -307,6 +311,8 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
   let MAP_SEED = seedForNewDimension(DIM_ID);
   // TEST_MAP_SEED (test modes only, 2026-12-01): replay a swarm's map in a private test (its log's "map: seed …" line)
   if (test && process.env.TEST_MAP_SEED) { MAP_SEED = process.env.TEST_MAP_SEED; console.log(`[launcher] TEST_MAP_SEED: map seed ${MAP_SEED}`); }
+  // SWARM_MAP_SEED (2026-12-02, repeatable A/B swarms): a hosted Swarm-* dimension (always a fresh name) on a fixed map.
+  if (!test && process.env.SWARM_MAP_SEED && /^Swarm-/.test(DIM_NAME)) { MAP_SEED = process.env.SWARM_MAP_SEED; console.log(`[launcher] SWARM_MAP_SEED: map seed ${MAP_SEED}`); }
   if (!test) {
     try {
       const old = (await listPublishedDimensions({ sync: false })).find(d => dimIdOf(d) === DIM_ID && d.doors?.length);
@@ -585,7 +591,9 @@ async function joinDimension({ dimensionName, doorId, placement, side, character
   const knownMap = mapFromDoors(dim);
   // 'far' ("Join my team") lands 30–50 hexes out, past the known map, on a hex
   // the deterministic map says is walkable; every other placement stays on it.
-  const startTile = fixedTile || placeFromDoors({ members, anchorPeerId: anchorDoor?.peer_id, side, placement, knownMap, preferredTile, salt: randomBytes(4).toString('hex'),
+  // SWARM_RANDOM_SEED (2026-12-02, repeatable A/B swarms): a Swarm-* joiner lands where it landed last run (seed + label)
+  const salt = process.env.SWARM_RANDOM_SEED && /^Swarm-/.test(dim.dimension_name || '') ? `${process.env.SWARM_RANDOM_SEED}:${label || entityName || ''}` : randomBytes(4).toString('hex');
+  const startTile = fixedTile || placeFromDoors({ members, anchorPeerId: anchorDoor?.peer_id, side, placement, knownMap, preferredTile, salt,
     anchorTile: anchorDoor?.tile, nearTile: placement === 'nearby' ? nearTile : null });
   if (!fixedTile && placement !== 'far' && !knownMap.has(startTile.q, startTile.r)) throw new Error('placement failed');
   console.log(`[launcher] ${dimensionName}: map from ${dim.doors.length} Doors = ${knownMap.size()} hexes in ${knownMap.blockCount()} blocks (seed ${knownMap.seed})`);

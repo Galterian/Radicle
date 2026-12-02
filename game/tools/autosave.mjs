@@ -65,6 +65,30 @@ function flatProps(obj) {
 }
 const propsOf = (o) => Object.fromEntries(((o && o.properties) || []).map(p => [p.name, p.value]));
 
+// A hex's tile GID is a pure function of (seed, q, r), so it is computed once per hex and kept (stall hunt 2026-12-02,
+// swarm-1456: every flush re-ran the biome noise over the whole known map — ~1.7 s frozen per hero per minute, 38× the
+// top stall). One seed at a time; prefillBiomes() fills the new hexes in short slices before a flush.
+let _gidSeed = null, _gids = new Map();
+function gidCache(seed) { if (_gidSeed !== seed) { _gidSeed = seed; _gids = new Map(); } return _gids; }
+function gidAt(seed, biome, q, r) {
+  const cache = gidCache(seed), key = `${q},${r}`;
+  let gid = cache.get(key);
+  if (gid === undefined) { const idx = BIOMES.indexOf(biome.biomeAt(q, r)); gid = idx >= 0 ? idx + 1 : 0; cache.set(key, gid); }
+  return gid;
+}
+// Compute the GIDs not cached yet, yielding to the event loop every `sliceMs` so a big first save never freezes the peer.
+export async function prefillBiomes(snap, sliceMs = 8) {
+  const seed = String(snap.seed ?? ''), biome = biomeFor(seed), cache = gidCache(seed);
+  let t0 = Date.now();
+  for (const b of Array.isArray(snap.blocks) ? snap.blocks : []) {
+    for (const t of blockTiles(b)) {
+      if (cache.has(`${t.q},${t.r}`)) continue;
+      gidAt(seed, biome, t.q, t.r);
+      if (Date.now() - t0 >= sliceMs) { await new Promise(r => setImmediate(r)); t0 = Date.now(); }
+    }
+  }
+}
+
 // Pure: snapshot → Tiled v1.10 compatible JSON object.
 export function tmjFromSnapshot(snap) {
   const seed = String(snap.seed ?? '');
@@ -82,10 +106,8 @@ export function tmjFromSnapshot(snap) {
       if (!data) { data = new Array(CHUNK * CHUNK).fill(0); buckets.set(key, data); }
       const lx = t.q - cq * CHUNK;
       const ly = t.r - cr * CHUNK;
-      const biomeName = biome.biomeAt(t.q, t.r);
-      const biomeIdx = BIOMES.indexOf(biomeName);
       // GID 0 = unknown. GID 1..N = biome index into the tileset.
-      data[ly * CHUNK + lx] = biomeIdx >= 0 ? biomeIdx + 1 : 0;
+      data[ly * CHUNK + lx] = gidAt(seed, biome, t.q, t.r);
     }
   }
   const chunks = [...buckets.entries()]
@@ -332,6 +354,7 @@ export function start({ dimensionId, dimensionName, mapSeed, intervalMs = 60_000
     _writing = true;
     const snap = getSnapshot();
     try {
+      await prefillBiomes(snap);
       const tmj = tmjFromSnapshot(snap);
       await writeAtomic(autosavePath, tmj);
       _dirty = false;      // only clear after the rename lands

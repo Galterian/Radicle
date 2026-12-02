@@ -129,11 +129,25 @@ import { pvHandle, pvHello } from './proposal-votes.mjs';   // PV: proposal vote
 import { definitionsCollectionText, catalogSourceOf } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { phylacteryConfig, possessArchivePick, phylacteryPick, releasedCompanions } from './possess.mjs';   // Possess / Phylactery (user ruling 2026-11-17)
 import { boundReleaseOf, boundReleases, releasedBoundView } from './bound-release.mjs';   // bound-creature release judged on the frozen view (2026-11-19)
+import { seedMathRandom, seededRandom } from './seeded-random.mjs';   // SWARM_RANDOM_SEED: repeatable A/B swarms (2026-12-02)
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // -------- config via env --------
 const PEER_LABEL        = ENV.PEER_LABEL        || 'player-1';          // human-readable
+// SWARM_RANDOM_SEED (2026-12-02, repeatable load for A/B swarms): this unit's own random choices — class pick, deck
+// shuffles, NPC wandering, bot talk — come from seed + label instead of Math.random's own, so the same unit makes the
+// same choices every run. Never the resolver (it has its own seeded dice). Only in Swarm-* / private test dimensions;
+// not under UNIT_HOST (units sharing one process share Math.random — they would not get one stream each).
+let SWARM_SEEDED = false;
+if (ENV.SWARM_RANDOM_SEED && (ENV.TEST_MODE || /^Swarm-/.test(ENV.DIM_NAME || ''))) {
+  if (UNIT_HOST) console.log(`[${PEER_LABEL}] SWARM_RANDOM_SEED ignored under UNIT_HOST (one Math.random per process)`);
+  else if ((SWARM_SEEDED = seedMathRandom(ENV.SWARM_RANDOM_SEED, PEER_LABEL))) console.log(`[${PEER_LABEL}] SWARM_RANDOM_SEED ${ENV.SWARM_RANDOM_SEED}: my own random choices are repeatable`);
+}
+// The class pick and the deck shuffles get a stream each (seed + label + purpose): how many other draws came first
+// depends on network timing, and a shared stream made ally-1's class differ between two seeded runs.
+const ownStream = (purpose) => SWARM_SEEDED ? seededRandom(`${ENV.SWARM_RANDOM_SEED}:${PEER_LABEL}:${purpose}`) : () => Math.random();
+const rndClass = ownStream('class'), rndDeck = ownStream('deck');
 // Freeze hunt (S10, 2026-11-27): the heavy paths leave a breadcrumb; the stall line names the last one (see SELF_STALL_MS).
 let busyMark = 'boot', busyMarkAt = Date.now();
 const mark = (what) => { busyMark = what; busyMarkAt = Date.now(); };
@@ -316,6 +330,19 @@ let _autosave = null;   // local TMJ autosave controller (see game/tools/autosav
 // Door + bus `who` / replay — Gun's two jobs. Default stays Gun ON until a swarm confirms.
 const NOGUN = !Gun;
 const PEER_GUN_URLS     = NOGUN ? [] : (ENV.PEER_GUN_URLS   || '').split(',').filter(Boolean); // relays of other peers
+// GUN_LINKS=k (stall hunt 2026-12-02; the user keeps Gun): dial only k of those relays — the first (the spawner's /
+// launcher's pick) + k−1 at random — instead of all. A joiner dialled every relay it knew (3…19 links in Swarm-1734,
+// ~180 among 20 peers) and Gun hands every message to every link but its source, so each of ~440 unique records/min
+// arrived ~20× (~10 MB/min in AND out per peer); 1800 with NOGUN=1: stalls 202 → 5. Gun's dedupe (message id, 9 s)
+// + forwarding still reach every peer over a few hops on a sparse mesh. GUN_LINKS=0 = all (as before). The full list
+// still goes to my companions (they cap it themselves, my relay first).
+const GUN_LINKS         = ENV.GUN_LINKS === undefined || ENV.GUN_LINKS === '' ? 3 : Math.max(0, Number(ENV.GUN_LINKS) || 0);   // default 3 (user 2026-12-02, after 1928 / 1945); 0 = all
+const GUN_LINK_URLS     = (() => {
+  if (!GUN_LINKS || PEER_GUN_URLS.length <= GUN_LINKS) return PEER_GUN_URLS;
+  const rnd = ownStream('gunlinks'), rest = PEER_GUN_URLS.slice(1);
+  for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+  return [PEER_GUN_URLS[0], ...rest.slice(0, GUN_LINKS - 1)];
+})();
 const BOOTSTRAP_MADDRS  = (ENV.BOOTSTRAP || '').split(',').filter(Boolean);        // libp2p peers
 const RADICLE_PUSH_SEC  = Number(ENV.RADICLE_PUSH_SEC || 600);           // first push at t=60s (end of turn 2 round 3 at 6s/round), then every 10 min
 const RADICLE_PUSH_FIRST_SEC = Number(ENV.RADICLE_PUSH_FIRST_SEC || 60); // initial delay before the first door push — paper rule: 2nd turn, 3rd round = 60s
@@ -328,8 +355,11 @@ const RADICLE_PUSH_FIRST_SEC = Number(ENV.RADICLE_PUSH_FIRST_SEC || 60); // init
 // the mesh (sync_region_tiers.failure_mode → treated as Empty Posture).
 const ROUND_SEC         = Number(ENV.ROUND_SEC        || 6);
 const ROUNDS_PER_TURN   = Number(ENV.ROUNDS_PER_TURN  || 3);
-const COMMIT_WAIT_MS    = Number(ENV.COMMIT_WAIT_MS   || 800);
-const REVEAL_WAIT_MS    = Number(ENV.REVEAL_WAIT_MS   || 1500);
+// Handshake caps (user 2026-12-02, were 800 / 1500): at 6 s, swarm 1037 (400 / 1200) vs 12020532 (800 / 1500) — 0 late
+// reveals, 0 divergences, nothing measurable lost; planning gains up to 0.7 s.
+const COMMIT_WAIT_MS    = Number(ENV.COMMIT_WAIT_MS   || 400);
+const REVEAL_WAIT_MS    = Number(ENV.REVEAL_WAIT_MS   || 1200);
+const GOSSIP_D          = Math.max(2, Number(ENV.GOSSIP_D) || 4);   // gossipsub mesh size (libp2p setup below); 4 since 2026-12-02 (A/B swarm-1609 vs 1621: stalls 62 → 4, late reveals 571 → 287)
 // Extra wait for a reveal whose commit we already hold (a phone over the Nostr bus is seconds slower).
 const REVEAL_GRACE_MS   = Number(ENV.REVEAL_GRACE_MS  || 4000);
 // S7 fixed clock (user 2026-11-27, scale to ~20 nodes; CLOCK_SCHEDULE=1, off by default): action N runs on the wall
@@ -340,11 +370,12 @@ const REVEAL_GRACE_MS   = Number(ENV.REVEAL_GRACE_MS  || 4000);
 // a smaller epoch only ever moves the action number forward, so the mesh converges on the oldest schedule.
 const CLOCK_SCHEDULE = ENV.CLOCK_SCHEDULE === '1';
 // One action = ROUND_SEC (6 s) with every phase included (user 2026-11-27: "6 seconds should be with all the phases
-// included") — planning gets what the hard commit + reveal windows leave (6000 - 800 - 1500 = 3.7 s by default).
+// included") — planning gets what the hard commit + reveal windows leave (6000 - 400 - 1200 = 4.4 s by default).
 const CLOCK_PERIOD_MS = Number(ENV.CLOCK_PERIOD_MS || ROUND_SEC * 1000);
 let clockEpoch = null;
 let standingTarget = null;   // S7: the hero's next journey hex (UI), reset every planning window (standingOrder)
 const cohortSelf = new Map();   // S7: action -> Map("q,r|life" -> {tile, life, n}) — noteCohortSelf / adoptCohortSelf
+const selfVotes = new Map();    // majority repair: action -> { agree, other: Map("q,r|life" -> {tile, life, n}), done } (noteSelfVote)
 const REVEAL_LATE_MS = Number(ENV.REVEAL_LATE_MS || 300);   // a reveal sent later than this before the boundary misses the others
 const STANDING_ACTIONS = Number(ENV.STANDING_ACTIONS || ROUNDS_PER_TURN);
 const playedFor = new Map();   // action -> [{actor, kind, status, kept}] — fallbacks / standing orders my resolver played
@@ -596,7 +627,15 @@ const libp2p = await createLibp2p({
     // hero, its companions, the monsters and a village's 11+ villagers — past ~14 local peers every one of them sat
     // under the graylist (−80): publishes reached 0 recipients, only Gun's slim records got through (no npc_id, no
     // world edits — a hired builder never left its village, its follower took the villagers for foes).
-    pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, scoreParams: { IPColocationFactorWeight: 0 } }),
+    // fastMsgIdFn (2026-12-02, stall hunt): a message reaches me once per mesh link (5–8 copies), and without it gossipsub
+    // checked the ed25519 signature of EVERY copy before finding it a duplicate — 3,200–5,200 checks/min for ~650 unique
+    // messages, 69.5 s of Swarm-1130's 352 s of event-loop freezes. Now a copy seen before is dropped first. Same
+    // identity as gossipsub's own signed message id (from + seqno); its cache is filled only after a valid check, so a
+    // forged first copy cannot shadow the real one. Local only: nothing on the wire changes. GOSSIP_FAST_ID=0: off (A/B).
+    // GOSSIP_D (default 4; gossipsub's own is 6): mesh links per peer; every message is sent / received ~D times. Lo / hi follow.
+    pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, scoreParams: { IPColocationFactorWeight: 0 },
+      ...(ENV.GOSSIP_FAST_ID === '0' ? {} : { fastMsgIdFn: (m) => (m.from && m.seqno ?`${Buffer.from(m.from).toString('base64')}:${Buffer.from(m.seqno).toString('hex')}` : `d:${createHash('sha1').update(m.data || new Uint8Array(0)).digest('base64')}`) }),
+      ...(GOSSIP_D !== 6 ? { D: GOSSIP_D, Dlo: Math.max(1, GOSSIP_D - 2), Dhi: GOSSIP_D * 2, Dout: Math.max(0, Math.min(Math.floor(GOSSIP_D / 2), GOSSIP_D - 3)) } : {}) }),
   },
 });
 await libp2p.start();
@@ -660,7 +699,7 @@ if (Gun?.SEA?.opt?.pack && !Gun.SEA.opt.pack.__chaosWrapped) {   // (hosted copi
 const nullGun = () => { const c = { get: () => c, map: () => c, on: () => c, once: () => c, off: () => c, put: () => c }; return c; };
 const gun = NOGUN ? nullGun() : Gun({
   web: gunHttp,
-  peers: PEER_GUN_URLS,              // mesh with the other peers' relays
+  peers: GUN_LINK_URLS,              // mesh with the other peers' relays (all, or GUN_LINKS of them)
   file: GUN_DIR,
   localStorage: false,
   axe: false,
@@ -674,7 +713,7 @@ if (!NOGUN) netAttachGun(gun);
 netStart({ label: PEER_LABEL });
 const wipeGunDir = () => { try { fsSync.rmSync(GUN_DIR, { recursive: true, force: true }); } catch {} };
 if (!UNIT_HOST) process.on('exit', wipeGunDir);   // hosted: peerStop wipes it
-console.log(NOGUN ? `[${PEER_LABEL}] NOGUN=1 — Gun off: no relay, no client, no puts / reads` : `[${PEER_LABEL}] gun relay on ${myGunUrl}; peers = ${PEER_GUN_URLS.join(', ') || '(none yet)'}`);
+console.log(NOGUN ? `[${PEER_LABEL}] NOGUN=1 — Gun off: no relay, no client, no puts / reads` : `[${PEER_LABEL}] gun relay on ${myGunUrl}; peers = ${GUN_LINK_URLS.join(', ') || '(none yet)'}${GUN_LINK_URLS.length < PEER_GUN_URLS.length ? ` (GUN_LINKS ${GUN_LINKS} of ${PEER_GUN_URLS.length} known)` : ''}`);
 
 const dimRoot = gun.get('chaosd6').get('dimensions').get(DIM_ID);
 const myNode  = dimRoot.get('doors').get(DOOR_ID).get('members').get(PEER_ID_STRING);
@@ -1492,7 +1531,7 @@ const foreignBootClass = await clPeer.boot(ENV.FORCE_FOREIGN_CLASS ? { file: ENV
   const npcClasses = (GAMEMODELS?.npcs?.[CREATURE_ID]?.unit?.classes || []).filter(c => data.classes[c]);
   const fightPool = npcClasses.length ? npcClasses : null;
   if (!cls && entity.kind === 'creature') { const pl = fightPool || pool; cls = pl[parseInt(sha256Hex(`class:${CREATURE_ID}`).slice(0, 8), 16) % pl.length]; }
-  if (!cls) cls = pool[Math.floor(Math.random() * pool.length)];
+  if (!cls) cls = pool[Math.floor(rndClass() * pool.length)];
   entity.classId = cls;
   entity.className = data.classes[cls]?.name || clPeer.info(cls)?.name || cls;   // CH: a foreign class's own name
   entity.permanents.add(cls);
@@ -1919,7 +1958,7 @@ if (!profileChar) {
   // FORCE_SKILLS=skill_a,skill_b (dev/test only) pins those skills into the 4 dealt.
   const forced = (ENV.FORCE_SKILLS || '').split(',').filter(id => SKILLS_IMPLEMENTED.includes(id) && data.skills[id]);
   const pool = SKILLS_IMPLEMENTED.filter(id => data.skills[id] && !forced.includes(id));
-  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rndDeck() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
   for (const id of [...forced, ...pool].slice(0, 4)) deck.push(makeSkillCard(id));
 }
 if (entity.kind === 'character' && !profileChar) {
@@ -1928,7 +1967,7 @@ if (entity.kind === 'character' && !profileChar) {
   // contiguous Postures emit elements (Rule 19). FORCE_EFFECTS pins them.
   const forcedE = (ENV.FORCE_EFFECTS || '').split(',').map(s => s.trim()).filter(id => EFFECTS_IMPLEMENTED.includes(id) && data.effects[id]);
   const poolE = EFFECTS_IMPLEMENTED.filter(id => data.effects[id] && !forcedE.includes(id));
-  for (let i = poolE.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [poolE[i], poolE[j]] = [poolE[j], poolE[i]]; }
+  for (let i = poolE.length - 1; i > 0; i--) { const j = Math.floor(rndDeck() * (i + 1)); [poolE[i], poolE[j]] = [poolE[j], poolE[i]]; }
   for (const id of [...forcedE, ...poolE].slice(0, 3)) deck.push(makeEffectCard(id));
 }
 // Monster effect cards (user rulings 2026-11-15, rule_monster_deck_effects): a wild creature (not a companion /
@@ -2097,7 +2136,7 @@ if (ENV.FOREIGN_CARD_REFS_JSON && !profileChar) {
   }
 }
 // Shuffle.
-for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rndDeck() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
 // FORCE_FOREIGN_EFFECT=<def.json>[,<def.json>…] (dev/test; Test Random: my drafts): player-branch effects on top of my deck (E4 handshake).
 // FORCE_FOREIGN_COPIES=n (1–4, tools/effect-gen-test.mjs): n copies, the first on top, the others every 4th card after it.
 const forcedFiles = (v) => String(v || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 4);
@@ -2384,6 +2423,59 @@ function digestObj(o) { return sha256Hex(JSON.stringify(o)); }
 
 let lastEnvelopeAt = 0;
 let lastBusAt = 0;                 // last envelope / snapshot that went out on the Nostr bus
+// World edits off the envelopes (stall hunt 2026-12-02, user OK): the slim envelope snapshot carried my
+// world_edits_json + world_ledger_json (a copy of everyone's edits) on every commit / reveal / state hash — with ~20
+// building walls standing ~16 KB per envelope instead of ~5.5 (Swarm-1816: libp2p in 3 → 10 MB/min per peer). Now
+// every snapshot names them by `world_sig` (12 chars); my envelopes carry the strings only for WORLD_CARRY envelopes
+// after they changed (≈ 2 actions, so the peers in the round get them on the envelopes as before); the full snapshot
+// (state frames, whoReply, bus `state`) always carries them. A receiver whose copy does not match the newest
+// world_sig asks that peer for its full state (worldSigCheck → `state_ask` on libp2p, targeted bus `who`).
+// WORLD_LEAN=0: the strings on every envelope again (A/B).
+const WORLD_LEAN = ENV.WORLD_LEAN !== '0';
+const WORLD_CARRY = 6;
+let worldSigMemo = { e: null, l: null, sig: '' };
+function worldSigOf(e, l) {
+  if (worldSigMemo.e !== e || worldSigMemo.l !== l) worldSigMemo = { e, l, sig: createHash('sha1').update(e).update('|').update(l).digest('base64').slice(0, 12) };
+  return worldSigMemo.sig;
+}
+let envWorldSig = '', envWorldCarry = 0;
+function leanWorld(s) {   // my slim envelope snapshot → without the world strings once every peer had WORLD_CARRY chances
+  if (!WORLD_LEAN || !s.world_sig) return s;
+  if (s.world_sig !== envWorldSig) { envWorldSig = s.world_sig; envWorldCarry = WORLD_CARRY; }
+  if (envWorldCarry > 0) { envWorldCarry--; return s; }
+  const { world_edits_json, world_ledger_json, ...rest } = s;
+  return rest;
+}
+// Receiver side: worldSigHave = the world_sig my stored strings of that peer belong to (set only from a statement
+// that carried both strings and its sig). Stale → ask, at most every WORLD_ASK_MS per peer; until the full state
+// arrives the copy I have stays in use (as when an envelope is lost).
+const worldSigHave = new Map(), worldAskAt = new Map();
+const WORLD_ASK_MS = 3000;
+let worldAsks = 0;
+function worldSigCheck(p, merged) {
+  const id = merged.peer_id;
+  if (p.world_sig && 'world_edits_json' in p && merged.world_edits_json === p.world_edits_json && merged.world_ledger_json === p.world_ledger_json) worldSigHave.set(id, p.world_sig);
+  if (!merged.world_sig || worldSigHave.get(id) === merged.world_sig) return;
+  if (Date.now() - (worldAskAt.get(id) || 0) < WORLD_ASK_MS) return;
+  worldAskAt.set(id, Date.now());
+  if (++worldAsks <= 3 || worldAsks % 50 === 0) console.log(`[${PEER_LABEL}] world: my copy of ${merged.name || id}'s world edits is not its newest (${merged.world_sig}) — asking for its full state (#${worldAsks})`);
+  try {   // a merge can come in (Door / Gun) before libp2p or the bus exist
+    const raw = JSON.stringify({ kind: 'state_ask', dim: DIM_ID, to: id, from: PEER_ID_STRING });
+    netStat('libp2p', 'out', 'state_ask', raw.length);
+    libp2p.services.pubsub.publish(TOPIC_STRONG, new TextEncoder().encode(raw)).catch(() => {});
+    bus?.publish('who', { peer_id: PEER_ID_STRING, to: id });
+  } catch { worldAskAt.delete(id); }
+}
+let stateAskAt = 0;
+function stateAskReply() {   // asked by name: my full state on libp2p, at most once a second (askers coalesce)
+  if (Date.now() - stateAskAt < 1000) return;
+  stateAskAt = Date.now();
+  setTimeout(() => {
+    const raw = JSON.stringify({ kind: 'state', dim: DIM_ID, state: currentStateSnapshot() });
+    netStat('libp2p', 'out', 'state', raw.length);
+    libp2p.services.pubsub.publish(TOPIC_STRONG, new TextEncoder().encode(raw)).catch(() => {});
+  }, 50 + Math.floor(Math.random() * 200));
+}
 async function emitEnvelope({ type, payload, actionIndex = hg.round, viaBus = null, state = null }) {
   const env = {
     type,
@@ -2399,7 +2491,7 @@ async function emitEnvelope({ type, payload, actionIndex = hg.round, viaBus = nu
     // Piggyback our public snapshot so receivers always resolve against fresh
     // tile/life and the bus doesn't need a separate state event every round
     // (public relays rate-limit chatty senders).
-    state: state || currentStateSnapshot(true),
+    state: state || leanWorld(currentStateSnapshot(true)),
   };
   env._hash = digestObj(env);
   hg.selfParent = env._hash;
@@ -2460,6 +2552,7 @@ libp2p.services.pubsub.addEventListener('message', (ev) => {
     // Full public snapshot frame (not an envelope: no tape, no hash — older builds drop it on dimension_id).
     // `clock` (M6 step 1): the slim core record sent on every clock change (publishClock) — merged the same way.
     if ((env?.kind === 'state' || env?.kind === 'clock') && env.dim === DIM_ID) { if (mergePeerState(env.state)) peersToUI(); return; }
+    if (env?.kind === 'state_ask') { if (env.dim === DIM_ID && env.to === PEER_ID_STRING) stateAskReply(); return; }   // worldSigCheck
     receiveEnvelope(env, 'libp2p');
   }
   catch (e) { console.warn(`[${PEER_LABEL}] bad pubsub frame: ${e.message}`); }
@@ -2623,6 +2716,7 @@ function currentStateSnapshot(slim = false) {
     team_name: PROFILE_TEAM, profile_char_id: profileChar ? PROFILE_CHAR_ID : (ENV.SHADOW_PROFILE_CHAR_ID || ''), resources_id: myLookId(),
     llm_srv: llmRouter?.serving() ? 1 : 0,   // AI skirmish: my llama-server answers my team's bots (llm-route.mjs, signed)
   };
+  if (WORLD_LEAN) s.world_sig = worldSigOf(s.world_edits_json, s.world_ledger_json);   // names the two strings (leanWorld)
   if (slim) return s;
   // Live clock + network hints so a joining peer can align its turn counter
   // and dial the mesh. Gun rejects arrays in nested puts, hence the CSV.
@@ -2772,6 +2866,7 @@ function mergePeerState(p, via = 'wire') {
   const merged = { ...prev, ...p };
   notePrior(snapPrior, prev, merged);   // Swarm-0559: the statement from before its owner resolved its newest action
   peersPublic.set(p.peer_id, merged);
+  if (merged.world_sig) worldSigCheck(p, merged);   // world edits off the envelopes: is my copy the newest?
   if (p.replaces && p.replaces !== p.peer_id && peersPublic.has(p.replaces)) {
     // Every replace keeps the replaced id out (b9 2026-11-26, phone: "my shadow and the restored me at once"): a hero
     // restored under a NEW peer id replaces its old id, which then came back on its own snapshots and was shadowed
@@ -3629,7 +3724,7 @@ if (NOSTR_ENABLED) {
     onEvent(type, payload) {
       if (type === 'env') receiveEnvelope(payload, 'bus');
       else if (type === 'state' || type === 'clock') { if (mergePeerState(payload)) peersToUI(); }
-      else if (type === 'who' && payload?.peer_id && payload.peer_id !== PEER_ID_STRING) whoReply('bus');
+      else if (type === 'who' && payload?.peer_id && payload.peer_id !== PEER_ID_STRING && (!payload.to || payload.to === PEER_ID_STRING)) whoReply('bus');   // `to`: worldSigCheck asks one peer
       else if (type === 'map' && busRpc && payload?.to === PEER_ID_STRING) busRpc.deliver(payload);   // map-sync request/response addressed to us (M3; metered by the bus as kind `map`)
       else if (type === 'fx' && payload?.to === PEER_ID_STRING) fxPeer.onBus(payload);   // E4 foreign-effect fetch addressed to us
       else if (type === 'sk' && payload?.to === PEER_ID_STRING) skPeer.onBus(payload);   // S4 foreign-skill fetch addressed to us
@@ -3820,7 +3915,7 @@ function enterPhase(name) {
   // planning frame lands; the throttled roster (PEERS_UI_MS) came after it, so the step was aimed from the tile I had
   // just left — the hex I now stand on — and the hero stood still every other action.
   if (name === 'planning' && uiClients.size) { if (peersUiTimer) clearTimeout(peersUiTimer); for (const ws of uiClients) ws._peersDue = true; flushPeersUI(); }
-  if (name === 'planning') { adoptCohortSelf(); schedulePrePlan(); const act = hg.action; setTimeout(() => { if (hg.action === act) buildFallback(); }, Math.min(800, Math.max(0, ms * 0.2))); }
+  if (name === 'planning') { adoptCohortSelf(); adoptSelfMajority(); schedulePrePlan(); const act = hg.action; setTimeout(() => { if (hg.action === act) buildFallback(); }, Math.min(800, Math.max(0, ms * 0.2))); }
   if (name === 'planning' && AI_ROLE && llmRouter?.available() && !IS_HUMAN) llmKick();
   broadcastUI({ kind: 'phase', name, seconds: Math.round(ms / 100) / 10, heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN });
 }
@@ -3855,7 +3950,11 @@ let roundMembers = { action: -1, ids: [] };
 // The held snapshots as of planning end (Swarm-0559): doResolution reads non-revealers from these, not from a
 // peersPublic that their owners' post-resolution frames reach on some peers before they resolve and not on others.
 let roundBase = { action: -1, peers: null };
-function freezeRoundMembers() { roundMembers = { action: hg.action, ids: computeStrongMembers() }; roundBase = { action: hg.action, peers: new Map(peersPublic) }; return roundMembers.ids; }
+function freezeRoundMembers() { roundMembers = { action: hg.action, ids: computeStrongMembers() }; roundBase = { action: hg.action, peers: new Map(peersPublic) }; noteMembersAt(roundMembers); return roundMembers.ids; }
+// Who I waited for, the last few actions (2026-12-02): a late reveal from one of them is a card my resolver missed; one
+// from outside my region (a lone unit a phase behind, an explorer far away) never mattered here — the log says which.
+const membersAt = new Map();
+function noteMembersAt(rm) { membersAt.set(rm.action, new Set(rm.ids)); for (const k of membersAt.keys()) if (k < rm.action - 8) membersAt.delete(k); }
 // Who we wait for. Commits: the strong region. Reveals: the strong region plus
 // EVERY peer whose commit for this action we have seen — a committer is alive,
 // at our action and about to reveal, and its reveal may well affect an entity
@@ -3926,14 +4025,20 @@ function bootRevealPending() {
   return !!committed && [...committed].some(id => id !== PEER_ID_STRING && !seen.has(id) && (peersPublic.get(id)?.life ?? 1) > 0);
 }
 // Reveals that still arrive after we closed their action — each one is an action our resolver missed.
-let lateReveals = 0;
+let lateReveals = 0, lateMemberReveals = 0;
 function noteLateReveal(env) {
   const k = actionKey(env.turn, env.round);
   if (k >= hg.action) return;
   lateReveals++;
+  // A member of that action's round (membersAt) = a card I really missed — always logged, counted on its own; a unit
+  // outside it never touched my resolver (2026-12-02: 205 of swarm-1621's 287 were one lone villager a phase behind).
+  // (a committer counts too: the reveal step waits for every unit whose commit it holds — expectedMembers('reveal'))
+  const member = membersAt.has(k) ? membersAt.get(k).has(env.actor_peer_id) || !!commitsSeen.get(k)?.has(env.actor_peer_id) : null;
+  if (member) lateMemberReveals++;
+  const tag = member ? ` — a member of my round (late member reveal #${lateMemberReveals})` : member === false ? ' — outside my round' : '';
   // Always the first one per action (triage needs to see a peer that is late action after action), else capped.
   const firstForAction = k !== noteLateReveal.lastAction; noteLateReveal.lastAction = k;
-  if (lateReveals <= 5 || firstForAction || lateReveals % 20 === 0) console.warn(`[${PEER_LABEL}] late reveal #${lateReveals}: ${env.actor_peer_id} T${env.turn}.R${env.round + 1} arrived at action ${hg.action} (${currentPhase}) — not resolved here`);
+  if (member || lateReveals <= 5 || firstForAction || lateReveals % 20 === 0) console.warn(`[${PEER_LABEL}] late reveal #${lateReveals}: ${env.actor_peer_id} T${env.turn}.R${env.round + 1} arrived at action ${hg.action} (${currentPhase}) — not resolved here${tag}`);
 }
 async function pullFromDiscovery(kind, map) {
   if (!DISCOVERY_URL) return;
@@ -8023,7 +8128,7 @@ async function doResolution() {
 function reshuffleIfEmpty() {
   if (deck.length || !discard.length) return;
   for (const c of discard.splice(0)) deck.push(c);
-  for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+  for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(rndDeck() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
 }
 
 // End of one action: the played card leaves the hand (no draw yet — rule 10
@@ -11458,10 +11563,39 @@ function applyMissedFallback(played) {
   console.log(`[${PEER_LABEL}] my fallback was played for me at action ${fbr.action} (${fbr.why}) — ${spent.length} card(s) spent${r.chain ? `, cast ${x.status === 'retry' ? 're-emits' : 'advanced'}` : ''}`);
   broadcastUI(handMsg());
 }
+// Majority repair (stall hunt 2026-12-02, swarm-1456 T23.R1): a reveal that reached me late made me play its unit's
+// fallback while the rest of the cohort had the real reveal — my own unit came out on another tile than on ~10 peers
+// that agreed with each other, and my snapshot then pulled it back on all of them. For my latest resolved action, when
+// at least 2 peers report one other result for MY unit and they outnumber the peers that agree with me (I count too),
+// my unit takes that tile / life before I plan the next action — the catch-up adoption (adoptCohortSelf), for a slip.
+function noteSelfVote(k, mine, region) {
+  const me = mine.region.find(x => x.id === PEER_ID_STRING), t = (region || []).find(x => x.id === PEER_ID_STRING);
+  if (!me || !t || !Array.isArray(t.tile) || typeof t.life !== 'number') return;
+  const v = selfVotes.get(k) || { agree: 0, other: new Map(), done: false };
+  if (t.tile[0] === me.tile[0] && t.tile[1] === me.tile[1] && t.life === me.life) v.agree++;
+  else { const key = `${t.tile[0]},${t.tile[1]}|${t.life}`, o = v.other.get(key) || { tile: t.tile, life: t.life, n: 0 }; o.n++; v.other.set(key, o); }
+  selfVotes.set(k, v);
+  if (selfVotes.size > 6) selfVotes.delete(Math.min(...selfVotes.keys()));
+  adoptSelfMajority();
+}
+function adoptSelfMajority() {
+  if (currentPhase !== 'planning' || entity.life <= 0 || !lastStateHashes.size) return;   // never under my own running resolver
+  const k = Math.max(...lastStateHashes.keys()), v = selfVotes.get(k);
+  if (!v || v.done || k !== hg.action - 1) return;   // only the action just resolved: a later one already built on my tile
+  const best = [...v.other.values()].sort((a, b) => b.n - a.n)[0];
+  if (!best || best.n < 2 || best.n <= v.agree + 1) return;
+  v.done = true;
+  if (best.tile[0] === entity.tile.q && best.tile[1] === entity.tile.r && best.life === entity.life) return;
+  console.log(`[${PEER_LABEL}] majority repair: ${best.n} peer(s) resolved my unit at action ${k} as (${best.tile[0]},${best.tile[1]}) hp${best.life}, ${v.agree} agreed with my (${entity.tile.q},${entity.tile.r}) hp${entity.life} — I take theirs`);
+  entity.tile = { q: best.tile[0], r: best.tile[1] };
+  if (best.life > 0) entity.life = Math.min(entity.lifeMax, best.life);   // a death is left to the normal damage path
+  publishPublicState().catch(() => {});
+}
 function checkStateHash(env) {
   const k = actionKey(env.turn, env.round);
   noteCohortSelf(k, env.payload?.region);
   const mine = lastStateHashes.get(k);
+  if (mine && env.payload?.region) noteSelfVote(k, mine, env.payload.region);
   if (!mine || !env.payload?.state_hash || mine.hash === env.payload.state_hash) return;
   const theirs = new Map((env.payload.region || []).map(e => [e.id, e]));
   const diffs = [];
@@ -12028,10 +12162,22 @@ function catchUpClock() {
   // 8.4 s rounds while their caps waited on it). A far peer one ahead is not
   // evidence of anything — a lone explorer with an empty region closes its
   // rounds the instant its deadline passes and must not pace the dimension.
+  // …but not a unit that only just joined (swarm-1652 T10.R2, 2026-12-02): a fresh joiner has heard nobody on the wire
+  // yet, so its region is empty and it closes its first actions the instant its deadline passes — one ahead of
+  // everyone. All 16 others took that as "I am a round behind", skipped action 31 and adopted the joiner's fallback-made
+  // view of their own units. A joiner adopted the cohort's clock on joining, so it is never legitimately ahead of it; if
+  // the cohort really is ahead, its established members show it too.
   if (skipped === 1 && !CLOCK_SCHEDULE) {
     const strong = new Set(expectedMembers());
-    const ahead = livePeers().find(p => p.peer_id !== PEER_ID_STRING && p.action === hg.action + 1 && strong.has(p.peer_id));
-    if (!ahead) return false;
+    // fresh = joined AFTER me and only just: at boot everyone is new, and there the earlier joiners ahead of me are
+    // right (swarm-1707: "fresh" alone kept foe-2 behind player-1 / foe-1 for its first 3 actions — 3 lost).
+    const fresh = (p) => { const j = Date.parse(p.joined_at || ''); return Number.isFinite(j) && j > Date.parse(JOINED_AT) && Date.now() - j < (BOOT_WIDE_ACTIONS + 1) * ROUND_SEC * 1000; };
+    const aheadAll = livePeers().filter(p => p.peer_id !== PEER_ID_STRING && p.action === hg.action + 1 && strong.has(p.peer_id));
+    const ahead = aheadAll.find(p => !fresh(p));
+    if (!ahead) {
+      if (aheadAll.length && catchUpClock.freshSaid !== hg.action) { catchUpClock.freshSaid = hg.action; console.log(`[${PEER_LABEL}] clock: ${aheadAll.map(p => p.peer_id).join(', ')} one action ahead but just joined — not a sign that I am behind`); }
+      return false;
+    }
     ref = ahead;
   }
   const oldTurn = hg.turn, oldAction = hg.action;
