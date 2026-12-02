@@ -31,6 +31,7 @@
 // uses, libs, name, version}) binds a definition so every skillHook call folds it in; validateSkillDef checks it
 // first; isForeignSkillId(id). Without the engine every foreign skill is refused (deterministically: every peer of
 // the same build refuses) and stripped through sk_missing.
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -61,7 +62,7 @@ export function skKey(ref) { return sha256Hex(canonicalJson({ skill: ref.sha256,
 
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, ''));
 const jsonFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => path.join(dir, f)) : []);
-const DEFAULT_DEFS_DIR = () => process.env.SKILL_DEFS_DIR || SKILLS_DATA_DIR;
+const DEFAULT_DEFS_DIR = () => ENV.SKILL_DEFS_DIR || SKILLS_DATA_DIR;
 /** The ids the definitions loader accepted: skills.mjs's eager bundle for the default dir, else skill-engine's
  *  loader on `dir` (lenient where supported). → { ids: Set|null, errors: [string] } (ids null = loader unavailable). */
 function loaderIds(dir) {
@@ -305,13 +306,13 @@ export function gateSkills(reveals, missing, statusOf, refsByActor, isBuiltin) {
 }
 
 // ------------------------------------------------------------------ the peer adapter (peer.mjs glue)
-const envMs = (name, dflt) => { const v = Number(process.env[name]); return Number.isFinite(v) && v >= 0 ? v : dflt; };
+const envMs = (name, dflt) => { const v = Number(ENV[name]); return Number.isFinite(v) && v >= 0 ? v : dflt; };
 export async function createSkPeer({ selfId, label = selfId, dimId, ui = () => {}, log: logIn = null, nameOf = () => null, engine: engineIn, validate: validateIn, onReady = null, onLearned: learnedOut = null } = {}) {
   const log = logIn || ((line) => console.log(`[${label}] sk: ${line}`));
   const bundled = bundledSkillSet();
   const engine = engineIn !== undefined ? engineIn : skillsEngine();
   let validate = validateIn ?? null, validatorInfo = validateIn ? 'injected' : 'none';
-  if (validateIn === undefined && process.env.SK_VALIDATOR !== '0') {
+  if (validateIn === undefined && ENV.SK_VALIDATOR !== '0') {
     try {
       const m = await import('./tools/skills-rebalancing-check.mjs');
       if (typeof m.checkSkill === 'function') { validate = (def) => m.checkSkill(def); validatorInfo = `skills-rebalancing-check ${m.VALIDATOR_VERSION || '?'}`; }
@@ -319,13 +320,13 @@ export async function createSkPeer({ selfId, label = selfId, dimId, ui = () => {
   }
   // SK_ACCEPT=0: this player refuses every foreign skill (local policy) — its reveals list them in sk_missing,
   // so those skills are stripped for everybody in the action.
-  if (process.env.SK_ACCEPT === '0') { validate = () => ({ verdict: 'reject', reasons: ['SK_ACCEPT=0: this player refuses foreign skills'] }); validatorInfo = 'SK_ACCEPT=0 (refuse all)'; }
+  if (ENV.SK_ACCEPT === '0') { validate = () => ({ verdict: 'reject', reasons: ['SK_ACCEPT=0: this player refuses foreign skills'] }); validatorInfo = 'SK_ACCEPT=0 (refuse all)'; }
   else if (foreignRefuser(label)) { validate = () => ({ verdict: 'reject', reasons: ['FOREIGN_REFUSERS: this player refuses foreign skills'] }); validatorInfo = 'FOREIGN_REFUSERS (refuse all)'; }   // PS
-  const cache = process.env.CHAOSD6_SKILLS_CACHE === 'memory' ? createMemoryCache() : createSkillCache({ dir: skillsCacheDir() });
+  const cache = ENV.CHAOSD6_SKILLS_CACHE === 'memory' ? createMemoryCache() : createSkillCache({ dir: skillsCacheDir() });
   const fallbackFetchers = [];
-  if (process.env.CHAOSD6_SKILLS_DIR) fallbackFetchers.push(gitSkillFetcher({ dir: process.env.CHAOSD6_SKILLS_DIR }));
-  if (process.env.SK_HTTPD !== '0') {
-    const httpd = httpdSkillFetcher({ seedHost: process.env.CHAOSD6_SKILLS_SEED || undefined });
+  if (ENV.CHAOSD6_SKILLS_DIR) fallbackFetchers.push(gitSkillFetcher({ dir: ENV.CHAOSD6_SKILLS_DIR }));
+  if (ENV.SK_HTTPD !== '0') {
+    const httpd = httpdSkillFetcher({ seedHost: ENV.CHAOSD6_SKILLS_SEED || undefined });
     fallbackFetchers.push(async (r) => (r.commit && (r.repo || !SKILLS_RID.includes('TODO')) ? httpd(r) : null));
   }
   const refOut = (ref, verdict) => ({ ...compactRef(ref), kind: 'skill', ...(verdict ? { verdict } : {}) });
@@ -334,7 +335,7 @@ export async function createSkPeer({ selfId, label = selfId, dimId, ui = () => {
   let request = null;
   let active = false;
   const sync = createSkSync({
-    selfId, store, cache, fallbackFetchers, log, opts: process.env.SK_PREFETCH === '0' ? { prefetch: false } : {},   // FXG: SK_PREFETCH=0 (tests) — no sk_have prefetch
+    selfId, store, cache, fallbackFetchers, log, opts: ENV.SK_PREFETCH === '0' ? { prefetch: false } : {},   // FXG: SK_PREFETCH=0 (tests) — no sk_have prefetch
     request: (peerId, msg) => (request ? request(peerId, msg) : Promise.reject(Object.assign(new Error('no transport yet'), { code: 'NO_ROUTE' }))),
     onLearned: (p, src) => { active = true; log(`learned ${p.ref.id} (${prefixOf(p.ref.sha256)}, ${p.ref.branch || 'no branch'}, verdict ${p.verdict}) from ${src}`); notice('learned', p, src && src.startsWith('peer:') ? src : null); try { learnedOut?.(p, src); } catch {} },
     onShared: (p, peer) => { log(`shared ${p.ref.id} (${prefixOf(p.ref.sha256)}) with ${peer}`); notice('shared', p, peer); },
@@ -361,7 +362,7 @@ export async function createSkPeer({ selfId, label = selfId, dimId, ui = () => {
       try {
         const libObjs = (def.uses || []).map(u => { const l = bundled.libs.get(u); if (!l) throw new Error(`library ${u} not bundled`); return l; });
         const slug = String(def.id || '').replace(/^skill_/, '').replace(/_/g, '-');
-        const ref0 = makeSkRef(def, libObjs, { repo: process.env.SK_FORCE_REPO || '', branch: process.env.SK_FORCE_BRANCH || `players/local/${slug}`, commit: process.env.SK_FORCE_COMMIT || '', ns: process.env.SK_FORCE_NS || '' });   // PV: SK_FORCE_NS = publisher namespace (NID)
+        const ref0 = makeSkRef(def, libObjs, { repo: ENV.SK_FORCE_REPO || '', branch: ENV.SK_FORCE_BRANCH || `players/local/${slug}`, commit: ENV.SK_FORCE_COMMIT || '', ns: ENV.SK_FORCE_NS || '' });   // PV: SK_FORCE_NS = publisher namespace (NID)
         const prep = sync.adopt(def, ref0, libObjs);
         if (prep.status !== 'ready') { log(`FORCE_FOREIGN_SKILL ${def.id}: refused (${prep.reason || prep.status})`); return null; }
         active = true;

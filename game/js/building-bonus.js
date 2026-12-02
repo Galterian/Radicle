@@ -15,8 +15,9 @@
 //                                    Powerful Attack on an Attack, …)
 //     { kind: 'stance', code }      an Empty Posture here fights as `code` (P / B)
 //     { kind: 'teleport' }          stepping in sends a hero to `teleportTargets`
-//     { kind: 'walls' }             standing here at the end of a turn's 3rd action
-//                                    raises a connected wall arc 5 hexes out (3 turns)
+//     { kind: 'walls' }             standing here at the end of a turn's 3rd action raises the next arc of
+//                                    its wall ring 5 hexes out; a wall lasts until destroyed; a complete ring:
+//                                    the building does nothing until 50 turns later (js/building-walls.js)
 //     { kind: 'mend' }              end of the 3rd action here: +1 life
 //     { kind: 'explore' }           end of the 3rd action here: a distant place
 //                                    (20–28 hexes away) is explored
@@ -42,6 +43,7 @@
 import { featureAt, onFeaturesChanged } from './features.js';
 import { bigFeatureAt } from './bigfeature.js';
 import { hash32 } from './map.js';
+import { WALL_REBUILD_TURNS } from './building-walls.js';
 
 const DIRS = [[+1, 0], [+1, -1], [0, -1], [-1, 0], [-1, +1], [0, +1]];
 const STATS = ['vitality', 'world', 'matter', 'will'];
@@ -182,7 +184,7 @@ export function bonusText(b) {
   if (p?.kind === 'skill') out.push(`${SKILL_NAME[p.skill] || p.skill} rides free on every action you play here (when the action fits it)`);
   if (p?.kind === 'stance') out.push(`an Empty Posture here fights as ${STANCE_NAME[p.code]}`);
   if (p?.kind === 'teleport') out.push('stepping in teleports a hero far away');
-  if (p?.kind === 'walls') out.push('stand here at the end of a turn: a wall arc rises 5 hexes away (3 turns)');
+  if (p?.kind === 'walls') out.push(`stand here at the end of a turn: the next arc of a wall ring rises 5 hexes away — it stands until destroyed; once the ring is complete the building does nothing, and ${WALL_REBUILD_TURNS} turns later standing here rebuilds what fell`);
   if (p?.kind === 'mend') out.push('stand here at the end of a turn: +1 life');
   if (p?.kind === 'explore') out.push('stand here at the end of a turn: a place 20+ hexes away is explored');
   if (p?.kind === 'draw') out.push('stand here at the end of a turn: draw a card');
@@ -310,13 +312,24 @@ export function teleportTargets(seed, q, r) {
 // arc continues where the previous turn's ended (user 2026-11-28: "not built in a consistent way" — it used to land
 // in a random direction every turn), so the arcs that stand at once (3 turns) make one unbroken wall going round;
 // where on the ring it starts is fixed per building.
-export function wallArc(seed, q, r, turn) {
-  const R = 5;
+function ringOf(q, r, R = 5) {
   const ring = [];
   let cq = q + DIRS[4][0] * R, cr = r + DIRS[4][1] * R;
-  for (let side = 0; side < 6; side++) for (let i = 0; i < R; i++) { ring.push({ q: cq, r: cr }); cq += DIRS[side][0]; cr += DIRS[side][1]; }
+  for (let side = 0; side < 6; side++) for (let i = 0; i < R; i++) { ring.push({ q: cq, r: cr, slot: ring.length }); cq += DIRS[side][0]; cr += DIRS[side][1]; }
+  return ring;
+}
+export function wallArc(seed, q, r, turn) {
+  const ring = ringOf(q, r);
   const start = Math.floor(roll(seed, q, r, 'arc') * ring.length) + 5 * turn;
   return [-2, -1, 0, 1, 2].map(k => ring[(((start + k) % ring.length) + ring.length) % ring.length]);
+}
+// The whole ring of a walls building in build order (user ruling 2026-12-01, js/building-walls.js): its 30 hexes
+// ({ q, r, slot } — slot = the hex's fixed index on the ring), starting where wallArc's turn-0 arc starts and going
+// round, so the arcs raised one after the other make one unbroken wall.
+export function wallRing(seed, q, r) {
+  const ring = ringOf(q, r);
+  const start = Math.floor(roll(seed, q, r, 'arc') * ring.length) - 2;
+  return ring.map((_, k) => ring[(((start + k) % ring.length) + ring.length) % ring.length]);
 }
 // A place 20–28 hexes away an explore building shows on turn `turn`.
 export function exploreTarget(seed, q, r, turn) {

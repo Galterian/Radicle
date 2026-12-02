@@ -11,6 +11,7 @@ import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, s
 import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE } from './villages.js';
 import { denAt, denCardText } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
 import { ledgerUnits } from './world-ledger.js';
+import { buildingWalls, wallEditsFromUnits } from './building-walls.js';   // building walls: dimension state (2026-12-01)
 // Buildings created during play (Animator copy / Priest Shrine, 2026-11-14): everyone's world_edits_json
 // `made:q,r` → the features.js overlay (renderer + object cards repaint through onFeaturesChanged).
 // World edits are dimension state (js/world-ledger.js, 2026-11-18): an author who left still counts via the others' ledgers.
@@ -346,10 +347,23 @@ function dungeonEdits() {
   return out;
 }
 const dungeonIsExplored = (id) => dungeonExplored(dungeonEdits().get(id), state.turn ?? 0, id.startsWith('lrn:') ? LEARN_REARM_TURNS : undefined);
-// Obstacles (Creation walls, building walls) from everyone's snapshot.
+// Obstacles (Creation walls) from everyone's snapshot, and the building walls (2026-12-01: world edits — the
+// dimension's ledger, so they stand after their raiser left; js/building-walls.js).
+let _bwallsMemo = { key: null, list: [] };
+function dimWalls() {
+  const ents = state.entities || [];
+  const key = ents.map(p => `${p.peer_id}:${(p.world_edits_json || '').length}:${(p.world_ledger_json || '').length}`).join('|');
+  if (key !== _bwallsMemo.key) {
+    let list = [];
+    try { list = buildingWalls(wallEditsFromUnits(ledgerUnits(ents))).map(o => ({ ...o, alliance: ents.find(e => e.peer_id === o.owner)?.alliance || o.side })); } catch (e) { console.warn('[building walls]', e); }
+    _bwallsMemo = { key, list };
+  }
+  return _bwallsMemo.list;
+}
 function allObstacles() {
   const out = [];
   for (const p of state.entities) { try { for (const o of JSON.parse(p.obstacles_json || '[]')) out.push({ ...o, owner: p.peer_id, alliance: p.alliance }); } catch {} }
+  out.push(...dimWalls());
   return out;
 }
 // The stat a building adds to a unit standing on it (0 elsewhere).
@@ -1776,29 +1790,27 @@ function renderRoster() {
         powerBadge: pid.startsWith('class_') ? null : (permPower[pid] || null),
       }));
       fillSkillCardStack(stack, stackItems, { variant: 'strip', badge: 'perm' });
-      // Enemy permanents: double-click emits my best point-buy stat (Rule 24)
-      // at that perm. The server rolls the die; if it beats the perm's power
-      // the perm shatters at the end of this action.
-      if (isEnemyRow && !state.locked) {
-        for (const node of stack.querySelectorAll('.skill-card')) {
-          const pid = node.dataset.id;
-          if (!pid || pid.startsWith('class_')) continue;
+      // Every permanent card (mine or anyone's): a tap shows what it is (user 2026-12-01). On an enemy's, a second tap
+      // within 450 ms (a double tap / double-click — tracked here, not by 'dblclick', since the roster re-renders
+      // between the two taps) emits my best stat of that permanent's elements at it (Rule 24 point-buy); the peer
+      // aims it at the closest adjacent enemy, so the enemy must stand next to my hero.
+      for (const node of stack.querySelectorAll('.skill-card')) {
+        const pid = node.dataset.id;
+        if (!pid) continue;
+        const enemyPerm = isEnemyRow && !pid.startsWith('class_');
+        const stats = enemyPerm ? permStats(pid) : [];
+        if (enemyPerm) {
           node.classList.add('enemy-perm');
-          const stats = permStats(pid);
-          const queued = stats.length && state.destroy?.stat && stats.includes(state.destroy.stat);
-          if (queued) node.classList.add('destroy-queued');
-          node.addEventListener('dblclick', (ev) => {
-            ev.stopPropagation();
-            if (state.locked || !stats.length) return;
-            const me = state.entities.find(p => p.peer_id === state.myPeerId);
-            const myStat = (k) => Number(me?.[`stat_${k}`] ?? me?.stats?.[k]) || 0;
-            const best = stats.slice().sort((a, b) => myStat(b) - myStat(a))[0];
-            uilog('destroy-perm', { detail: `${e.peer_id} ${pid} via ${best}` });
-            send({ kind: 'destroy', stat: best });
-            cancelPathJourney('manual pick');
-            logUI(`⚒ emit ${best} at ${e.name}'s ${pid.replace(/^(skill|effect)_/, '')}`, 'phase');
-          });
+          if (stats.length && state.destroy?.stat && stats.includes(state.destroy.stat)) node.classList.add('destroy-queued');
         }
+        node.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const key = `${e.peer_id}|${pid}`, now = performance.now();
+          const second = rosterPermTap.key === key && now - rosterPermTap.at < 450;
+          rosterPermTap = second ? { key: '', at: 0 } : { key, at: now };
+          if (second && enemyPerm) destroyRosterPerm(e, pid, stats);
+          else showPermInfo(e, pid, enemyPerm ? stats : null, ev.clientX, ev.clientY);
+        });
       }
       if (collapsed) {
         const toggle = document.createElement('button');
@@ -1820,6 +1832,11 @@ function renderRoster() {
       // Skill cards inside this row shouldn't toggle the log filter when the
       // user is reading one — only the empty region / name counts.
       if (ev.target.closest('.skill-card') || ev.target.closest('.perm-toggle')) return;
+      // The portrait: centre the map on that unit (my own = follow my hero again) — user 2026-12-01.
+      if (ev.target.closest('.thumb')) {
+        if (mine) rendererRef?.recentre();
+        else if (Number.isInteger(e.tile_q) && Number.isInteger(e.tile_r)) rendererRef?.centreOn(e.tile_q, e.tile_r);
+      }
       // An enemy class colour chip: first click arms it, the second sends the strike (destroy with class + elem).
       const chipEl = ev.target.closest('.chip.clickable');
       if (chipEl && isEnemyRow && chipEl.dataset.reanimElem) {   // C1 ruling 2026-11-16: a reanimated unit's element
@@ -2118,31 +2135,10 @@ let _hoverCardKey = null;
 // hovered a unit, the card is still rendered without the extra chips/info.
 // Invalidate the cached key so the next mousemove rebuilds with the new data.
 onEntityExtraReady(() => { _hoverCardKey = null; });
-function renderHoverCard(clientX, clientY) {
-  const card = document.getElementById('hover-card');
-  if (!card) return;
-  const pid = state.ui.hoverPeerId;
-  const p = pid ? state.entities.find(e => e.peer_id === pid) : null;
-  const res = p ? resOf(p) : null;
-  // No unit under the cursor: fall back to a one-line card for whatever map
-  // object sits on the hovered hex (building / landmark / scatter).
-  const obj = !p && state.ui.hoverTile ? objectAt(state.ui.hoverTile.q, state.ui.hoverTile.r) : null;
-  // The detail card already shows this object — no one-liner on top of it.
-  const detailOpen = obj && state.ui.objectCard && state.ui.objectCard.q === obj.q && state.ui.objectCard.r === obj.r;
-  if ((!p && !obj) || detailOpen) { card.hidden = true; _hoverCardKey = null; return; }
-  card.hidden = false;
-  card.classList.toggle('object', !!obj);
-  card.classList.toggle('unit', !!p);
-  // Rebuild innerHTML on identity change so the detail section fits whatever
-  // caller is active (unit vs. object). The hover card re-mounts on every
-  // mousemove; keeping it DOM-light avoids layout churn — plus the key below
-  // skips the rebuild when nothing material has changed.
-  const key = p
-    ? `U:${p.peer_id}|${p.life}/${p.life_max}|${p.permanents_csv || ''}|${sourceEpoch()}|${p.peer_id === state.myPeerId ? state.hand.filter(c=>isSkill(c)).map(c=>c.card_id).join(',') : ''}`
-    : `O:${obj.q},${obj.r}|${obj.id || obj.label || obj.kind}`;
-  const dirty = key !== _hoverCardKey;
-  _hoverCardKey = key;
-  if (dirty && p) {
+// A unit's info (portrait, hp, stats, class, permanents, my held skills): the hover card's body, also shown inside the
+// talk card of a unit I lead / a friendly hero (user 2026-12-01: the commands dialogue had hidden its stats and class).
+function fillUnitCard(card, p) {
+  const res = resOf(p);
     const sub = res ? `${res._entryName || ''}${res.wbc3_name ? ' · ' + res.wbc3_name : ''}${res.wbc3_race ? ' (' + res.wbc3_race + ')' : ''}` : (p.source_id || '');
     const srcPath = res?.sprites?.info?.path || res?.portrait?.path || '';
     const src = srcPath ? assetUrl(srcPath) : '';
@@ -2216,7 +2212,33 @@ function renderHoverCard(clientX, clientY) {
     }
     const skillWrap = card.querySelector('.hc-skills');
     if (skillWrap) fillSkillCardStack(skillWrap, heldSkillIds, { variant: 'tooltip' });
-  } else if (dirty && obj) {
+}
+function renderHoverCard(clientX, clientY) {
+  const card = document.getElementById('hover-card');
+  if (!card) return;
+  const pid = state.ui.hoverPeerId;
+  const p = pid ? state.entities.find(e => e.peer_id === pid) : null;
+  const res = p ? resOf(p) : null;
+  // No unit under the cursor: fall back to a one-line card for whatever map
+  // object sits on the hovered hex (building / landmark / scatter).
+  const obj = !p && state.ui.hoverTile ? objectAt(state.ui.hoverTile.q, state.ui.hoverTile.r) : null;
+  // The detail card already shows this object — no one-liner on top of it.
+  const detailOpen = obj && state.ui.objectCard && state.ui.objectCard.q === obj.q && state.ui.objectCard.r === obj.r;
+  if ((!p && !obj) || detailOpen) { card.hidden = true; _hoverCardKey = null; return; }
+  card.hidden = false;
+  card.classList.toggle('object', !!obj);
+  card.classList.toggle('unit', !!p);
+  // Rebuild innerHTML on identity change so the detail section fits whatever
+  // caller is active (unit vs. object). The hover card re-mounts on every
+  // mousemove; keeping it DOM-light avoids layout churn — plus the key below
+  // skips the rebuild when nothing material has changed.
+  const key = p
+    ? `U:${p.peer_id}|${p.life}/${p.life_max}|${p.permanents_csv || ''}|${sourceEpoch()}|${p.peer_id === state.myPeerId ? state.hand.filter(c=>isSkill(c)).map(c=>c.card_id).join(',') : ''}`
+    : `O:${obj.q},${obj.r}|${obj.id || obj.label || obj.kind}`;
+  const dirty = key !== _hoverCardKey;
+  _hoverCardKey = key;
+  if (dirty && p) fillUnitCard(card, p);
+  else if (dirty && obj) {
     const src = obj ? assetUrl(obj.path) : '';
     card.innerHTML = `
       <div class="hc-head">
@@ -2290,7 +2312,7 @@ function objectAtBase(q, r) {
         element: elem, element_name: el?.name || elem.replace(/^elem_/, ''),
         element_tint: el ? elementTint(el.colorHint) : '#78b56a',
         threshold,
-        desc: ob.wall ? `A wall raised by ${ob.label ? `the ${ob.label.replace(/ wall$/, '')}` : 'a building'}${owner ? ` (${owner.name} stood there)` : ''}. Nobody passes it, its raiser included, until it falls${ob.until_turn ? ` at the end of turn ${ob.until_turn}` : ''} or Matter wears it down.` : `${el ? el.name : 'Earth'} wall token placed by Creation. Impassable for low-Matter creatures; destroyed when an enemy emits ${el ? el.name : 'Earth'} and clears every point of its remaining hp (either outright above half, or whittled by Matter-chip damage each action). Allies walk through.`,
+        desc: ob.wall ? `A wall raised by ${ob.label ? `the ${ob.label.replace(/ wall$/, '')}` : 'a building'}${owner ? ` (${owner.name} stood there)` : ''}${ob.dim && Number.isInteger(ob.turn) ? ` on turn ${ob.turn}` : ''}. Nobody passes it, its raiser included. ${ob.dim ? `It stands until destroyed: an enemy of its raiser moving or aiming into it wears it down by round(Matter/10) — ${ob.hp}/${ob.hp_max} hp left.` : `It falls${ob.until_turn ? ` at the end of turn ${ob.until_turn}` : ''} or when Matter wears it down.`}` : `${el ? el.name : 'Earth'} wall token placed by Creation. Impassable for low-Matter creatures; destroyed when an enemy emits ${el ? el.name : 'Earth'} and clears every point of its remaining hp (either outright above half, or whittled by Matter-chip damage each action). Allies walk through.`,
       };
     }
   }
@@ -2575,6 +2597,12 @@ function showObjectCard(obj, clientX, clientY, keepPos = false) {
     : `${obj.tower || obj.ptower ? 'tower' : obj.kind}${obj.ptower ? ` · ${obj.ptower.elem_name} · ${obj.ptower.mine ? 'yours' : obj.ptower.owner_name}` : ''}${obj.family ? ` · ${obj.family}` : ''}${obj.biome ? ` · ${obj.biome}` : ''}`;   // a village tower stays kind 'wall' for the rules
   // Stat pills: for an obstacle, show the element it answers to and the hp
   // threshold needed to destroy it outright. For anything else, hide the row.
+  // The unit behind a talk card (my follower / summon, a friendly hero): its info block above the commands.
+  let unitEl = card.querySelector('.oc-unit');
+  if (!unitEl) { unitEl = document.createElement('div'); unitEl.className = 'oc-unit'; card.querySelector('.oc-stats')?.before(unitEl); }
+  const talkUnit = (obj.talk?.who === 'follower' || obj.talk?.who === 'hero') ? state.entities.find(e => e.peer_id === obj.talk.npc) : null;
+  unitEl.hidden = !talkUnit;
+  if (talkUnit) fillUnitCard(unitEl, talkUnit); else unitEl.innerHTML = '';
   const statsEl = card.querySelector('.oc-stats');
   if (statsEl) {
     if (obj.obstacle) {
@@ -2699,6 +2727,41 @@ function permShortcutsForIds(permIds, entity) {
     out.push({ id, key });
   }
   return out;
+}
+
+// The roster's permanent cards (user 2026-12-01): a tap = its info card; a double tap on an enemy's = Rule 24.
+let rosterPermTap = { key: '', at: 0 };
+function showPermInfo(e, pid, enemyStats, clientX, clientY) {
+  const info = skillInfo(pid), cls = pid.startsWith('class_') ? classById.get(pid) : null;
+  let power = null; try { power = JSON.parse(e.perm_power_json || '{}')?.[pid] ?? null; } catch { /* none */ }
+  const name = cls?.name || info?.name || pid.replace(/^(skill|effect|class)_/, '').replace(/_/g, ' ');
+  const text = cls ? (state.classTexts?.[pid] || cls.description || '') : (info?.text || fxUi(pid).perm_help || '');
+  const lines = [text];
+  if (power) lines.push(`Power ${power}: an enemy's emission must roll at least ${power} to destroy it (Rule 24).`);
+  if (enemyStats?.length) {
+    const me = state.entities.find(p => p.peer_id === state.myPeerId);
+    const best = bestStatOf(me, enemyStats);
+    lines.push(`Double-tap it to emit your ${best} (${myStatOf(me, best)}, your best of ${enemyStats.join(' / ')}) at it — ${e.name} must stand next to your hero.`);
+  }
+  const elems = info?.elementCost?.length ? ` · ${elemGlyphsOf(info.elementCost)}` : '';
+  showObjectCard({ label: name, kind: `${cls ? 'class' : 'permanent'} of ${e.peer_id === state.myPeerId ? 'you' : e.name}${elems}`, path: info?.iconPath || cls?.iconPath || '',
+    q: e.tile_q, r: e.tile_r, id: pid, desc: lines.filter(Boolean).join('\n\n') }, clientX, clientY);
+}
+const myStatOf = (me, k) => Number(me?.[`stat_${k}`] ?? me?.stats?.[k]) || 0;
+const bestStatOf = (me, stats) => stats.slice().sort((a, b) => myStatOf(me, b) - myStatOf(me, a))[0];
+function destroyRosterPerm(e, pid, stats) {
+  const nm = pid.replace(/^(skill|effect)_/, '').replace(/_/g, ' ');
+  if (state.locked || !stats.length) { if (!stats.length) logUI(`⚒ ${e.name}'s ${nm} has no element a stat can answer (Rule 24)`, 'phase'); return; }
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  if (!me || !Number.isInteger(me.tile_q) || !Number.isInteger(e.tile_q) || hexDistanceQR({ q: me.tile_q, r: me.tile_r }, { q: e.tile_q, r: e.tile_r }) > 1) {
+    logUI(`⚒ get next to ${e.name} first — Rule 24 emits at an adjacent enemy's permanent`, 'phase');
+    return;
+  }
+  const best = bestStatOf(me, stats);
+  uilog('destroy-perm', { detail: `${e.peer_id} ${pid} via ${best}` });
+  send({ kind: 'destroy', stat: best });
+  cancelPathJourney('manual pick');
+  logUI(`⚒ emit ${best} at ${e.name}'s ${nm}`, 'phase');
 }
 
 // The permanents' strip tooltips: the definitions' ui.perm_help (F8, via fxUi).
@@ -3029,7 +3092,19 @@ function telemUnitLines(m) {
   const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
   const me = { name: m.self?.name || 'me', kind: 'hero', role: m.self?.kind && m.self.kind !== 'hero' ? m.self.kind : '', heap_used: m.mem?.heap_used || 0, heap_total: m.mem?.heap_total || 0, external: m.mem?.external || 0, rss: m.mem?.rss || 0, at: m.at };
   const key = u => (m.mobile ? heapOf(u) : (u.rss || heapOf(u)));
-  const sorted = units.slice().sort((a, b) => key(b) - key(a) || String(a.name).localeCompare(String(b.name)));
+  // Team hosts (T2, 2026-12-02; team-hosts.mjs): the units of one host share its isolate — every one of them reports
+  // the same heap (and on the desktop the same process rss). One row per host with its numbers, its units below it
+  // without numbers; the totals count each host once.
+  const hosts = new Map(), solo = [];
+  for (const u of units) {
+    if (!u.host) { solo.push(u); continue; }
+    let g = hosts.get(u.host);
+    if (!g) hosts.set(u.host, g = { name: u.host_name || 'team', members: [], rep: u });
+    g.members.push(u);
+    if ((u.at || 0) > (g.rep.at || 0)) g.rep = u;
+  }
+  const items = [...solo.map(u => ({ u })), ...[...hosts.values()].map(g => ({ g, u: { ...g.rep, name: `${g.name} host`, kind: 'host', role: `${g.members.length} unit${g.members.length > 1 ? 's' : ''}`, follower: false } }))];
+  const sorted = items.sort((a, b) => key(b.u) - key(a.u) || String(a.u.name).localeCompare(String(b.u.name)));
   const row = (u) => {
     const stale = m.at && u.at && m.at - u.at > 30_000 ? '~' : '';
     const heap = `${fmtMB(u.heap_used || 0)}/${fmtMB(u.heap_total || 0)}`;
@@ -3037,20 +3112,23 @@ function telemUnitLines(m) {
     const k = cut(kindTxt(u), 17);
     return `${`${cut(`${stale}${u.name || u.label}`, 32 - k.length - 3)} (${k})`.padEnd(32)}${heap.padStart(9)}${last.padStart(6)}`;
   };
-  const out = [`Memory by unit, MB (${units.length + 1} unit${units.length ? 's' : ''}${m.mobile ? ', one app process' : ', one process each'}):`,
-    `${'unit'.padEnd(32)}${'heap'.padStart(9)}${(m.mobile ? 'ext' : 'rss').padStart(6)}`, row(me), ...sorted.map(row)];
-  const all = [me, ...units];
+  const member = (u) => { const k = cut(kindTxt(u), 14); return `  · ${cut(u.name || u.label, 32 - 4 - k.length - 3)} (${k})`; };
+  const isolates = 1 + solo.length + hosts.size;
+  const out = [`Memory by unit, MB (${units.length + 1} unit${units.length ? 's' : ''}${hosts.size ? ` in ${isolates} heaps, ${hosts.size} team host${hosts.size > 1 ? 's' : ''}` : ''}${m.mobile ? ', one app process' : ', one process each'}):`,
+    `${'unit'.padEnd(32)}${'heap'.padStart(9)}${(m.mobile ? 'ext' : 'rss').padStart(6)}`, row(me),
+    ...sorted.flatMap(({ u, g }) => (g ? [row(u), ...g.members.slice().sort((a, b) => String(a.name).localeCompare(String(b.name))).map(member)] : [row(u)]))];
+  const all = [me, ...sorted.map(x => x.u)];
   const sumUsed = all.reduce((a, u) => a + (u.heap_used || 0), 0), sumTot = all.reduce((a, u) => a + (u.heap_total || 0), 0);
   if (!m.mobile) {
     out.push(`Total: rss ${fmtMB(all.reduce((a, u) => a + (u.rss || 0), 0))} MB · heaps ${fmtMB(sumUsed)}/${fmtMB(sumTot)} MB`);
   } else {
-    const heaps = all.reduce((a, u) => a + heapOf(u), 0), runtime = (NODE_RUNTIME_MB.base + NODE_RUNTIME_MB.worker * units.length) * MB;
+    const heaps = all.reduce((a, u) => a + heapOf(u), 0), runtime = (NODE_RUNTIME_MB.base + NODE_RUNTIME_MB.worker * (isolates - 1)) * MB;
     const app = m.mem?.rss || 0, rest = Math.max(0, app - heaps - runtime);
     out.push(`Total Node heaps + external: ${fmtMB(heaps)} MB (used ${fmtMB(sumUsed)}/${fmtMB(sumTot)})`,
       `Node runtime ≈ ${fmtMB(runtime)} MB (estimate: ${NODE_RUNTIME_MB.base} + ${NODE_RUNTIME_MB.worker} per worker)`,
       `Godot + WebView + graphics ≈ ${fmtMB(rest)} MB (estimate: app rss ${fmtMB(app)} − heaps − runtime)`);
   }
-  if (sorted.some(u => m.at && u.at && m.at - u.at > 30_000)) out.push('~ = no fresh report for 30 s (booting or busy)');
+  if (sorted.some(({ u }) => m.at && u.at && m.at - u.at > 30_000)) out.push('~ = no fresh report for 30 s (booting or busy)');
   return out;
 }
 function renderTelemetry() {
@@ -4451,11 +4529,7 @@ function wireInput() {
     },
     // Obstacles (Creation walls) from everyone's snapshot; traps only as I may know them:
     // my own, and the ones Super Sense shows me around my tile.
-    get obstacles() {
-      const out = [];
-      for (const p of state.entities) { try { for (const o of JSON.parse(p.obstacles_json || '[]')) out.push({ ...o, owner: p.peer_id, alliance: p.alliance }); } catch {} }
-      return out;
-    },
+    get obstacles() { return allObstacles(); },   // + building walls (world edits, 2026-12-01)
     get traps() {
       const me = state.entities.find(p => p.peer_id === state.myPeerId);
       const out = [];

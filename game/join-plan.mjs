@@ -2,6 +2,7 @@
 // (ui-server.mjs, Doors read from local Radicle storage) and the Android entry
 // (mobile-entry.mjs, Doors read from radicle-httpd on the OCI seed). Pure apart
 // from fetchDimensionFromHttpd / listDimensionsFromHttpd.
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,8 +26,8 @@ export const dimIdOf = d => d.dimension_id || d.dimension?.dimension_id || `dim-
 // 2026-11-15: the live window matches the Door cadence — it was 3 min while peers push every RADICLE_PUSH_SEC =
 // 600 s, so live dimensions looked quiet; 2 × 600 s + 300 s = 25 min). Same env + default as peer.mjs.
 // A dimension whose newest Door is older is quiet; before regenerating its monsters the caller still asks its bus.
-export const DOOR_PUSH_SEC = Number(process.env.RADICLE_PUSH_SEC || 600);
-export const DOOR_LIVE_MS = Number(process.env.DOOR_LIVE_MS || (2 * DOOR_PUSH_SEC + 300) * 1000);
+export const DOOR_PUSH_SEC = Number(ENV.RADICLE_PUSH_SEC || 600);
+export const DOOR_LIVE_MS = Number(ENV.DOOR_LIVE_MS || (2 * DOOR_PUSH_SEC + 300) * 1000);
 // The engine's sides (peer.mjs sideOf): A = player + npc_a, B = npc_b (monsters), C = player_c + npc_c,
 // D = player_d + npc_d (the fourth team, user ruling 2026-11-15). Unknown strings are sides of their own.
 export const sideOfAlliance = a => (a === 'player' || a === 'npc_a') ? 'A' : a === 'npc_b' ? 'B' : (a === 'player_c' || a === 'npc_c') ? 'C' : (a === 'player_d' || a === 'npc_d') ? 'D' : a;
@@ -82,13 +83,13 @@ export function mapFromDoors(dim) {
 function ensureBuildingCatalogs() {
   for (const [rel, ready, set] of [['features/feature_table.json', featuresReady, setFeatureCatalog], ['terrain_bigfeatures/bigfeature_table.json', bigFeaturesReady, setBigFeatureCatalog]]) {
     if (ready()) continue;
-    const tries = [path.resolve(__dirname, 'js', 'catalog', path.basename(rel)), path.resolve(__dirname, '..', 'assets', rel), ...(process.env.CHAOSD6_ASSETS_DIR ? [path.resolve(process.env.CHAOSD6_ASSETS_DIR, rel)] : [])];
+    const tries = [path.resolve(__dirname, 'js', 'catalog', path.basename(rel)), path.resolve(__dirname, '..', 'assets', rel), ...(ENV.CHAOSD6_ASSETS_DIR ? [path.resolve(ENV.CHAOSD6_ASSETS_DIR, rel)] : [])];
     const hit = tries.find(f => fsSync.existsSync(f));
     if (hit) { try { set(JSON.parse(fsSync.readFileSync(hit, 'utf8'))); } catch {} }
   }
   if (!villageCatalogReady()) {   // villages (chaosD6-GameModels) put buildings + a cleared disc on the map too
-    const f = gameModelsCatalogTries([path.resolve(__dirname, '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(__dirname, 'assets', 'gamemodels', 'catalog.json'), ...(process.env.CHAOSD6_ASSETS_DIR ? [path.resolve(process.env.CHAOSD6_ASSETS_DIR, 'gamemodels', 'catalog.json')] : [])], process.env).find(x => fsSync.existsSync(x));
-    if (f) { try { setVillageCatalog(testCatalogOverrides(JSON.parse(fsSync.readFileSync(f, 'utf8')), process.env)); } catch {} }
+    const f = gameModelsCatalogTries([path.resolve(__dirname, '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(__dirname, 'assets', 'gamemodels', 'catalog.json'), ...(ENV.CHAOSD6_ASSETS_DIR ? [path.resolve(ENV.CHAOSD6_ASSETS_DIR, 'gamemodels', 'catalog.json')] : [])], ENV).find(x => fsSync.existsSync(x));
+    if (f) { try { setVillageCatalog(testCatalogOverrides(JSON.parse(fsSync.readFileSync(f, 'utf8')), ENV)); } catch {} }
   }
 }
 
@@ -98,7 +99,7 @@ let _combos = null;
 export function comboCatalog() {
   if (_combos) return _combos;
   _combos = new Map();
-  const dirs = [process.env.CHAOSD6_DATA_DIR, path.resolve(__dirname, '..', 'data'), path.resolve(__dirname, 'data')].filter(Boolean);
+  const dirs = [ENV.CHAOSD6_DATA_DIR, path.resolve(__dirname, '..', 'data'), path.resolve(__dirname, 'data')].filter(Boolean);
   const dataDir = dirs.find(d => fsSync.existsSync(path.join(d, 'index.json')));
   for (const id of dataDir ? ['characters', 'creatures'] : []) {
     try {
@@ -658,7 +659,7 @@ export function knownMonsterType(dim, { doorId = null, nearTile = null } = {}) {
 // "yes they shall be regenerated in their last known place": every alive npc_b creature of the newest records
 // (no owner — summons stay with their summoner) on its last tile, with its life. Heroes / allies of other players
 // are never regenerated. The joiner starts at most `max` of them, the nearest to its start tile.
-export const REGEN_MAX = Number(process.env.REGEN_MAX || 6);
+export const REGEN_MAX = Number(ENV.REGEN_MAX || 6);
 export function quietMonsters(doors) {
   return doorRecords(doors)
     .filter(m => isAliveRec(m) && m.alliance === 'npc_b' && m.creature_id && !m.owner_peer_id && validTile(m.tile))
@@ -672,7 +673,7 @@ export function nearestMonsters(list, at, max = REGEN_MAX) {
 // Doors are pushed every ~10 min but count as live for 3: a dimension can look quiet while its peers still run.
 // Before regenerating, listen on the dimension's bus for `ms`: anybody heard → it is live, nothing is regenerated
 // (two copies of one monster peer id would fight over its state).
-export async function probeDimensionLive({ dimId, relays = DEFAULT_RELAYS, ms = Number(process.env.REGEN_PROBE_MS || 4000) }) {
+export async function probeDimensionLive({ dimId, relays = DEFAULT_RELAYS, ms = Number(ENV.REGEN_PROBE_MS || 4000) }) {
   const { createNostrBus } = await import('./nostr-bus.mjs');
   const heard = new Set();
   const bus = createNostrBus({ relays, dimId, label: 'regen-probe', log: () => {}, warn: () => {}, onEvent(type, payload) {

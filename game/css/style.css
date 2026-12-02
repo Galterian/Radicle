@@ -476,51 +476,51 @@ html.mobile .dimout-btn { font-size: 13px; padding: 6px 10px; min-height: 34px; 
   max-height: calc(100vh - 24px); overflow: hidden;
 }
 #hover-card[hidden] { display: none; }
-#hover-card .hc-head { display: flex; gap: 8px; align-items: flex-start; }
-#hover-card .hc-thumb { width: 56px; height: 90px; object-fit: cover; object-position: 50% 0; border-radius: 3px; background: #0b0d12; image-rendering: pixelated; flex: 0 0 auto; }
-#hover-card .hc-thumb-obj { width: 56px; height: 56px; object-fit: contain; }
-#hover-card .hc-meta { flex: 1 1 auto; min-width: 0; }
-#hover-card .hc-name { font-weight: 600; color: #e8ecf1; font-size: 12px; }
-#hover-card .hc-sub { color: #8aa0bf; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
-#hover-card .hc-hp { color: #ffb0b0; margin-top: 4px; line-height: 1.4; }
-#hover-card .hc-coords { color: #6a7a92; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; font-size: 10px; }
-#hover-card .hc-stats { display: flex; flex-wrap: wrap; gap: 3px; }
-#hover-card .hc-stats .pill {
+:is(#hover-card, .oc-unit) .hc-head { display: flex; gap: 8px; align-items: flex-start; }
+:is(#hover-card, .oc-unit) .hc-thumb { width: 56px; height: 90px; object-fit: cover; object-position: 50% 0; border-radius: 3px; background: #0b0d12; image-rendering: pixelated; flex: 0 0 auto; }
+:is(#hover-card, .oc-unit) .hc-thumb-obj { width: 56px; height: 56px; object-fit: contain; }
+:is(#hover-card, .oc-unit) .hc-meta { flex: 1 1 auto; min-width: 0; }
+:is(#hover-card, .oc-unit) .hc-name { font-weight: 600; color: #e8ecf1; font-size: 12px; }
+:is(#hover-card, .oc-unit) .hc-sub { color: #8aa0bf; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+:is(#hover-card, .oc-unit) .hc-hp { color: #ffb0b0; margin-top: 4px; line-height: 1.4; }
+:is(#hover-card, .oc-unit) .hc-coords { color: #6a7a92; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; font-size: 10px; }
+:is(#hover-card, .oc-unit) .hc-stats { display: flex; flex-wrap: wrap; gap: 3px; }
+:is(#hover-card, .oc-unit) .hc-stats .pill {
   font: 600 10px/1 ui-monospace, Menlo, Consolas, monospace;
   padding: 2px 5px; border-radius: 3px; background: #0f131b;
   color: #c8d4e3; border-left: 2px solid #4a5368;
 }
-#hover-card .hc-stats .pill.v  { border-color: #6ad99f; }
-#hover-card .hc-stats .pill.w  { border-color: #6a9ce3; }
-#hover-card .hc-stats .pill.m  { border-color: #e36666; }
-#hover-card .hc-stats .pill.wi { border-color: #d08ae0; }
-#hover-card .hc-section-head {
+:is(#hover-card, .oc-unit) .hc-stats .pill.v  { border-color: #6ad99f; }
+:is(#hover-card, .oc-unit) .hc-stats .pill.w  { border-color: #6a9ce3; }
+:is(#hover-card, .oc-unit) .hc-stats .pill.m  { border-color: #e36666; }
+:is(#hover-card, .oc-unit) .hc-stats .pill.wi { border-color: #d08ae0; }
+:is(#hover-card, .oc-unit) .hc-section-head {
   font: 600 9px/1 ui-sans-serif, system-ui, sans-serif; color: #8aa0bf;
   letter-spacing: .1em; text-transform: uppercase; margin-top: 2px;
 }
-#hover-card .hc-perms, #hover-card .hc-skills {
+:is(#hover-card, .oc-unit) .hc-perms, :is(#hover-card, .oc-unit) .hc-skills {
   display: flex; flex-direction: column; gap: 4px;
 }
 /* Richer post-merge flavor rows — tag chips, combo/adept/innate info,
    and the one-sentence logic summary. All optional; each disappears when
    the merged entry doesn't carry that field. */
-#hover-card .hc-chips { display: flex; flex-wrap: wrap; gap: 3px; }
-#hover-card .hc-chip {
+:is(#hover-card, .oc-unit) .hc-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+:is(#hover-card, .oc-unit) .hc-chip {
   font: 500 9px/1.4 ui-sans-serif, system-ui, sans-serif;
   padding: 1px 6px; border-radius: 3px;
   background: #141a24; color: #c8d4e3;
   border: 1px solid #26303f;
   text-transform: capitalize;
 }
-#hover-card .hc-chip.cls { color: #ffe66e; border-color: #ffe66e55; background: #2a2210; }
-#hover-card .hc-chip.tag { color: #a8b4c8; }
-#hover-card .hc-info {
+:is(#hover-card, .oc-unit) .hc-chip.cls { color: #ffe66e; border-color: #ffe66e55; background: #2a2210; }
+:is(#hover-card, .oc-unit) .hc-chip.tag { color: #a8b4c8; }
+:is(#hover-card, .oc-unit) .hc-info {
   color: #cfe3d6; font-size: 10.5px; line-height: 1.4;
   padding: 3px 6px; background: #141a24; border-left: 2px solid #6ad99f;
   border-radius: 3px;
   overflow-wrap: anywhere;
 }
-#hover-card .hc-logic {
+:is(#hover-card, .oc-unit) .hc-logic {
   color: #b6c3d6; font-size: 10px; line-height: 1.4;
   font-style: italic;
   overflow-wrap: anywhere;
@@ -529,23 +529,23 @@ html.mobile .dimout-btn { font-size: 13px; padding: 6px 10px; min-height: 34px; 
    sits under the chips when the entity owns a class_* permanent. Matches the
    other hc-* vocabulary (same gold accent as the .hc-chip.cls summary chip
    above it). */
-#hover-card .hc-class {
+:is(#hover-card, .oc-unit) .hc-class {
   display: flex; gap: 8px; align-items: flex-start;
   padding: 5px 6px; border-radius: 4px;
   background: #1a1608; border: 1px solid #ffe66e33;
 }
-#hover-card .hc-class-icon {
+:is(#hover-card, .oc-unit) .hc-class-icon {
   width: 36px; height: 36px; flex: 0 0 auto;
   object-fit: cover; object-position: 50% 0;
   border-radius: 3px; background: #0b0d12;
   image-rendering: pixelated;
 }
-#hover-card .hc-class-body { flex: 1 1 auto; min-width: 0; }
-#hover-card .hc-class-name {
+:is(#hover-card, .oc-unit) .hc-class-body { flex: 1 1 auto; min-width: 0; }
+:is(#hover-card, .oc-unit) .hc-class-name {
   color: #ffe66e; font-weight: 600; font-size: 11px;
   text-transform: capitalize;
 }
-#hover-card .hc-class-desc {
+:is(#hover-card, .oc-unit) .hc-class-desc {
   color: #d9d1a8; font-size: 10px; line-height: 1.4; margin-top: 2px;
   overflow-wrap: anywhere;
 }
@@ -1087,10 +1087,10 @@ html.mobile #perms .perm .pi { margin: -2px 0 1px; }
 #hero-card .hero-mute { color: #566379; font-size: 10px; margin-top: 2px; cursor: pointer; }
 #hover-card { position: fixed; z-index: 30; pointer-events: none; display: flex; gap: 8px; background: #0f131bee; border: 1px solid #2a3344; border-radius: 6px; padding: 6px 8px; font-size: 11px; color: #dfe3e8; box-shadow: 0 6px 20px #0008; }
 #hover-card[hidden] { display: none; }
-#hover-card img { width: 56px; height: 90px; object-fit: cover; object-position: 50% 0; border-radius: 3px; background: #0b0d12; image-rendering: pixelated; }
-#hover-card .hc-name { font-weight: 600; color: #e8ecf1; }
-#hover-card .hc-sub { color: #8aa0bf; margin-top: 2px; }
-#hover-card .hc-hp { color: #ffb0b0; margin-top: 4px; }
+:is(#hover-card, .oc-unit) img { width: 56px; height: 90px; object-fit: cover; object-position: 50% 0; border-radius: 3px; background: #0b0d12; image-rendering: pixelated; }
+:is(#hover-card, .oc-unit) .hc-name { font-weight: 600; color: #e8ecf1; }
+:is(#hover-card, .oc-unit) .hc-sub { color: #8aa0bf; margin-top: 2px; }
+:is(#hover-card, .oc-unit) .hc-hp { color: #ffb0b0; margin-top: 4px; }
 /* Hovering a map object (building / landmark / scatter) reuses the card as a
    compact one-liner: small square thumbnail, "Label · kind · biome", purpose. */
 #hover-card.object { align-items: center; max-width: 360px; }
@@ -1621,3 +1621,10 @@ html.mobile .wp-pv { flex-basis: auto; }
 html.mobile .wp-tab { padding: 7px 11px; font-size: 13px; }
 html.mobile .wp-grid { max-height: 40vh; }
 html.mobile .wp-more { padding: 5px 14px; font-size: 13px; }
+
+/* the unit info inside a talk card (main.js fillUnitCard, user 2026-12-01) */
+.oc-unit { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: #dfe3e8; margin: 4px 0 6px; padding-bottom: 6px; border-bottom: 1px solid #2a3344; }
+.oc-unit[hidden] { display: none; }
+/* a talk card with the unit's info gets tall (user 2026-12-01): it stays inside the screen and its body scrolls */
+#object-card { max-height: calc(100vh - 16px); }
+#object-card .oc-body { max-height: calc(100vh - 36px); overflow-y: auto; overscroll-behavior: contain; min-width: 0; }

@@ -495,6 +495,8 @@ export function createRenderer(canvas, state) {
   window.addEventListener('blur', () => { drag.active = false; canvas.classList.remove('panning'); });
   function wasDrag() { return drag.moved; }
   function recentre() { cam.manual = false; render(); }
+  // Look at a hex (a roster portrait click): the camera stops following my hero until recentre() (key C / ⌖).
+  function centreOn(q, r) { const p = hexToPixel(q, r); cam.x = p.x; cam.y = p.y; cam.set = true; cam.manual = true; render(); }
 
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
@@ -1496,5 +1498,5 @@ export function createRenderer(canvas, state) {
   // loop if any entity is mid-slide.
   const renderPublic = () => { render(); scheduleIfAnimating(); };
 
-  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, wasDrag, recentre, isPanned: () => cam.manual, trigger };
+  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, wasDrag, recentre, centreOn, isPanned: () => cam.manual, trigger };
 }

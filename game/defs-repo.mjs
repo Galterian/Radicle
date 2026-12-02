@@ -21,6 +21,7 @@
 // game/effects-repo.mjs and game/skills-repo.mjs are thin named-export wrappers over this.
 // Node 18 compatible: global fetch + AbortSignal.timeout, node:crypto, isomorphic-git (pure JS,
 // same as profile-sync.mjs) with plain `git` as the desktop fallback.
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -91,12 +92,12 @@ export const isPlayerBranch = (b) => typeof b === 'string' && b.startsWith(PLAYE
 /** Cache dir by convention: $<cacheEnv> → $CHAOSD6_USER_DATA_DIR/<sub> (phone: Godot user://data =
  *  <filesDir>/data) → $XDG_DATA_HOME/chaosd6/<sub> (default ~/.local/share/chaosd6/<sub>). */
 export function cacheDirFor(cacheEnv, sub) {
-  if (cacheEnv && process.env[cacheEnv]) return process.env[cacheEnv];
+  if (cacheEnv && ENV[cacheEnv]) return ENV[cacheEnv];
   // PS (tests): CHAOSD6_DEFS_CACHE_ROOT=<dir> → <dir>/<PEER_LABEL>/<sub> — one isolated cache per peer on a shared box,
   // so a peer that did not preload a foreign def has to learn it over the handshake (partial foreign swarms).
-  if (process.env.CHAOSD6_DEFS_CACHE_ROOT) return path.join(process.env.CHAOSD6_DEFS_CACHE_ROOT, String(process.env.PEER_LABEL || 'peer').replace(/[^a-z0-9._-]+/gi, '_'), sub);
-  if (process.env.CHAOSD6_USER_DATA_DIR) return path.join(process.env.CHAOSD6_USER_DATA_DIR, sub);
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'chaosd6', sub);
+  if (ENV.CHAOSD6_DEFS_CACHE_ROOT) return path.join(ENV.CHAOSD6_DEFS_CACHE_ROOT, String(ENV.PEER_LABEL || 'peer').replace(/[^a-z0-9._-]+/gi, '_'), sub);
+  if (ENV.CHAOSD6_USER_DATA_DIR) return path.join(ENV.CHAOSD6_USER_DATA_DIR, sub);
+  return path.join(ENV.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'chaosd6', sub);
 }
 
 // ---------------------------------------------------------------------------

@@ -328,6 +328,21 @@ async function startTeamAllies({ allies, tier, file, profileEnv, keepMap = false
       flush(cb) { cb(null, tail ? reword(tail) : ''); },
     });
   };
+  // T2 team hosts (team-hosts.mjs, 2026-12-02): my allies and builders join MY team's host (where my summons go too:
+  // the same key, team:peer:<me>), regenerated / proposal monsters the monsters', rivals their side's. TEAM_HOSTS=0
+  // keeps one worker per unit; a host that cannot host switches hosting off and the unit gets its own worker below.
+  const teamHosts = process.env.TEAM_HOSTS !== '0' ? await import('./team-hosts.mjs') : null;
+  const myTeam = { key: `team:peer:${label}`, name: 'my team' };
+  const teamOfStart = (envExtra) => (envExtra.CREATURE_ID ? { key: 'monsters', name: 'monsters' }
+    : envExtra.ALLIANCE === allySide || envExtra.ALLIANCE === 'npc_a' ? myTeam : { key: `side:${envExtra.ALLIANCE}`, name: envExtra.AI_ROLE === 'rival' ? 'rival team' : `${envExtra.ALLIANCE} team` });
+  const hostOpts = () => {
+    const semi = Number(process.env.COMPANION_SEMI_MB ?? 2), old = Number(process.env.COMPANION_OLD_MB ?? 384), cap = Math.max(1, Number(process.env.UNITS_PER_HOST || teamHosts.UNITS_PER_HOST_DEFAULT));
+    const baseEnv = { ...process.env }; delete baseEnv.PEER_LABEL;
+    return { mode: 'worker', cap, baseEnv, workerThreads: { Worker },
+      limits: { ...(semi > 0 ? { maxYoungGenerationSizeMb: semi * 2 * 3 } : {}), ...(old > 0 ? { maxOldGenerationSizeMb: old + 96 * (cap - 1) } : {}) },
+      pipe: (out, err) => { out.pipe(relabel()).on('data', b => process.stdout.write(b)); err.pipe(relabel()).on('data', b => process.stderr.write(b)); },
+      log: (line) => console.log(`[team] ${line}`) };
+  };
   const startWorker = async (tag, who, envExtra) => {
     const [pL, pH, pG] = await Promise.all([freePort(), freePort(), freePort()]);
     const env = {
@@ -342,8 +357,10 @@ async function startTeamAllies({ allies, tier, file, profileEnv, keepMap = false
     // S5 (2026-11-27): the same small young generation + old-space ceiling as peer.mjs gives its companions (COMPANION_LIMITS).
     const semi = Number(process.env.COMPANION_SEMI_MB ?? 2), old = Number(process.env.COMPANION_OLD_MB ?? 384);
     const resourceLimits = { ...(semi > 0 ? { maxYoungGenerationSizeMb: semi * 3 } : {}), ...(old > 0 ? { maxOldGenerationSizeMb: old } : {}) };
-    const w = new Worker(new URL('./mobile-entry.mjs', import.meta.url), { env, stdout: true, stderr: true, resourceLimits });
-    (globalThis.__chaosWorkers ||= []).push(w);   // stopped with my peer after a Dimension Out (the loop below)
+    const hosted = teamHosts ? await teamHosts.hostUnit(env, teamOfStart(envExtra), hostOpts()) : null;
+    if (hosted) console.log(`[team] ${tag} (${who}) runs in the team host of ${hosted.host.team.name} (${hosted.host.id}, ${hosted.host.units.size} unit(s))`);
+    const w = hosted || new Worker(new URL('./mobile-entry.mjs', import.meta.url), { env, stdout: true, stderr: true, resourceLimits });
+    if (!hosted) (globalThis.__chaosWorkers ||= []).push(w);   // stopped with my peer after a Dimension Out (the loop below); a host is in there already
     // The hero's RAM drop-down (peer.mjs pollUnitMem) asks each of these on its loopback /mem; the worker says what it is.
     const unit = { label: tag, port: pH, name: who, kind: envExtra.CREATURE_ID ? 'other' : envExtra.ALLIANCE === allySide || envExtra.ALLIANCE === 'npc_a' ? 'ally' : 'other',
       role: envExtra.CREATURE_ID ? 'monster' : envExtra.AI_ROLE || '' };
@@ -437,7 +454,11 @@ if (isMainThread && (!process.env.CHARACTER_ID || process.env.CHARACTER_ID === '
 // starts Node only once per app process — so instead of exiting, the peer calls __chaosMobileLeave; I stop it
 // (__chaosPeerStop: its sockets, libp2p, bus, Gun relay), clear the timers its module started, stop its workers,
 // reset the env to the app's and serve the menu again; the next pick loads a fresh copy of peer.mjs (?run=N).
-if (!isMainThread) {
+if (!isMainThread && process.env.UNIT_HOST_WORKER === '1') {
+  // A team host (T2, 2026-12-02; team-hosts.mjs): this worker runs several units of one team, each its own copy of
+  // peer.mjs, all with the polyfills above (one isolate, one heap for the team).
+  await import('./unit-host.mjs');
+} else if (!isMainThread) {
   await pickRandomCharacter();
   await import('./peer.mjs');
 } else {
@@ -478,6 +499,7 @@ if (!isMainThread) {
     for (const h of mine) { nativeClearTimeout(h); nativeClearInterval(h); }
     for (const w of globalThis.__chaosWorkers || []) { try { await w.terminate(); } catch {} }
     globalThis.__chaosWorkers = []; globalThis.__chaosUnitPorts = [];
+    globalThis.__chaosTeamHosts = null;   // the team hosts were among the workers (team-hosts.mjs): the next game opens new ones
     copyProps(nativeSetTimeout, globalThis.setTimeout); copyProps(nativeSetInterval, globalThis.setInterval);   // keep what Gun added
     globalThis.setTimeout = nativeSetTimeout; globalThis.setInterval = nativeSetInterval;
     globalThis.clearTimeout = nativeClearTimeout; globalThis.clearInterval = nativeClearInterval;

@@ -19,13 +19,14 @@
 // Wild spawns (monsters, OWNER_PEER_ID '') keep their own label. A ∀-bound creature learns its owner only at
 // bind time, after its handshake policy is fixed at boot — it keeps its own policy.
 
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 const SUM_RE = /-sum\d+$/;
 const stripSum = (l) => { let s = String(l || ''); while (SUM_RE.test(s)) s = s.replace(SUM_RE, ''); return s; };
 /** The label whose foreign policy `label` follows: the owner for a summoned companion, else `label`. */
 export function foreignPrincipal(label) {
   const l = String(label || '');
-  const own = String(process.env.OWNER_PEER_ID || '').replace(/^peer:/, '');
-  const self = process.env.PEER_LABEL;
+  const own = String(ENV.OWNER_PEER_ID || '').replace(/^peer:/, '');
+  const self = ENV.PEER_LABEL;
   if (own && (!self || self === l)) return stripSum(own);   // this process is a companion of `own`
   return SUM_RE.test(l) ? stripSum(l) : l;
 }
@@ -33,18 +34,18 @@ export function foreignPrincipal(label) {
 const list = (s) => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
 // The swarm heroes (tools/swarm-test.mjs joins), C-Agent6 / D-Agent7 only when TEAM_C / TEAM_D is on.
 const DEFAULT_ORDER = () => ['player-1', 'P-Agent2', 'P-Agent3', 'P-Agent4', 'P-Agent5',
-  ...(process.env.TEAM_C === '1' ? ['C-Agent6'] : []), ...(process.env.TEAM_D === '1' ? ['D-Agent7'] : [])];
-const order = () => (list(process.env.FOREIGN_ORDER).length ? list(process.env.FOREIGN_ORDER) : DEFAULT_ORDER());
+  ...(ENV.TEAM_C === '1' ? ['C-Agent6'] : []), ...(ENV.TEAM_D === '1' ? ['D-Agent7'] : [])];
+const order = () => (list(ENV.FOREIGN_ORDER).length ? list(ENV.FOREIGN_ORDER) : DEFAULT_ORDER());
 
 /** Holder labels, or null when FOREIGN_HOLDERS is unset (= every peer holds). */
 export function foreignHolders() {
-  const v = String(process.env.FOREIGN_HOLDERS ?? '').trim();
+  const v = String(ENV.FOREIGN_HOLDERS ?? '').trim();
   if (!v) return null;
   return /^\d+$/.test(v) ? order().slice(0, Number(v)) : list(v);
 }
 /** Refuser labels ([] when unset). */
 export function foreignRefusers() {
-  const v = String(process.env.FOREIGN_REFUSERS ?? '').trim();
+  const v = String(ENV.FOREIGN_REFUSERS ?? '').trim();
   if (!v) return [];
   if (!/^\d+$/.test(v)) return list(v);
   const n = Number(v), h = new Set(foreignHolders() || []);
@@ -59,4 +60,4 @@ export function foreignRole(label) {
   const h = foreignHolders();
   return h === null ? 'all' : h.includes(label) ? 'holder' : 'learner';
 }
-export const foreignSelectActive = () => !!(String(process.env.FOREIGN_HOLDERS ?? '').trim() || String(process.env.FOREIGN_REFUSERS ?? '').trim());
+export const foreignSelectActive = () => !!(String(ENV.FOREIGN_HOLDERS ?? '').trim() || String(ENV.FOREIGN_REFUSERS ?? '').trim());

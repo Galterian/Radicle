@@ -5,7 +5,7 @@
 // turn the plan into a move (unit) or a relocation (building).
 //
 // Movers ("subjects"): me; a living ally in contact (≤ 1 hex); a movable building within 2 hexes of me (a world
-// building or a placed one; never a fortress, tree, grove, wall). Destinations: hexes 1..10 from me — for a unit
+// building or a placed one; never a fortress, tree, grove, wall). Destinations: hexes 1..3 from me (user 2026-12-01, was 10) — for a unit
 // a walkable, empty hex with no trap / token on it; for a building a walkable hex with no feature, unit, obstacle
 // or trap.
 //
@@ -26,7 +26,7 @@
 // Ties: shorter move, then me → ally → building → wall, then id, then (q, r).
 import { discAround, hexDist } from './world-prims.mjs';   // class isolation phase 6 (was class-world.mjs)
 
-export const AWAKE_CONFIG = { range: 10, allyNear: 1, buildingNear: 2, wallNear: 2, onBuilding: 2, perFriend: 2, perEnemy: 2, perShield: 3, safeCap: 10 };
+export const AWAKE_CONFIG = { range: 3, allyNear: 1, buildingNear: 2, wallNear: 2, onBuilding: 2, perFriend: 2, perEnemy: 2, perShield: 3, safeCap: 10 };
 const KIND_ORDER = { me: 0, ally: 1, building: 2, wall: 3 };
 const isHex = (t) => !!t && Number.isInteger(t.q) && Number.isInteger(t.r);
 const same = (a, b) => a.q === b.q && a.r === b.r;
@@ -94,7 +94,7 @@ export function awakePlan({ me, units = [], buildings = [], walls = [], picked =
   };
   const wallReloc = (s, t) => s.w.lab
     ? { kind: 'wall', owner: 'world', id: `lab:${s.from.q},${s.from.r}`, label: s.label, by: me.id, from: { q: s.from.q, r: s.from.r }, q: t.q, r: t.r }
-    : { kind: 'obstacle', owner: s.w.owner, id: s.w.id, label: s.label, by: me.id, q: t.q, r: t.r };
+    : { kind: 'obstacle', owner: s.w.owner, id: s.w.id, label: s.label, by: me.id, q: t.q, r: t.r, ...(s.w.dim ? { dim: true } : {}) };   // dim: a building wall (world edits, 2026-12-01)
   const planOf = (c, how) => ({
     kind: c.s.kind === 'building' || c.s.kind === 'wall' ? c.s.kind : 'unit',
     ...(c.s.kind === 'building' || c.s.kind === 'wall' ? { label: c.s.label } : { who: c.s.id }),
@@ -109,6 +109,6 @@ export function awakePlan({ me, units = [], buildings = [], walls = [], picked =
     else if (hexDist(me, picked) <= cfg.range) { pick = bestOf(subjects, [{ q: picked.q, r: picked.r }]); how = 'picked tile'; }
   }
   if (!pick) { pick = bestOf(subjects, dests); how = isHex(picked) ? 'auto (picked hex not usable)' : 'auto'; }
-  if (!pick) return { kind: 'none', why: 'nothing near me can move to a free hex within 10' };
+  if (!pick) return { kind: 'none', why: 'nothing near me can move to a free hex within 3' };
   return planOf(pick, how);
 }

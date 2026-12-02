@@ -32,6 +32,7 @@
 // effect is dropped from the resolver input; the caster re-emits next action, like a failed point-buy).
 // A peer that still lacks a non-postponed foreign def at resolution waits ≤ FX_RESOLVE_WAIT_MS, then
 // drops the cast too and ABSTAINS from the state hash for that action (it never publishes a guess).
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -76,13 +77,13 @@ const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, ''
 const jsonFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => path.join(dir, f)) : []);
 /** The bundled main set (effects-data/effects + lib + hooks) and its set id. Hooks: `hooksDir`, else
  *  $EFFECT_HOOKS_DIR (what effect-hooks.mjs runs), else <dir>/hooks, else hooks/ next to the effects dir. */
-export function bundledEffectSet(dir = process.env.EFFECT_DEFS_DIR || EFFECTS_DATA_DIR, hooksDir = null) {
+export function bundledEffectSet(dir = ENV.EFFECT_DEFS_DIR || EFFECTS_DATA_DIR, hooksDir = null) {
   const effDir = fs.existsSync(path.join(dir, 'effects')) ? path.join(dir, 'effects') : dir;
   const libDir = fs.existsSync(path.join(dir, 'lib')) ? path.join(dir, 'lib') : path.join(effDir, '..', 'lib');
   const effects = new Map(), libs = new Map();
   for (const f of jsonFiles(libDir)) { try { const l = readJson(f); if (l?.id) libs.set(l.id, l); } catch {} }
   for (const f of jsonFiles(effDir)) { try { const d = readJson(f); if (d?.id) effects.set(d.id, d); } catch {} }
-  const hDir = hooksDir || process.env.EFFECT_HOOKS_DIR || (fs.existsSync(path.join(dir, 'hooks')) ? path.join(dir, 'hooks') : path.join(effDir, '..', 'hooks'));
+  const hDir = hooksDir || ENV.EFFECT_HOOKS_DIR || (fs.existsSync(path.join(dir, 'hooks')) ? path.join(dir, 'hooks') : path.join(effDir, '..', 'hooks'));
   const hooks = new Map();
   for (const f of jsonFiles(hDir)) { try { const h = readJson(f); if (h?.id) hooks.set(h.id, h); } catch {} }
   const set = { libs: libShaMap(libs), effects: {} };
@@ -534,13 +535,13 @@ export async function attachDefsRpc({ proto, busKind, selfId, handle, log = () =
 }
 
 // ------------------------------------------------------------------ the peer adapter (peer.mjs glue)
-const envMs = (name, dflt) => { const v = Number(process.env[name]); return Number.isFinite(v) && v >= 0 ? v : dflt; };
+const envMs = (name, dflt) => { const v = Number(ENV[name]); return Number.isFinite(v) && v >= 0 ? v : dflt; };
 export async function createFxPeer({ selfId, label = selfId, dimId, ui = () => {}, log: logIn = null, nameOf = () => null, onLearned: learnedOut = null } = {}) {
   const log = logIn || ((line) => console.log(`[${label}] fx: ${line}`));
   const bundled = bundledEffectSet();
   const builtinRules = { ...EFFECT_RULES };
   let validate = null, validatorInfo = 'none';
-  if (process.env.FX_VALIDATOR !== '0') {
+  if (ENV.FX_VALIDATOR !== '0') {
     try {
       const m = await import('./tools/rebalancing-check.mjs');
       // validate(def, { libs, libShas }) from the store: the ref-pinned libs are bound (validator ≥ 1.1.0; absent → bundled)
@@ -549,21 +550,21 @@ export async function createFxPeer({ selfId, label = selfId, dimId, ui = () => {
   }
   // FX_ACCEPT=0: this player refuses every foreign effect (local policy) — its reveals list them in fx_missing,
   // so such casts are postponed for everybody in the action (and the tests exercise that path).
-  if (process.env.FX_ACCEPT === '0') { validate = () => ({ verdict: 'reject', reasons: ['FX_ACCEPT=0: this player refuses foreign effects'] }); validatorInfo = 'FX_ACCEPT=0 (refuse all)'; }
+  if (ENV.FX_ACCEPT === '0') { validate = () => ({ verdict: 'reject', reasons: ['FX_ACCEPT=0: this player refuses foreign effects'] }); validatorInfo = 'FX_ACCEPT=0 (refuse all)'; }
   else if (foreignRefuser(label)) { validate = () => ({ verdict: 'reject', reasons: ['FOREIGN_REFUSERS: this player refuses foreign effects'] }); validatorInfo = 'FOREIGN_REFUSERS (refuse all)'; }   // PS
-  const cache = process.env.CHAOSD6_EFFECTS_CACHE === 'memory' ? createMemoryCache() : createEffectCache({ dir: effectsCacheDir() });
+  const cache = ENV.CHAOSD6_EFFECTS_CACHE === 'memory' ? createMemoryCache() : createEffectCache({ dir: effectsCacheDir() });
   const fallbackFetchers = [];
-  if (process.env.CHAOSD6_EFFECTS_DIR) fallbackFetchers.push(gitEffectFetcher({ dir: process.env.CHAOSD6_EFFECTS_DIR }));
-  if (process.env.FX_HTTPD !== '0') {
-    const httpd = httpdEffectFetcher({ seedHost: process.env.CHAOSD6_EFFECTS_SEED || undefined });
+  if (ENV.CHAOSD6_EFFECTS_DIR) fallbackFetchers.push(gitEffectFetcher({ dir: ENV.CHAOSD6_EFFECTS_DIR }));
+  if (ENV.FX_HTTPD !== '0') {
+    const httpd = httpdEffectFetcher({ seedHost: ENV.CHAOSD6_EFFECTS_SEED || undefined });
     // The placeholder RID would only produce a 404 round trip: ask the seed when the ref names a repo or the RID is set.
     fallbackFetchers.push(async (r) => (r.commit && (r.repo || !EFFECTS_RID.includes('TODO')) ? httpd(r) : null));
   }
   // LR: the libs an effect pins come from the same repo commit (lib/<id>.json); a pre-LR commit 404s → peers / cache only.
   const libFallbackFetchers = [];
-  if (process.env.CHAOSD6_EFFECTS_DIR) libFallbackFetchers.push(gitEffectLibFetcher({ dir: process.env.CHAOSD6_EFFECTS_DIR }));
-  if (process.env.FX_HTTPD !== '0') {
-    const httpdL = httpdEffectLibFetcher({ seedHost: process.env.CHAOSD6_EFFECTS_SEED || undefined });
+  if (ENV.CHAOSD6_EFFECTS_DIR) libFallbackFetchers.push(gitEffectLibFetcher({ dir: ENV.CHAOSD6_EFFECTS_DIR }));
+  if (ENV.FX_HTTPD !== '0') {
+    const httpdL = httpdEffectLibFetcher({ seedHost: ENV.CHAOSD6_EFFECTS_SEED || undefined });
     libFallbackFetchers.push(async (r) => (r.commit && (r.repo || !EFFECTS_RID.includes('TODO')) ? httpdL(r) : null));
   }
   const notice = (event, prep, peer) => ui({ kind: 'effect_source', event, ref: { ...compactRef(prep.ref), ...(prep.verdict ? { verdict: prep.verdict } : {}) }, peer: peer ? { peer_id: peer, name: nameOf(peer) || undefined } : null });
@@ -574,7 +575,7 @@ export async function createFxPeer({ selfId, label = selfId, dimId, ui = () => {
   let request = null, busRpc = null;
   let active = false;
   const sync = createFxSync({
-    selfId, store, cache, fallbackFetchers, libFallbackFetchers, log, opts: process.env.FX_PREFETCH === '0' ? { prefetch: false } : {},   // FXG: FX_PREFETCH=0 (tests) — no fx_have prefetch
+    selfId, store, cache, fallbackFetchers, libFallbackFetchers, log, opts: ENV.FX_PREFETCH === '0' ? { prefetch: false } : {},   // FXG: FX_PREFETCH=0 (tests) — no fx_have prefetch
     request: (peerId, msg) => (request ? request(peerId, msg) : Promise.reject(Object.assign(new Error('no transport yet'), { code: 'NO_ROUTE' }))),
     onLearned: (p, src) => { active = true; log(`learned ${p.ref.id} (${prefixOf(p.ref.sha256)}, ${p.ref.branch || 'no branch'}, verdict ${p.verdict}) from ${src}`); notice('learned', p, src && src.startsWith('peer:') ? src : null); try { learnedOut?.(p, src); } catch {} },
     onShared: (p, peer) => { log(`shared ${p.ref.id} (${prefixOf(p.ref.sha256)}) with ${peer}`); notice('shared', p, peer); },
@@ -599,7 +600,7 @@ export async function createFxPeer({ selfId, label = selfId, dimId, ui = () => {
       try {
         const libObjs = (def.uses || []).map(u => { const l = bundled.libs.get(u); if (!l) throw new Error(`library ${u} not bundled`); return l; });
         const slug = String(def.id || '').replace(/^effect_/, '').replace(/_/g, '-');
-        const ref0 = makeFxRef(def, libObjs, { repo: process.env.FX_FORCE_REPO || '', branch: process.env.FX_FORCE_BRANCH || `players/local/${slug}`, commit: process.env.FX_FORCE_COMMIT || '', ns: process.env.FX_FORCE_NS || '' });   // PV: FX_FORCE_NS = publisher namespace (NID)
+        const ref0 = makeFxRef(def, libObjs, { repo: ENV.FX_FORCE_REPO || '', branch: ENV.FX_FORCE_BRANCH || `players/local/${slug}`, commit: ENV.FX_FORCE_COMMIT || '', ns: ENV.FX_FORCE_NS || '' });   // PV: FX_FORCE_NS = publisher namespace (NID)
         const prep = sync.adopt(def, ref0, libObjs);
         if (prep.status !== 'ready') { log(`FORCE_FOREIGN_EFFECT ${def.id}: refused (${prep.reason || prep.status})`); return null; }
         active = true;
@@ -652,7 +653,7 @@ export async function createFxPeer({ selfId, label = selfId, dimId, ui = () => {
       if (typeof p.fx_have === 'string' && p.fx_have) { active = true; sync.noteHave(p.peer_id, p.fx_have); }
       if (typeof p.fx_set === 'string' && p.fx_set && p.fx_set !== bundled.id.slice(0, 16) && !api._setWarned?.has(p.peer_id)) {
         (api._setWarned ||= new Set()).add(p.peer_id);
-        log(`peer ${p.peer_id} runs another bundled effect set (${p.fx_set} vs ours ${bundled.id.slice(0, 16)}) — data-engine casts may differ (EFFECT_ENGINE=${process.env.EFFECT_ENGINE || 'js'})`);
+        log(`peer ${p.peer_id} runs another bundled effect set (${p.fx_set} vs ours ${bundled.id.slice(0, 16)}) — data-engine casts may differ (EFFECT_ENGINE=${ENV.EFFECT_ENGINE || 'js'})`);
       }
     },
     /** Commit / reveal envelopes: start fetching any foreign ref at once (the caster holds it). */

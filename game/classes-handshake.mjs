@@ -38,6 +38,7 @@
 // classHook call for its id runs its programs; validateClassDef checks it first; the C3 validator
 // (tools/classes-rebalancing-check.mjs checkClass) gives the verdict. A foreign id must not be a built-in id — a
 // branch variant of a built-in is a new id that `extends` it.
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,7 +75,7 @@ function dataClassIds() {
  * The bundled class set: game/classes-data/classes/*.json + lib/*.json (C2). builtinIds = classes.mjs
  * CLASSES_IMPLEMENTED ∪ data/classes.json ∪ bundled files — every id that travels by name.
  */
-export function bundledClassSet(dir = process.env.CLASS_DEFS_DIR || CLASSES_DATA_DIR) {
+export function bundledClassSet(dir = ENV.CLASS_DEFS_DIR || CLASSES_DATA_DIR) {
   const classes = new Map(), libs = new Map();
   for (const f of jsonFiles(path.join(dir, 'lib'))) { try { const l = readJson(f); if (l?.id) libs.set(l.id, l); } catch {} }
   for (const f of jsonFiles(path.join(dir, 'classes'))) { try { const d = readJson(f); if (d?.id) classes.set(d.id, d); } catch {} }
@@ -258,12 +259,12 @@ export function gateBuiltins(units, keyOf) {
 }
 
 // ------------------------------------------------------------------ the peer adapter (peer.mjs glue)
-const envMs = (name, dflt) => { const v = Number(process.env[name]); return Number.isFinite(v) && v >= 0 ? v : dflt; };
+const envMs = (name, dflt) => { const v = Number(ENV[name]); return Number.isFinite(v) && v >= 0 ? v : dflt; };
 export async function createClPeer({ selfId, label = selfId, dimId, ui = () => {}, log: logIn = null, nameOf = () => null, validate: validateIn, onReady = null, onLearned: learnedOut = null } = {}) {
   const log = logIn || ((line) => console.log(`[${label}] cl: ${line}`));
   const bundled = bundledClassSet();
   let validate = validateIn ?? null, validatorInfo = validateIn ? 'injected' : 'none';
-  if (validateIn === undefined && process.env.CL_VALIDATOR !== '0') {
+  if (validateIn === undefined && ENV.CL_VALIDATOR !== '0') {
     try {
       const m = await import('./tools/classes-rebalancing-check.mjs');
       if (typeof m.checkClass === 'function') { validate = (def) => m.checkClass(def); validatorInfo = `classes-rebalancing-check ${m.VALIDATOR_VERSION || '?'}`; }
@@ -271,13 +272,13 @@ export async function createClPeer({ selfId, label = selfId, dimId, ui = () => {
   }
   // CL_ACCEPT=0: this player refuses every foreign class (local policy) — its reveals list them in cl_missing, so
   // those classes are dormant for everybody in the action.
-  if (process.env.CL_ACCEPT === '0') { validate = () => ({ verdict: 'reject', reasons: ['CL_ACCEPT=0: this player refuses foreign classes'] }); validatorInfo = 'CL_ACCEPT=0 (refuse all)'; }
+  if (ENV.CL_ACCEPT === '0') { validate = () => ({ verdict: 'reject', reasons: ['CL_ACCEPT=0: this player refuses foreign classes'] }); validatorInfo = 'CL_ACCEPT=0 (refuse all)'; }
   else if (foreignRefuser(label)) { validate = () => ({ verdict: 'reject', reasons: ['FOREIGN_REFUSERS: this player refuses foreign classes'] }); validatorInfo = 'FOREIGN_REFUSERS (refuse all)'; }   // PS
-  const cache = process.env.CHAOSD6_CLASSES_CACHE === 'memory' ? createMemoryCache() : createClassCache({ dir: classesCacheDir() });
+  const cache = ENV.CHAOSD6_CLASSES_CACHE === 'memory' ? createMemoryCache() : createClassCache({ dir: classesCacheDir() });
   const fallbackFetchers = [];
-  if (process.env.CHAOSD6_CLASSES_DIR) fallbackFetchers.push(gitClassFetcher({ dir: process.env.CHAOSD6_CLASSES_DIR }));
-  if (process.env.CL_HTTPD !== '0') {
-    const httpd = httpdClassFetcher({ seedHost: process.env.CHAOSD6_CLASSES_SEED || undefined });
+  if (ENV.CHAOSD6_CLASSES_DIR) fallbackFetchers.push(gitClassFetcher({ dir: ENV.CHAOSD6_CLASSES_DIR }));
+  if (ENV.CL_HTTPD !== '0') {
+    const httpd = httpdClassFetcher({ seedHost: ENV.CHAOSD6_CLASSES_SEED || undefined });
     fallbackFetchers.push(async (r) => (r.commit && (r.repo || !CLASSES_RID.includes('TODO')) ? httpd(r) : null));
   }
   const refOut = (ref, verdict) => ({ ...compactRef(ref), kind: 'class', ...(verdict ? { verdict } : {}) });
@@ -286,7 +287,7 @@ export async function createClPeer({ selfId, label = selfId, dimId, ui = () => {
   const store = createClStore({ bundled, validate, log, onReady: (p) => { active = true; onReady?.(p); } });
   let request = null, busRpc = null;
   const sync = createClSync({
-    selfId, store, cache, fallbackFetchers, log, opts: process.env.CL_PREFETCH === '0' ? { prefetch: false } : {},
+    selfId, store, cache, fallbackFetchers, log, opts: ENV.CL_PREFETCH === '0' ? { prefetch: false } : {},
     request: (peerId, msg) => (request ? request(peerId, msg) : Promise.reject(Object.assign(new Error('no transport yet'), { code: 'NO_ROUTE' }))),
     onLearned: (p, src) => { log(`learned ${p.ref.id} (${prefixOf(p.ref.sha256)}, ${p.ref.branch || 'no branch'}, verdict ${p.verdict}) from ${src}`); notice('learned', p, src && !['cache', 'fallback', 'local', 'bundled'].includes(src) ? src : null); try { learnedOut?.(p, src); } catch {} },
     onShared: (p, peer) => { log(`shared ${p.ref.id} (${prefixOf(p.ref.sha256)}) with ${peer}`); notice('shared', p, peer); },
@@ -335,7 +336,7 @@ export async function createClPeer({ selfId, label = selfId, dimId, ui = () => {
         try {
           const libObjs = (def.uses || []).map(u => { const l = bundled.libs.get(u); if (!l) throw new Error(`library ${u} not bundled`); return l; });
           const slug = String(def.id || '').replace(/^class_/, '').replace(/_/g, '-');
-          const ref0 = makeClRef(def, libObjs, { repo: process.env.CL_FORCE_REPO || '', branch: process.env.CL_FORCE_BRANCH || `players/local/${slug}`, commit: process.env.CL_FORCE_COMMIT || '', ns: process.env.CL_FORCE_NS || '' });   // PV: CL_FORCE_NS = publisher namespace (NID)
+          const ref0 = makeClRef(def, libObjs, { repo: ENV.CL_FORCE_REPO || '', branch: ENV.CL_FORCE_BRANCH || `players/local/${slug}`, commit: ENV.CL_FORCE_COMMIT || '', ns: ENV.CL_FORCE_NS || '' });   // PV: CL_FORCE_NS = publisher namespace (NID)
           prep = sync.adopt(def, ref0, libObjs);
           if (prep.status !== 'ready') { log(`FORCE_FOREIGN_CLASS ${def.id}: refused (${prep.reason || prep.status})`); return null; }
         } catch (e) { log(`FORCE_FOREIGN_CLASS ${file}: ${e.message}`); return null; }

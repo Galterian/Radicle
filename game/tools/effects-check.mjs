@@ -404,11 +404,11 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
       hasBuilding: (q, r) => blds.some(b => b.q === q && b.r === r) });
   };
   const fight = [U('C', 0, 0, 'me'), U('A', -1, 0, 'ally'), U('E', 5, 0, 'enemy')];
-  eq('awake plan, no click: the healthy ally 6 hexes off gains most → into contact with the enemy', plan(fight), { kind: 'unit', who: 'A', from: { q: -1, r: 0 }, q: 4, r: 0, gain: 5, how: 'auto' });
+  eq('awake plan, no click: the healthy ally 6 hexes off gains most → toward the enemy, as far as the reach (3, user 2026-12-01) allows', plan(fight), { kind: 'unit', who: 'A', from: { q: -1, r: 0 }, q: 3, r: 0, gain: 4, how: 'auto' });
   eq('awake plan, clicked free tile: the subject that gains most there (the ally, +3)', plan(fight, { picked: { q: 2, r: 0 } }), { kind: 'unit', who: 'A', from: { q: -1, r: 0 }, q: 2, r: 0, gain: 3, how: 'picked tile' });
-  eq('awake plan, clicked my own hex: I move, to my best hex', plan(fight, { picked: { q: 0, r: 0 } }), { kind: 'unit', who: 'C', from: { q: 0, r: 0 }, q: 4, r: 0, gain: 4, how: 'picked thing' });
+  eq('awake plan, clicked my own hex: I move, to my best hex', plan(fight, { picked: { q: 0, r: 0 } }), { kind: 'unit', who: 'C', from: { q: 0, r: 0 }, q: 3, r: 0, gain: 3, how: 'picked thing' });
   eq('awake plan, clicked hex 11 away: auto', plan(fight, { picked: { q: 11, r: 0 } }).how, 'auto (picked hex not usable)');
-  eq('awake plan, hurt (1/4) next to a foe: as far as the cap (10) allows, shortest move', plan([U('C', 0, 0, 'me', 1, 4), U('A', -4, 0, 'ally'), U('E', 2, 0, 'enemy')]), { kind: 'unit', who: 'C', from: { q: 0, r: 0 }, q: -8, r: 0, gain: 8, how: 'auto' });
+  eq('awake plan, hurt (1/4) next to a foe: as far as the reach (3) allows, shortest move', plan([U('C', 0, 0, 'me', 1, 4), U('A', -4, 0, 'ally'), U('E', 2, 0, 'enemy')]), { kind: 'unit', who: 'C', from: { q: 0, r: 0 }, q: -3, r: 0, gain: 3, how: 'auto' });
   eq('awake plan, no foe: the building 2 away goes next to me and my ally (+2 each)', plan([U('C', 0, 0, 'me'), U('A', 1, 0, 'ally')], { buildings: [{ q: 0, r: -2, label: 'Tower' }] }), { kind: 'building', label: 'Tower', from: { q: 0, r: -2 }, q: 1, r: -1, gain: 4, how: 'auto' });
   eq('awake plan, clicked the building: it is what moves', plan([U('C', 0, 0, 'me'), U('A', 1, 0, 'ally')], { buildings: [{ q: 0, r: -2, label: 'Tower' }], picked: { q: 0, r: -2 } }).kind, 'building');
   eq('awake plan, nothing can move → none', plan(fight, { none: true }).kind, 'none');

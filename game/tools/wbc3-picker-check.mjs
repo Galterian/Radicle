@@ -188,7 +188,7 @@ ok(resStart > 0 && resEnd > resStart && resCalls >= 1 && !resBad.length, `every 
 ok(!/data\.characters\[[^\]]*\]\??\.race/.test(peerSrc.split('\n').filter(l => !/^const heroRaceOf = |^function myLookRace\(\) /.test(l)).join('\n')), 'no other peer.mjs code reads a race straight from the base character');
 const slimPart = peerSrc.slice(peerSrc.indexOf('function currentStateSnapshot('), peerSrc.indexOf('if (slim) return s;'));
 ok(/resources_id: myLookId\(\)/.test(slimPart), 'resources_id rides on the slim envelope snapshot too');
-ok(/SHADOW_RESOURCES_ID: p\.resources_id/.test(peerSrc) && /function myLookId\(\) \{ return profileChar\?\.resources\?\.id \|\| process\.env\.SHADOW_RESOURCES_ID/.test(peerSrc), 'a hero shadow keeps the look ref of its hero (and so its race)');
+ok(/SHADOW_RESOURCES_ID: p\.resources_id/.test(peerSrc) && /function myLookId\(\) \{ return profileChar\?\.resources\?\.id \|\| ENV\.SHADOW_RESOURCES_ID/.test(peerSrc), 'a hero shadow keeps the look ref of its hero (and so its race)');
 const mainJs = fs.readFileSync(path.join(GAME, 'js', 'main.js'), 'utf8');
 ok(/const heroRaceOfPeer = .*wbc3RefRace\(e\?\.resources_id\)/.test(mainJs), 'the browser derives the race the same way');
 ok(lookKnown('wbc3:Undead/Liche') && !lookKnown('wbc3:Undead/Nope'), 'lookKnown');

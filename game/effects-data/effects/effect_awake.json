@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_awake",
   "name": "Awake",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -17,7 +17,7 @@
     "behaviour": "resolver",
     "note": "∀: the permanent stays when the channel ends and lends the target's stat (peer.mjs awakeLend); channel ticks via cast._channel_tick"
   },
-  "text": "Move yourself, an ally in contact, a building or a wall token (obstacle, labyrinth wall) within 2 hexes to a free hex within 10: click the hex (the thing that gains most goes there), or click the thing (it goes to its best hex); with no click the most beneficial move. Channel: a Harmony token on your tile every action until contact with an enemy.",
+  "text": "Move yourself, an ally in contact, a building or a wall token (obstacle, labyrinth wall) within 2 hexes to a free hex within 3: click the hex (the thing that gains most goes there), or click the thing (it goes to its best hex); with no click the most beneficial move. Channel: a Harmony token on your tile every action until contact with an enemy.",
   "every_text": "Permanent — combine both Awakes into one permanent — add the target's Stat to your Stat.",
   "flags": {
     "tileTarget": true,
@@ -29,7 +29,7 @@
     "everyOutlastsChannel": true
   },
   "ui": {
-    "target_hint": "Awake: left-click the free hex (≤ 10) to move to — the thing near you that gains most goes there; or click yourself / an ally next to you / a building within 2 to pick what moves. No click: the most beneficial move."
+    "target_hint": "Awake: left-click the free hex (≤ 3) to move to — the thing near you that gains most goes there; or click yourself / an ally next to you / a building within 2 to pick what moves. No click: the most beneficial move."
   },
   "card": {
     "name": "Awake",
@@ -75,10 +75,10 @@
         "elem_harmony"
       ],
       "every_bonus": "Permanent — the two Awakes become one permanent that stays when the channel ends and adds the target's Stat to yours: an awakened ally's Will, a moved building's stat bonus (yourself or a wall lend nothing).",
-      "text": "Move yourself, an ally in contact, a building or a wall token (obstacle, labyrinth wall) within 2 hexes to a free hex within 10: click the hex (the thing that gains most goes there), or click the thing (it goes to its best hex); with no click the most beneficial move. Channel: a Harmony token on your tile every action until contact with an enemy."
+      "text": "Move yourself, an ally in contact, a building or a wall token (obstacle, labyrinth wall) within 2 hexes to a free hex within 3: click the hex (the thing that gains most goes there), or click the thing (it goes to its best hex); with no click the most beneficial move. Channel: a Harmony token on your tile every action until contact with an enemy."
     },
     "logic": {
-      "description": "Implemented 2026-10-29, reworked 2026-11-17 (user: clicking a tile while casting moves the nearby building / ally / me there; no click → the most beneficial position). The resolver (game/awake.mjs, same view on every peer) moves me, an ally in contact or a building within 2 hexes to a free hex within 10: the clicked hex (the thing that gains most goes there), the clicked thing (to its best hex), or with no click the most beneficial move. A moved building keeps its look, bonus and hidden trap (world edits moved:/made:). The Empty slot plays as Empty Posture while a tile-taking cast is queued. 1.1.0 (user rulings 2026-11-18): wall tokens (obstacles, labyrinth walls) are movable too; the card stands as a channel permanent (smallest die) that puts a Harmony bonus token (Will point-buy) on my tile every following action until I play A/B/M/EM, emit another element, or stand next to an enemy (stop 'contact'); ∀: the permanent stays when the channel ends and adds the target's stat to mine (an ally's Will, a moved building's stat bonus). World edits are dimension state: every peer keeps a ledger (world_ledger_json, autosaved) so a mover who leaves leaves the map changed.",
+      "description": "Implemented 2026-10-29, reworked 2026-11-17 (user: clicking a tile while casting moves the nearby building / ally / me there; no click → the most beneficial position). The resolver (game/awake.mjs, same view on every peer) moves me, an ally in contact or a building within 2 hexes to a free hex within 3: the clicked hex (the thing that gains most goes there), the clicked thing (to its best hex), or with no click the most beneficial move. A moved building keeps its look, bonus and hidden trap (world edits moved:/made:). The Empty slot plays as Empty Posture while a tile-taking cast is queued. 1.1.0 (user rulings 2026-11-18): wall tokens (obstacles, labyrinth walls) are movable too; the card stands as a channel permanent (smallest die) that puts a Harmony bonus token (Will point-buy) on my tile every following action until I play A/B/M/EM, emit another element, or stand next to an enemy (stop 'contact'); ∀: the permanent stays when the channel ends and adds the target's stat to mine (an ally's Will, a moved building's stat bonus). World edits are dimension state: every peer keeps a ledger (world_ledger_json, autosaved) so a mover who leaves leaves the map changed.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -116,7 +116,7 @@
       "effects": [
         {
           "id": "map_surgery",
-          "description": "One of: me, a living ally in contact, a building within 2 hexes (not a fortress / tree / wall) moves to a free hex 1–10 hexes from me. Clicked thing → it moves to its best hex; clicked free hex → the thing that gains most goes there; no / unusable click → the best (thing, hex) pair. Gain = value(new) − value(old): unit +2 on a building; healthy: −(hexes beyond contact with the nearest seen enemy) − (extra enemies in contact); hurt (life ≤ half): +hexes to the nearest enemy (cap 10); building: +2 per friend within 1, −2 per seen enemy within 1; wall (within 2): +3 per hurt friend it shields (next to it, closer to its nearest enemy). Ties: shorter move, me → ally → building → wall, id, (q, r). game/awake.mjs.",
+          "description": "One of: me, a living ally in contact, a building within 2 hexes (not a fortress / tree / wall) moves to a free hex 1–3 hexes from me. Clicked thing → it moves to its best hex; clicked free hex → the thing that gains most goes there; no / unusable click → the best (thing, hex) pair. Gain = value(new) − value(old): unit +2 on a building; healthy: −(hexes beyond contact with the nearest seen enemy) − (extra enemies in contact); hurt (life ≤ half): +hexes to the nearest enemy (cap 10); building: +2 per friend within 1, −2 per seen enemy within 1; wall (within 2): +3 per hurt friend it shields (next to it, closer to its nearest enemy). Ties: shorter move, me → ally → building → wall, id, (q, r). game/awake.mjs.",
           "target": "tile",
           "unit": "relocation",
           "value": true
@@ -698,7 +698,7 @@
                       },
                       {
                         "note": [
-                          "awake needs a free tile within 10"
+                          "awake needs a free tile within 3"
                         ]
                       }
                     ]

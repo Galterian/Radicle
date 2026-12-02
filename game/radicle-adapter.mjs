@@ -15,6 +15,7 @@
 //
 // Each peer clones into game/radicle-work/<peer_id>/ and pushes/fetches there.
 
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -27,8 +28,8 @@ import { publishDimensionPush, publishSeedPresence, seedsEnabled } from './local
 const pexec = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // CHAOSD6_RADICLE_BARE / CHAOSD6_RADICLE_WORK: test launchers only (a temp bare + work dir).
-export const RADICLE_BARE = process.env.CHAOSD6_RADICLE_BARE || path.join(__dirname, 'radicle.git');
-export const RADICLE_WORK = process.env.CHAOSD6_RADICLE_WORK || path.join(__dirname, 'radicle-work');
+export const RADICLE_BARE = ENV.CHAOSD6_RADICLE_BARE || path.join(__dirname, 'radicle.git');
+export const RADICLE_WORK = ENV.CHAOSD6_RADICLE_WORK || path.join(__dirname, 'radicle-work');
 export const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 // Mobile peers (nodejs-mobile inside the Android APK) have no git / rad /
@@ -38,7 +39,7 @@ export const PROJECT_ROOT = path.resolve(__dirname, '..');
 // the module-load-time side effects (OCI connect, presence publish, startup
 // sync) all skip. The desktop peer in the swarm is responsible for radicle
 // writes. Set CHAOSD6_MOBILE=1 to activate.
-const IS_MOBILE = process.env.CHAOSD6_MOBILE === '1';
+const IS_MOBILE = ENV.CHAOSD6_MOBILE === '1';
 
 // Resolve the real Radicle repo once at module load. If the project root isn't
 // a Radicle repo (or `rad` isn't installed), we fall back to local-bare-only
@@ -48,43 +49,43 @@ const IS_MOBILE = process.env.CHAOSD6_MOBILE === '1';
 // if) you want pushDimension() to return a clickable "explorer" link for a
 // third-party viewer. The local-bare /commit/<sha> view in ui-server.mjs is
 // unaffected either way.
-const RADICLE_PUSH_REMOTE   = (process.env.RADICLE_PUSH_REMOTE ?? '1') !== '0';
+const RADICLE_PUSH_REMOTE   = (ENV.RADICLE_PUSH_REMOTE ?? '1') !== '0';
 // Defaults point at the project's Firebase-hosted Radicle Explorer deployment
 // (static Svelte SPA at firebase/public/radicle, served from Hosting). The SPA
 // talks to the OCI seed below for data — a public read-only radicle-httpd that
 // anyone (phone, laptop, etc.) can reach without exposing the dev-PC. Local
 // dev with no OCI is still fine: set RADICLE_SEED=localhost to generate
 // loopback explorer URLs again.
-const RADICLE_SEED          = process.env.RADICLE_SEED          || '92-5-138-121.sslip.io';
-const RADICLE_EXPLORER_BASE = process.env.RADICLE_EXPLORER_BASE || 'https://dimensions-4e9ae.web.app';
+const RADICLE_SEED          = ENV.RADICLE_SEED          || '92-5-138-121.sslip.io';
+const RADICLE_EXPLORER_BASE = ENV.RADICLE_EXPLORER_BASE || 'https://dimensions-4e9ae.web.app';
 // Dev-PC → OCI gossip link. If both are set at boot we `rad node connect` to
 // the OCI seed so this peer's pushes gossip uphill (and incoming branches
 // gossip back down) over one outbound TCP from the dev PC. No inbound port
 // on the home network is required. Leave either unset to skip.
 // NID below is the chaosD6 OCI seed deployed at 92-5-138-121.sslip.io; override
 // via env for a different deployment.
-const OCI_SEED_NID  = process.env.OCI_SEED_NID  || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
-const OCI_SEED_ADDR = process.env.OCI_SEED_ADDR || (RADICLE_SEED && RADICLE_SEED !== 'localhost' ? `${RADICLE_SEED}:8776` : '');
+const OCI_SEED_NID  = ENV.OCI_SEED_NID  || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
+const OCI_SEED_ADDR = ENV.OCI_SEED_ADDR || (RADICLE_SEED && RADICLE_SEED !== 'localhost' ? `${RADICLE_SEED}:8776` : '');
 // Default: emit raw explorer URLs (shareable, work from any browser). Setting
 // RADICLE_ALIAS=chaosD6 instead routes the broadcast link through the local
 // UI server as http://127.0.0.1:<UI_PORT>/r/<alias>/commits/<sha>, which 302s
 // to the real explorer URL — pretty, but localhost-only. The /r endpoint
 // stays wired either way so manually-typed aliased URLs still redirect.
-const RADICLE_ALIAS         = process.env.RADICLE_ALIAS         ?? '';
-const UI_PORT_FOR_REDIRECT  = process.env.UI_PORT               || '7357';
-const RAD_BIN_DIR           = process.env.RAD_BIN_DIR           || path.join(os.homedir(), '.radicle', 'bin');
-const GIT_PATH_WITH_RAD     = `${RAD_BIN_DIR}${path.delimiter}${process.env.PATH || ''}`;
+const RADICLE_ALIAS         = ENV.RADICLE_ALIAS         ?? '';
+const UI_PORT_FOR_REDIRECT  = ENV.UI_PORT               || '7357';
+const RAD_BIN_DIR           = ENV.RAD_BIN_DIR           || path.join(os.homedir(), '.radicle', 'bin');
+const GIT_PATH_WITH_RAD     = `${RAD_BIN_DIR}${path.delimiter}${ENV.PATH || ''}`;
 
 // git-remote-rad signs pushes through ssh-agent. If SSH_AUTH_SOCK isn't in the
 // current process env (common when the peer is spawned by a long-lived
 // supervisor shell), probe known fallback paths so pushes still work.
 async function detectSshAuthSock() {
-  if (process.env.SSH_AUTH_SOCK) {
-    try { await fs.stat(process.env.SSH_AUTH_SOCK); return process.env.SSH_AUTH_SOCK; } catch {}
+  if (ENV.SSH_AUTH_SOCK) {
+    try { await fs.stat(ENV.SSH_AUTH_SOCK); return ENV.SSH_AUTH_SOCK; } catch {}
   }
   const candidates = [
     path.join(os.homedir(), '.ssh', 'agent.sock'),
-    process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'ssh-agent.socket') : null,
+    ENV.XDG_RUNTIME_DIR ? path.join(ENV.XDG_RUNTIME_DIR, 'ssh-agent.socket') : null,
   ].filter(Boolean);
   for (const c of candidates) {
     try { await fs.stat(c); return c; } catch {}
@@ -103,7 +104,7 @@ const DEFAULT_DIMS_RID = 'z2xbfJfwT3kukR73m8LXmmuvchEwr';   // chaosD6-Dimension
 async function buildEnv(prefix, fallback = null) {
   if (IS_MOBILE) return { enabled: false, reason: 'mobile peer — radicle disabled' };
   if (!RADICLE_PUSH_REMOTE) return { enabled: false, reason: 'disabled via RADICLE_PUSH_REMOTE=0' };
-  let rid = process.env[`${prefix}RID`] || '';
+  let rid = ENV[`${prefix}RID`] || '';
   // Dims env: default to the chaosD6-Dimensions repo the phone lists (mobile-menu / MOBILE_DIMS_RID). Unset used to
   // inherit the CODE repo, so desktop doors (Desktop-Micro …) never reached the phone's list (2026-11-19).
   // RADICLE_DIMS_RID=code keeps the old single-repo behaviour. A `rad:` prefix is tolerated.
@@ -111,7 +112,7 @@ async function buildEnv(prefix, fallback = null) {
     if (rid === 'code') rid = '';
     else rid = (rid || DEFAULT_DIMS_RID).replace(/^rad:/, '');
   }
-  let pushUrl = process.env[`${prefix}PUSH_URL`] || '';
+  let pushUrl = ENV[`${prefix}PUSH_URL`] || '';
   // For the code env (prefix "RADICLE_"), fall back to the project's own rad
   // remote. The dims env has no project-root remote to probe — if its vars are
   // unset we return a special `fallback` marker handled by the caller.
@@ -200,7 +201,7 @@ if (!radicleEnv.enabled) {
     (async () => {
       try {
         const radBin = path.join(RAD_BIN_DIR, 'rad');
-        const radEnv = { ...process.env, PATH: GIT_PATH_WITH_RAD };
+        const radEnv = { ...ENV, PATH: GIT_PATH_WITH_RAD };
         await pexec(radBin, ['node', 'connect', `${OCI_SEED_NID}@${OCI_SEED_ADDR}`], { windowsHide: true, env: radEnv, timeout: 5000 });
         console.log(`[radicle] connected to OCI seed ${OCI_SEED_NID.slice(0, 10)}… @ ${OCI_SEED_ADDR}`);
       } catch (e) {
@@ -213,10 +214,10 @@ if (!radicleEnv.enabled) {
   // ("ip.ip.ip.ip:8776" — your box's reachable rad node listen) is what makes
   // this peer qualify as a priority seed; without it the row still shows up
   // in the explorer but fetchSeeds({requireAddr:true}) skips it.
-  const bootAddr = process.env.RADICLE_PUBLIC_ADDR || '';
+  const bootAddr = ENV.RADICLE_PUBLIC_ADDR || '';
   publishSeedPresence({
     nid: radicleEnv.nid, rid: `rad:${radicleEnv.rid}`,
-    alias: process.env.PEER_LABEL || process.env.USER || radicleEnv.nid.slice(0, 10),
+    alias: ENV.PEER_LABEL || ENV.USER || radicleEnv.nid.slice(0, 10),
     radicleAddr: bootAddr,
   }).then(r => {
     if (r?.ok)      console.log(`[radicle] presence registered${bootAddr ? ` as ${bootAddr}` : ' (no public addr — set RADICLE_PUBLIC_ADDR to become a priority seed)'}`);
@@ -231,7 +232,7 @@ if (!radicleEnv.enabled) {
 // checkout* — which is how ~/repo_radicle/chaosD6 got checked out onto
 // ActiveDimensions/* branches and lost its working tree. With the ceiling set
 // discovery stops at RADICLE_WORK and the call fails loudly instead.
-const FENCED_ENV = { ...process.env, GIT_CEILING_DIRECTORIES: RADICLE_WORK };
+const FENCED_ENV = { ...ENV, GIT_CEILING_DIRECTORIES: RADICLE_WORK };
 async function git(args, cwd) {
   const { stdout } = await pexec('git', args, { cwd, windowsHide: true, env: FENCED_ENV });
   return stdout.trim();
@@ -395,13 +396,13 @@ export function isValidDimensionName(name) {
 // written by the node while it runs. A bridge without "publish" in `features`
 // (older node) means "not supported" — the mobile peer then stays silent.
 const MOBILE_DIMS_RID = (() => {
-  const r = process.env.RADICLE_DIMS_RID || 'rad:z2xbfJfwT3kukR73m8LXmmuvchEwr';
+  const r = ENV.RADICLE_DIMS_RID || 'rad:z2xbfJfwT3kukR73m8LXmmuvchEwr';
   return r.startsWith('rad:') ? r : `rad:${r}`;
 })();
-const BRIDGE_PUBLISH_TIMEOUT_MS = Number(process.env.RADICLE_BRIDGE_PUBLISH_TIMEOUT_MS || 60000);
+const BRIDGE_PUBLISH_TIMEOUT_MS = Number(ENV.RADICLE_BRIDGE_PUBLISH_TIMEOUT_MS || 60000);
 const BRIDGE_MAX_BODY = 8 * 1024 * 1024;
 
-export function readPublishBridge(file = process.env.CHAOSD6_RADICLE_BRIDGE || '') {
+export function readPublishBridge(file = ENV.CHAOSD6_RADICLE_BRIDGE || '') {
   if (!file) return null;
   let b;
   try { b = JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch { return null; }
@@ -556,7 +557,7 @@ export async function pushDimension(peerId, dimensionName, filesByRelPath, remov
     const doorPath = Object.keys(filesByRelPath).find(k => /\/doors\/[^/]+\.json$/.test(k));
     const doorDoc  = doorPath ? (typeof filesByRelPath[doorPath] === 'string' ? safeParse(filesByRelPath[doorPath]) : filesByRelPath[doorPath]) : null;
     const subject  = `[${peerId}] push ${dimensionName}`;
-    const addr = process.env.RADICLE_PUBLIC_ADDR || '';
+    const addr = ENV.RADICLE_PUBLIC_ADDR || '';
     Promise.all([
       publishSeedPresence({ nid: dimsEnv.nid, rid: `rad:${dimsEnv.rid}`, alias: peerId, radicleAddr: addr }),
       publishDimensionPush({ dimensionName, nid: dimsEnv.nid, rid: `rad:${dimsEnv.rid}`, alias: peerId, doorDoc, commit: head, subject, branch }),
@@ -584,11 +585,11 @@ export async function fetchDimension(peerId, dimensionName) {
 // Where this node's Radicle storage keeps the repo: every namespace the seeds
 // replicate to us lives there as refs/namespaces/<NID>/refs/heads/...
 async function radStorageDir() {
-  const radEnv = { ...process.env, PATH: GIT_PATH_WITH_RAD };
+  const radEnv = { ...ENV, PATH: GIT_PATH_WITH_RAD };
   const radBin = path.join(RAD_BIN_DIR, 'rad');
-  let home = process.env.RAD_HOME || '';
+  let home = ENV.RAD_HOME || '';
   if (!home) { try { home = (await pexec(radBin, ['path'], { windowsHide: true, env: radEnv })).stdout.trim(); } catch {} }
-  if (!home) home = path.join(process.env.HOME || '', '.radicle');
+  if (!home) home = path.join(ENV.HOME || '', '.radicle');
   // The caller walks ActiveDimensions/* namespaces — that's dim-branch data,
   // which lives in the dims repo's storage dir (same as code when inherited).
   return path.join(home, 'storage', dimsEnv.rid);
@@ -603,7 +604,7 @@ async function radStorageDir() {
 // `syncFromSeedsCached` serves whatever storage already has.
 export async function syncFromSeeds(timeoutSec = 10) {
   if (!dimsEnv.enabled) return false;
-  const radEnv = { ...process.env, PATH: GIT_PATH_WITH_RAD };
+  const radEnv = { ...ENV, PATH: GIT_PATH_WITH_RAD };
   const radBin = path.join(RAD_BIN_DIR, 'rad');
   const outerMs = Math.max(45_000, (timeoutSec * 4 + 10) * 1000);
   // Try the Firebase registry's priority seeds first: `rad node connect` adds
@@ -626,7 +627,7 @@ export async function syncFromSeeds(timeoutSec = 10) {
   } catch { /* local-seeds disabled or offline */ }
   // Privacy (2026-11-18): without --seed, rad picks seeds from the routing table — public seeds that once fetched
   // the repo — and dials them even with peers.type=static. Fetch from our own seed(s) only (RAD_SYNC_SEEDS, comma list).
-  const seedArgs = (process.env.RAD_SYNC_SEEDS || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT').split(',').map(s => s.trim()).filter(Boolean).flatMap(s => ['--seed', s]);
+  const seedArgs = (ENV.RAD_SYNC_SEEDS || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT').split(',').map(s => s.trim()).filter(Boolean).flatMap(s => ['--seed', s]);
   try { await pexec(radBin, ['sync', '--fetch', ...seedArgs, '--timeout', `${timeoutSec}sec`, `rad:${dimsEnv.rid}`], { cwd: PROJECT_ROOT, windowsHide: true, env: radEnv, timeout: outerMs }); return true; }
   catch (e) {
     const msg = (e.stderr || e.message || '').toString().split('\n')[0].slice(0, 160);

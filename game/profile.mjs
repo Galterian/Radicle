@@ -26,6 +26,7 @@
 // Deck = Σ actions + cards in the deck, at least DECK_MIN.
 // Death (user ruling 2026-11-13): the dead character drops one random non-action card from its
 // deck (from the profile — future games lose it); it goes to the killer's archive.
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -51,9 +52,9 @@ export const LIMITS = { STAT_KEYS, STAT_SUM, STAT_MIN, STAT_MAX, DECK_MIN, ACTIO
 // ---------------------------------------------------------------------------------------------
 // Storage
 export function profileDir() {
-  if (process.env.CHAOSD6_PROFILE_DIR) return process.env.CHAOSD6_PROFILE_DIR;
-  if (process.env.CHAOSD6_USER_DATA_DIR) return process.env.CHAOSD6_USER_DATA_DIR;
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'chaosd6');
+  if (ENV.CHAOSD6_PROFILE_DIR) return ENV.CHAOSD6_PROFILE_DIR;
+  if (ENV.CHAOSD6_USER_DATA_DIR) return ENV.CHAOSD6_USER_DATA_DIR;
+  return path.join(ENV.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'chaosd6');
 }
 export const profilePath = () => path.join(profileDir(), 'profile.json');
 

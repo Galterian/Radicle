@@ -29,6 +29,7 @@
 // <profile dir>/proposal_votes.collected.json; review = n ≥ 10 and mean ≤ −3 (validatorWithVotes, HUD ⚑).
 //
 // Node 18 compatible, node:* only (+ defs-repo.mjs / profile-auth.mjs).
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -62,12 +63,12 @@ export const normalizeTags = (x) => [...new Set((Array.isArray(x) ? x : []).map(
 export const KINDS = ['effect', 'skill', 'class', 'gamemodels'];
 export const REPO_NAMES = { effect: 'chaosD6-Effects', skill: 'chaosD6-Skills', class: 'chaosD6-Classes', gamemodels: 'chaosD6-GameModels' };
 export const DEFAULT_RIDS = {
-  effect: process.env.CHAOSD6_EFFECTS_RID || 'rad:z9X3fYPnz8QZnBmfnCaoY73zeKRZ',
-  skill: process.env.CHAOSD6_SKILLS_RID || 'rad:z2L7U9KeYdiynSmeg9gNoE84BP3i5',
-  class: process.env.CHAOSD6_CLASSES_RID || 'rad:zBCekM1pp1DM1WcVZFFXWH3FGXsi',
-  gamemodels: process.env.CHAOSD6_GAMEMODELS_RID || 'rad:z48usa3nUHDWMc67TYwiFzL8DixbC',   // published 2026-11-25
+  effect: ENV.CHAOSD6_EFFECTS_RID || 'rad:z9X3fYPnz8QZnBmfnCaoY73zeKRZ',
+  skill: ENV.CHAOSD6_SKILLS_RID || 'rad:z2L7U9KeYdiynSmeg9gNoE84BP3i5',
+  class: ENV.CHAOSD6_CLASSES_RID || 'rad:zBCekM1pp1DM1WcVZFFXWH3FGXsi',
+  gamemodels: ENV.CHAOSD6_GAMEMODELS_RID || 'rad:z48usa3nUHDWMc67TYwiFzL8DixbC',   // published 2026-11-25
 };
-export const OCI_SEED_NID = process.env.CHAOSD6_OCI_SEED_NID || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
+export const OCI_SEED_NID = ENV.CHAOSD6_OCI_SEED_NID || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
 export const VOTES_FILE = 'proposal_votes.json';
 export const PUBLISH_FILE = 'proposal_votes.publish.json';
 export const COLLECTED_FILE = 'proposal_votes.collected.json';   // everyone's votes, as last collected from Radicle storage
@@ -285,9 +286,9 @@ export const ridOf = (v) => {
 
 export function votesDir(profileFile = '') {
   if (profileFile) return path.dirname(profileFile);
-  if (process.env.CHAOSD6_PROFILE_DIR) return process.env.CHAOSD6_PROFILE_DIR;
-  if (process.env.CHAOSD6_USER_DATA_DIR) return process.env.CHAOSD6_USER_DATA_DIR;
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'chaosd6');
+  if (ENV.CHAOSD6_PROFILE_DIR) return ENV.CHAOSD6_PROFILE_DIR;
+  if (ENV.CHAOSD6_USER_DATA_DIR) return ENV.CHAOSD6_USER_DATA_DIR;
+  return path.join(ENV.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'chaosd6');
 }
 export const votesFile = (profileFile = '') => path.join(votesDir(profileFile), VOTES_FILE);
 export const publishFile = (profileFile = '') => path.join(votesDir(profileFile), PUBLISH_FILE);
@@ -353,14 +354,14 @@ export function myHandles({ profileFile = '', name = '', team = '' } = {}) {
     out.push(p.team_name, ...(p.characters || []).map(c => c.name));
   } catch {}
   try {
-    const radHome = process.env.RAD_HOME || path.join(os.homedir(), '.radicle');
+    const radHome = ENV.RAD_HOME || path.join(os.homedir(), '.radicle');
     out.push(JSON.parse(fs.readFileSync(path.join(radHome, 'config.json'), 'utf8'))?.node?.alias);
   } catch {}
   return [...new Set(out.map(h => clip(h, 60)).filter(Boolean))].slice(0, 12);
 }
 /** This device's Radicle node NID: the phone bridge.json `nid`, else $RAD_HOME/keys/radicle.pub (OpenSSH ed25519). */
 let _nidCache;
-export function localNodeNid({ radHome = process.env.RAD_HOME || path.join(os.homedir(), '.radicle'), bridgeFile = process.env.CHAOSD6_RADICLE_BRIDGE || '', fresh = false } = {}) {
+export function localNodeNid({ radHome = ENV.RAD_HOME || path.join(os.homedir(), '.radicle'), bridgeFile = ENV.CHAOSD6_RADICLE_BRIDGE || '', fresh = false } = {}) {
   if (_nidCache !== undefined && !fresh) return _nidCache;
   let nid = null;
   try { const b = JSON.parse(fs.readFileSync(bridgeFile, 'utf8')); if (NID_RE.test(String(b?.nid || ''))) nid = b.nid; } catch {}
@@ -411,8 +412,8 @@ const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'proposal
 const _pub = { timer: null, running: false, again: false, retryMs: 0, ctx: null };
 export const PUBLISH_DEBOUNCE_MS = 3000, RETRY_MIN_MS = 2 * 60e3, RETRY_MAX_MS = 15 * 60e3;
 export function publishMode() {
-  if (process.env.PV_PUBLISH === '0') return 'off';
-  if (process.env.CHAOSD6_MOBILE === '1') return 'phone';
+  if (ENV.PV_PUBLISH === '0') return 'off';
+  if (ENV.CHAOSD6_MOBILE === '1') return 'phone';
   return 'desktop';
 }
 /** Ask for a publish soon (debounced: a burst of votes = one publish). ctx: { profileFile, nid, notify(msg) }. → mode. */
@@ -563,7 +564,7 @@ export function publishVotesCommit({ gitdir, votes, repo = null, voter, message 
   let parent = null;
   try { parent = git(['rev-parse', '--verify', '-q', ref], gitdir); } catch { parent = null; }
   if (parent && git(['rev-parse', `${parent}^{tree}`], gitdir) === root) return null;
-  const env = { ...process.env, GIT_AUTHOR_NAME: voter, GIT_AUTHOR_EMAIL: `${voter}@chaosd6`, GIT_COMMITTER_NAME: voter, GIT_COMMITTER_EMAIL: `${voter}@chaosd6` };
+  const env = { ...ENV, GIT_AUTHOR_NAME: voter, GIT_AUTHOR_EMAIL: `${voter}@chaosd6`, GIT_COMMITTER_NAME: voter, GIT_COMMITTER_EMAIL: `${voter}@chaosd6` };
   const commit = execFileSync('git', ['--git-dir', gitdir, 'commit-tree', root, ...(parent ? ['-p', parent] : []), '-m', message], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git(['update-ref', ref, commit, ...(parent ? [parent] : [])], gitdir);
   return commit;

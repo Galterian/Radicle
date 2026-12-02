@@ -365,9 +365,10 @@ export function resolveEffectJs(ctx, cast) {
         surgeryDone = true; recipients = [];
       } else out.notes.push('tile to switch must be 1–10 hexes away');
     } else if (rule.surgery === 'awake') {
-      // Awake: the chosen free tile within 10 receives an adjacent ally, else me (the paper's trap /
+      // Awake: the chosen free tile within 3 (user 2026-12-01, was 10) receives an adjacent ally, else me (the paper's trap /
       // wall option is reached only when neither exists — never, since I am always here).
-      if (!destFree || hd(myTile, dest) > 10) { out.status = 'fizzled'; out.notes.push('no free tile within 10 chosen'); }
+      if (hd(myTile, dest) > 3) { out.status = 'fizzled'; out.notes.push('no free tile within 3 chosen'); }
+      else if (!destFree || hd(myTile, dest) > 10) { out.status = 'fizzled'; out.notes.push('no free tile within 10 chosen'); }
       else {
         const ally = ctx.peers().filter(id => id !== me && alive(id) && !ctx.enemyOf(me, id) && ctx.dist(me, id) <= 1).sort()[0];
         out.moves.push({ who: ally || me, q: dest.q, r: dest.r, reason: 'awakened' });
@@ -389,7 +390,7 @@ export function resolveEffectJs(ctx, cast) {
       }
     }
   }
-  if (rule.surgery === 'awake' && !surgeryDone && out.status === 'done') { out.status = 'fizzled'; out.notes.push('awake needs a free tile within 10'); }
+  if (rule.surgery === 'awake' && !surgeryDone && out.status === 'done') { out.status = 'fizzled'; out.notes.push('awake needs a free tile within 3'); }
   // Damage legs (raw sums; the resolver applies Force Shield / tokens / rounding).
   if (rule.damage && !surgeryDone && !out.pulls.length && !(rule.pullToken && out.notes.some(n => n.startsWith('pull failed')))) {
     const healAlly = rule.healIfNoTarget && declared && declared !== me && alive(declared) && !ctx.enemyOf(me, declared) && ctx.dist(me, declared) <= 1 ? declared : null;

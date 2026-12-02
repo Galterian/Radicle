@@ -22,15 +22,16 @@
 // FIREBASE_PROJECT_ID + FIREBASE_API_KEY env vars — unset = module is a no-op
 // so existing peers run unchanged.
 
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import { createHash } from 'node:crypto';
 
 // Defaults are the "Dimensions contributor node" project. These are the
 // *public* web-app identifiers (same values embedded in firebase/public/app.js);
 // Firestore security is enforced by firestore.rules, not by hiding the apiKey.
 // Env vars override so a fork can point its peers at a different project.
-const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'dimensions-4e9ae';
-const FIREBASE_API_KEY    = process.env.FIREBASE_API_KEY    || 'AIzaSyBhdSRv94CpmE7rOYjupz0MfEzBR1YyqZg';
-const SEEDS_ENABLED       = !!(FIREBASE_PROJECT_ID && FIREBASE_API_KEY) && process.env.FIREBASE_SEEDS_DISABLE !== '1';
+const FIREBASE_PROJECT_ID = ENV.FIREBASE_PROJECT_ID || 'dimensions-4e9ae';
+const FIREBASE_API_KEY    = ENV.FIREBASE_API_KEY    || 'AIzaSyBhdSRv94CpmE7rOYjupz0MfEzBR1YyqZg';
+const SEEDS_ENABLED       = !!(FIREBASE_PROJECT_ID && FIREBASE_API_KEY) && ENV.FIREBASE_SEEDS_DISABLE !== '1';
 // The firestore REST endpoint for a project; collection/document ids go in path.
 const BASE = SEEDS_ENABLED
   ? `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`
@@ -240,8 +241,8 @@ if (process.argv[1] && process.argv[1].endsWith('local-seeds.mjs')) {
   } else if (cmd === 'seeds') {
     // Top-N reachable priority seeds for a new peer to dial. N defaults to 3;
     // override with `node local-seeds.mjs seeds 5` or env PRIORITY_SEED_MAX=5.
-    const n = Number(process.argv[3] || process.env.PRIORITY_SEED_MAX || 3);
-    const rid = process.env.RADICLE_RID || '';
+    const n = Number(process.argv[3] || ENV.PRIORITY_SEED_MAX || 3);
+    const rid = ENV.RADICLE_RID || '';
     const boot = await priorityBootstrap({ rid, max: n });
     console.log(`# ${boot.seeds.length} priority seed(s) for${rid ? ' rid=' + rid : ''}:`);
     for (const s of boot.seeds) console.log(`${s.nid}  ${s.radicleAddr}  alias=${s.alias || '-'}  last=${s.lastSeen}`);

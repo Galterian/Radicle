@@ -18,6 +18,19 @@
 // the user can watch (and command) their peer. Only the "player" peer is driven
 // by human input; the others plan via the weighted-priority AI.
 
+// Team peers T1a (2026-12-02): several units may share one isolate — unit-host.mjs imports peer.mjs?unit=<label> (its
+// loader hook gives every game module that copy's query) after registering the unit's env. Each copy reads ITS env and
+// exits / stops on its own; standalone, ENV is process.env itself and nothing below changes.
+const UNIT_KEY = new URL(import.meta.url).search;
+const UNIT_HOST = UNIT_KEY.startsWith('?unit=') && globalThis.__chaosUnitHost?.has(UNIT_KEY) ? globalThis.__chaosUnitHost : null;
+const ENV = UNIT_HOST ? globalThis.__chaosUnitEnv.get(UNIT_KEY) : process.env;
+// process.exit for one unit: standalone the process ends as before; hosted, the host stops this copy (peerStop below,
+// its timers) and goes on with the others — the throw ends the caller like an exit would.
+function peerExit(code = 0) {
+  if (!UNIT_HOST) process.exit(code);
+  UNIT_HOST.exit(UNIT_KEY, code);
+  throw new UNIT_HOST.UnitExit(UNIT_KEY, code);
+}
 import { createLibp2p } from 'libp2p';
 import { tcp } from '@libp2p/tcp';
 import { noise } from '@chainsafe/libp2p-noise';
@@ -35,7 +48,7 @@ import { multiaddr } from '@multiformats/multiaddr';
 // the process on plain CSV strings (yson.js "Cannot set properties of
 // undefined") as soon as relays actually exchange data.
 // NOGUN=1 (P2P rework M6 step 1): Gun is not even loaded — no relay, no client, no puts / reads.
-const Gun = process.env.NOGUN === '1' ? null : (await import('gun')).default;
+const Gun = ENV.NOGUN === '1' ? null : (await import('gun')).default;
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import fs from 'node:fs/promises';
@@ -48,6 +61,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { teamOf, hostUnit, UNITS_PER_HOST_DEFAULT } from './team-hosts.mjs';   // T2 (2026-12-02): one isolate per team
 import net from 'node:net';
 
 import { pushDimension, radicleEnv, dimsEnv, dimsIdentity } from './radicle-adapter.mjs';
@@ -98,7 +112,11 @@ if (SKILL_ENGINE !== 'data') installSkillOracle(await import('./skills-data/orac
 import { awakePlan, AWAKE_CONFIG } from './awake.mjs';
 import { mergeLedger, ledgerUnits, ledgerFor } from './js/world-ledger.js';
 const awakeLast = new Map();   // caster → the Awake plan of its last real (non-quiet) resolution (∀ lend)
-import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallArc, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
+import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallRing, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
+import { WALL_HP, WALL_ELEM, WALL_REBUILD_TURNS, wallId, wallDoneId, wallHitId, buildingWalls, wallDone, wallStep, wallFoe } from './js/building-walls.js';   // building walls last until destroyed (2026-12-01)
+// TEST_WALL_REBUILD (private tests and Swarm-* dimensions only): turns after a completed wall ring before standing there rebuilds it (default 50).
+let _bwLogKey = '';   // the last "building walls: N standing" log line's count:hp
+const WALL_REBUILD = (ENV.TEST_MODE || /^Swarm-/.test(ENV.DIM_NAME || '')) && Number.isInteger(Number(ENV.TEST_WALL_REBUILD)) && Number(ENV.TEST_WALL_REBUILD) > 0 ? Number(ENV.TEST_WALL_REBUILD) : WALL_REBUILD_TURNS;
 import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/autosave.mjs';
 import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef, archiveCardsOf, profileDir, tradeStateOf, pendingTradesOf, tradeBegin, tradeApply, tradeRevert, tradeVoid, tradeSettle, tradeBeginOn, tradeApplyOn, tradeRevertOn, tradeVoidOn, tradeSettleOn, setFollowOrder } from './profile.mjs';
 import { PARLEY_PROTO, FOLLOW_CMDS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
@@ -115,7 +133,7 @@ import { boundReleaseOf, boundReleases, releasedBoundView } from './bound-releas
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // -------- config via env --------
-const PEER_LABEL        = process.env.PEER_LABEL        || 'player-1';          // human-readable
+const PEER_LABEL        = ENV.PEER_LABEL        || 'player-1';          // human-readable
 // Freeze hunt (S10, 2026-11-27): the heavy paths leave a breadcrumb; the stall line names the last one (see SELF_STALL_MS).
 let busyMark = 'boot', busyMarkAt = Date.now();
 const mark = (what) => { busyMark = what; busyMarkAt = Date.now(); };
@@ -126,57 +144,57 @@ const mark = (what) => { busyMark = what; busyMarkAt = Date.now(); };
 // absorbs the dropped responsibilities (companion spawn, dim push). Keep this
 // list tight — the goal is "mobile is a full libp2p writer peer", not a
 // stripped-down observer.
-const IS_MOBILE         = process.env.CHAOSD6_MOBILE === '1';
+const IS_MOBILE         = ENV.CHAOSD6_MOBILE === '1';
 
 // Loud crash handlers so a peer death leaves a trail in the file log rather
 // than vanishing silently from the console. Especially important for monster
 // peers — if their process dies, their marker fades from everyone's map after
 // 90s stale and the only clue was in whatever scrolled off the terminal.
-process.on('uncaughtException',  (e) => { console.error(`[${PEER_LABEL}] UNCAUGHT`, e?.stack || e); setTimeout(() => process.exit(1), 50); });
-process.on('unhandledRejection', (e) => { console.error(`[${PEER_LABEL}] UNHANDLED REJECTION`, e?.stack || e); });
+if (!UNIT_HOST) process.on('uncaughtException',  (e) => { console.error(`[${PEER_LABEL}] UNCAUGHT`, e?.stack || e); setTimeout(() => peerExit(1), 50); });
+if (!UNIT_HOST) process.on('unhandledRejection', (e) => { console.error(`[${PEER_LABEL}] UNHANDLED REJECTION`, e?.stack || e); });
 
 // Dedicated UI-input log file, kept SEPARATE from the regular peer log so
 // a stream of mouse-moves/clicks can never drown out gameplay events. One
 // append-only file per (dimension, peer). Written to directly from the peer
 // so these never touch stdout, the console, or the browser's event log.
 const _slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'unknown-dimension';
-const _dirForUi = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'logs', _slug(process.env.DIM_NAME));
+const _dirForUi = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'logs', _slug(ENV.DIM_NAME));
 try { fsSync.mkdirSync(_dirForUi, { recursive: true }); } catch {}
 const _uiLogPath = path.join(_dirForUi, `peer_${String(PEER_LABEL).replace(/[^a-z0-9._-]+/gi, '_')}.ui.log`);
 const _uiLogStream = fsSync.createWriteStream(_uiLogPath, { flags: 'a' });
 _uiLogStream.on('error', () => {});
 _uiLogStream.write(`\n===== ${new Date().toISOString()} — ui session start for ${PEER_LABEL} =====\n`);
 function writeUiLog(line) { try { _uiLogStream.write(`${line}\n`); } catch {} }
-const PEER_PORT_LIBP2P  = Number(process.env.PEER_PORT_LIBP2P  || 7400);
-const PEER_PORT_HTTP    = Number(process.env.PEER_PORT_HTTP    || 7401);        // UI WebSocket + API
-const PEER_PORT_GUN     = Number(process.env.PEER_PORT_GUN     || 7501);        // GunDB relay WebSocket
-const DIM_NAME          = process.env.DIM_NAME         || 'Ashfall-Micro';
-const DIM_ID            = process.env.DIM_ID           || 'dim-ashfall-micro';
-const DOOR_ID           = process.env.DOOR_ID          || 'door-primary';
+const PEER_PORT_LIBP2P  = Number(ENV.PEER_PORT_LIBP2P  || 7400);
+const PEER_PORT_HTTP    = Number(ENV.PEER_PORT_HTTP    || 7401);        // UI WebSocket + API
+const PEER_PORT_GUN     = Number(ENV.PEER_PORT_GUN     || 7501);        // GunDB relay WebSocket
+const DIM_NAME          = ENV.DIM_NAME         || 'Ashfall-Micro';
+const DIM_ID            = ENV.DIM_ID           || 'dim-ashfall-micro';
+const DOOR_ID           = ENV.DOOR_ID          || 'door-primary';
 // Optional LAN accelerator. There is no host in a dimension: every peer is
 // equal and the public Nostr bus (below) carries the handshake between
 // machines. If a discovery.mjs URL is given we also mirror through it, but
 // nothing depends on it any more.
-const DISCOVERY_URL     = process.env.DISCOVERY_URL    || '';
+const DISCOVERY_URL     = ENV.DISCOVERY_URL    || '';
 // Networking for direct (LAN) links. BIND_HOST is the interface libp2p + the
 // Gun relay listen on; PEER_PUBLIC_IP is the address peers on the same network
 // can dial us at. Across the internet nobody dials anybody — the bus does it.
 // The browser-UI socket always stays on loopback — it can command this peer,
 // so it must never be reachable from the network.
-const BIND_HOST         = process.env.BIND_HOST        || (process.env.PEER_PUBLIC_IP ? '0.0.0.0' : '127.0.0.1');
-const PEER_PUBLIC_IP    = process.env.PEER_PUBLIC_IP   || '127.0.0.1';
-const NOSTR_ENABLED     = (process.env.NOSTR_ENABLED || '1') !== '0';
-const CHARACTER_ID      = process.env.CHARACTER_ID     || '';
-const CREATURE_ID       = process.env.CREATURE_ID      || '';
-const ENTITY_NAME       = process.env.ENTITY_NAME      || PEER_LABEL;
-const ALLIANCE          = process.env.ALLIANCE         || 'player';              // player | npc_a | npc_b | player_c | npc_c | player_d | npc_d
+const BIND_HOST         = ENV.BIND_HOST        || (ENV.PEER_PUBLIC_IP ? '0.0.0.0' : '127.0.0.1');
+const PEER_PUBLIC_IP    = ENV.PEER_PUBLIC_IP   || '127.0.0.1';
+const NOSTR_ENABLED     = (ENV.NOSTR_ENABLED || '1') !== '0';
+const CHARACTER_ID      = ENV.CHARACTER_ID     || '';
+const CREATURE_ID       = ENV.CREATURE_ID      || '';
+const ENTITY_NAME       = ENV.ENTITY_NAME      || PEER_LABEL;
+const ALLIANCE          = ENV.ALLIANCE         || 'player';              // player | npc_a | npc_b | player_c | npc_c | player_d | npc_d
 // Profile character (user ruling 2026-11-13): the launcher passes the profile file + character id; the
 // character's stats / class / combo / deck replace the data entry's. CHARACTER_ID stays its base_character.
-const PROFILE_FILE      = process.env.PROFILE_FILE     || '';
-const PROFILE_CHAR_ID   = process.env.PROFILE_CHAR_ID  || '';
-const PROFILE_TEAM      = process.env.PROFILE_TEAM     || '';
-const TEAM_GATE         = process.env.TEAM_GATE === '1';                      // launched by "Join my team"
-const TEAM_GATE_DOOR    = process.env.TEAM_GATE_DOOR   || '';
+const PROFILE_FILE      = ENV.PROFILE_FILE     || '';
+const PROFILE_CHAR_ID   = ENV.PROFILE_CHAR_ID  || '';
+const PROFILE_TEAM      = ENV.PROFILE_TEAM     || '';
+const TEAM_GATE         = ENV.TEAM_GATE === '1';                      // launched by "Join my team"
+const TEAM_GATE_DOOR    = ENV.TEAM_GATE_DOOR   || '';
 // Human hands: the player of side A and the player of the third team (C).
 // Everything else is played by npcPlan().
 const isHumanAlliance = (a) => a === 'player' || a === 'player_c' || a === 'player_d';   // D: the 4th team (user ruling 2026-11-15)
@@ -187,55 +205,55 @@ const isHumanAlliance = (a) => a === 'player' || a === 'player_c' || a === 'play
 // Unattended character (rule_unattended_character, user ruling 2026-11-16): the computer-operated stand-in for a
 // hero whose game fell silent — SHADOW_OF = that hero's peer id. Never a human hand (npcPlan plays it as an allied
 // bot that follows its master, unattendedLeader), on the hero's side.
-const SHADOW_OF = process.env.SHADOW_OF || '';
+const SHADOW_OF = ENV.SHADOW_OF || '';
 // Stand-in (S6, user ruling 2026-11-27, rule_unit_standin): a monster or villager whose peer fell silent for a minute is
 // run on by a live hero's game — STANDIN_OF = the original unit's peer id — until the original is heard again and takes
 // its unit back (standinSeen); then I step down (shadowStepDown). UNIT_LABEL is the original's label: whatever a
 // villager / monster derives from its label (its village slot, builder post, recruit edit, monster deck) stays the same.
-const STANDIN_OF = process.env.STANDIN_OF || '';
+const STANDIN_OF = ENV.STANDIN_OF || '';
 const UNIT_LABEL = STANDIN_OF ? String(STANDIN_OF).replace(/^peer:/, '') : PEER_LABEL;
 // The unit label of any snapshot (a stand-in answers for its original).
 const unitLabelOf = (p) => String(p?.standin_of || p?.peer_id || '').replace(/^peer:/, '');
-const IS_HUMAN = !SHADOW_OF && (isHumanAlliance(ALLIANCE) || (process.env.HUMAN === '1' && !process.env.OWNER_PEER_ID));
+const IS_HUMAN = !SHADOW_OF && (isHumanAlliance(ALLIANCE) || (ENV.HUMAN === '1' && !ENV.OWNER_PEER_ID));
 // The ally-join link (user ruling 2026-11-16): the peer id of the unit I joined next to as its ally (launcher unit
 // list → ALLY_OF), published as ally_of — unattended characters linked this way form one group under one master.
 // A returning owner that takes its unattended character over leaves the group (heroShadowSeen clears it).
-let allyOfNow = String(process.env.ALLY_OF || '').startsWith('peer:') ? String(process.env.ALLY_OF) : '';
+let allyOfNow = String(ENV.ALLY_OF || '').startsWith('peer:') ? String(ENV.ALLY_OF) : '';
 const JOINED_AT = new Date().toISOString();   // published joined_at: the earliest join of a group is its master
 const INSTANCE_ID = randomBytes(6).toString('hex');   // this process (snapshot `instance`): breaks a joined_at tie between two copies of one peer id
 // A private test game (user 2026-11-16, "test games to be local and private"): no Door push (publishDoor), no
 // unattended characters; the launcher also turns the Nostr bus off, binds loopback and picks an unguessable DIM_ID.
-const DIM_PRIVATE = process.env.DIM_PRIVATE === '1';
+const DIM_PRIVATE = ENV.DIM_PRIVATE === '1';
 // Summoning: a companion process is spawned by its summoner with OWNER_PEER_ID
 // set; it follows that peer and vanishes when their Summoning permanent falls.
 // A ∀ Summoning binds an existing creature instead — it learns its owner at
 // bind time and goes back to its own side when the permanent falls.
-let ownerPeerId = process.env.OWNER_PEER_ID || null;
-const IS_COMPANION = !!process.env.OWNER_PEER_ID;
-const IS_PHANTOM = IS_COMPANION && process.env.PHANTOM === '1';   // a Phantom mirror: falls at the first point of damage
-const START_TILE        = JSON.parse(process.env.START_TILE || '{"q":1,"r":2}');
+let ownerPeerId = ENV.OWNER_PEER_ID || null;
+const IS_COMPANION = !!ENV.OWNER_PEER_ID;
+const IS_PHANTOM = IS_COMPANION && ENV.PHANTOM === '1';   // a Phantom mirror: falls at the first point of damage
+const START_TILE        = JSON.parse(ENV.START_TILE || '{"q":1,"r":2}');
 // The known map of this dimension: the initial block plus every disc a player
 // has revealed. MAP_SEED defaults to a value derived from DIM_ID so every peer
 // in the dimension agrees without anything being passed around; MAP_BLOCKS is
 // what the launcher read from the Doors on Radicle so a joiner starts with the
 // map everyone else already holds instead of waiting for Gun to catch up.
-const MAP_SEED          = process.env.MAP_SEED          || seedForDimension(process.env.DIM_ID || 'dim-ashfall-micro');
-const REVEAL_RADIUS     = Number(process.env.REVEAL_RADIUS || DEFAULT_REVEAL_RADIUS);
+const MAP_SEED          = ENV.MAP_SEED          || seedForDimension(ENV.DIM_ID || 'dim-ashfall-micro');
+const REVEAL_RADIUS     = Number(ENV.REVEAL_RADIUS || DEFAULT_REVEAL_RADIUS);
 let seedBlocks = [];
 try {
-  seedBlocks = process.env.MAP_BLOCKS_FILE
-    ? JSON.parse(fsSync.readFileSync(process.env.MAP_BLOCKS_FILE, 'utf8'))
-    : JSON.parse(process.env.MAP_BLOCKS || '[]');
-  if (process.env.MAP_BLOCKS_FILE) fsSync.rm(process.env.MAP_BLOCKS_FILE, { force: true }, () => {});
+  seedBlocks = ENV.MAP_BLOCKS_FILE
+    ? JSON.parse(fsSync.readFileSync(ENV.MAP_BLOCKS_FILE, 'utf8'))
+    : JSON.parse(ENV.MAP_BLOCKS || '[]');
+  if (ENV.MAP_BLOCKS_FILE) fsSync.rm(ENV.MAP_BLOCKS_FILE, { force: true }, () => {});
 } catch (e) { console.warn(`[${PEER_LABEL}] could not read seed map blocks: ${e.message}`); seedBlocks = []; }
 if (!Array.isArray(seedBlocks)) seedBlocks = [];
 // HUD telemetry only: the Doors this joiner was planned from (join-plan.mjs doorMapSummaries) — map share
 // of nodes known only through their Door. Never read by the resolver.
 let doorMaps = [];
 try {
-  if (process.env.DOOR_MAPS_FILE) {
-    doorMaps = JSON.parse(fsSync.readFileSync(process.env.DOOR_MAPS_FILE, 'utf8'));
-    fsSync.rm(process.env.DOOR_MAPS_FILE, { force: true }, () => {});
+  if (ENV.DOOR_MAPS_FILE) {
+    doorMaps = JSON.parse(fsSync.readFileSync(ENV.DOOR_MAPS_FILE, 'utf8'));
+    fsSync.rm(ENV.DOOR_MAPS_FILE, { force: true }, () => {});
   }
 } catch (e) { console.warn(`[${PEER_LABEL}] could not read door maps: ${e.message}`); }
 if (!Array.isArray(doorMaps)) doorMaps = [];
@@ -244,9 +262,9 @@ if (!Array.isArray(doorMaps)) doorMaps = [];
 // state is built so the first revealAround on top sees a populated dimMap.
 // A broken file falls back to a normal boot (don't crash the peer).
 let _restoredTmj = null;
-if (process.env.RESTORE_FROM_TMJ) {
+if (ENV.RESTORE_FROM_TMJ) {
   try {
-    _restoredTmj = await autosaveLoadTmj(process.env.RESTORE_FROM_TMJ);
+    _restoredTmj = await autosaveLoadTmj(ENV.RESTORE_FROM_TMJ);
     // One block per contiguous row run (rect w×1, w ≤ 64), not one disc r=0 per tile: a save of 1,419 tiles
     // was 1,399 blocks, and every peer re-put each block into Gun each minute — the phone's Node heap went
     // to 2 GB in 1–10 minutes and aborted (OOM, 2026-11-14). The same tiles fit in ~60 rects.
@@ -261,15 +279,15 @@ if (process.env.RESTORE_FROM_TMJ) {
         i += w;
       }
     }
-    console.log(`[${PEER_LABEL}] restore: ${process.env.RESTORE_FROM_TMJ} → ${_restoredTmj.tiles?.length || 0} tiles, ${_restoredTmj.obstacles?.length || 0} obstacles (schema ${_restoredTmj.meta?.schema_version})`);
+    console.log(`[${PEER_LABEL}] restore: ${ENV.RESTORE_FROM_TMJ} → ${_restoredTmj.tiles?.length || 0} tiles, ${_restoredTmj.obstacles?.length || 0} obstacles (schema ${_restoredTmj.meta?.schema_version})`);
   } catch (e) { console.warn(`[${PEER_LABEL}] RESTORE_FROM_TMJ failed (${e.message}) — booting normally`); _restoredTmj = null; }
 }
 let dimMap = null;   // created once Gun is up (see "the dimension map" below)
 let mapSync = null;  // compare-then-pull map sync (map-sync.mjs), created next to dimMap
 // MAP_SYNC_LEGACY=1 makes this peer behave like a pre-M3 build (test only): no `map_root`, no pull
 // protocol, map blocks put into Gun. MAP_SYNC_FORCE_BUS=1 sends every pull over the bus (test only).
-const MAP_SYNC_LEGACY = process.env.MAP_SYNC_LEGACY === '1';
-const MAP_SYNC_FORCE_BUS = process.env.MAP_SYNC_FORCE_BUS === '1';
+const MAP_SYNC_LEGACY = ENV.MAP_SYNC_LEGACY === '1';
+const MAP_SYNC_FORCE_BUS = ENV.MAP_SYNC_FORCE_BUS === '1';
 // HUD telemetry (pure display, never read by the resolver / state hash): a bottom-K sketch of the
 // hexes this peer holds — the K smallest 32-bit tile hashes, ascending. It rides on the full public
 // snapshot (`map_sketch`, ~0.9 KB) so every node can estimate which share of its own hexes another
@@ -297,10 +315,10 @@ let _autosave = null;   // local TMJ autosave controller (see game/tools/autosav
 // NOGUN=1: run without Gun (M6 step 1). The clock rides libp2p / bus `clock` frames, the directory the
 // Door + bus `who` / replay — Gun's two jobs. Default stays Gun ON until a swarm confirms.
 const NOGUN = !Gun;
-const PEER_GUN_URLS     = NOGUN ? [] : (process.env.PEER_GUN_URLS   || '').split(',').filter(Boolean); // relays of other peers
-const BOOTSTRAP_MADDRS  = (process.env.BOOTSTRAP || '').split(',').filter(Boolean);        // libp2p peers
-const RADICLE_PUSH_SEC  = Number(process.env.RADICLE_PUSH_SEC || 600);           // first push at t=60s (end of turn 2 round 3 at 6s/round), then every 10 min
-const RADICLE_PUSH_FIRST_SEC = Number(process.env.RADICLE_PUSH_FIRST_SEC || 60); // initial delay before the first door push — paper rule: 2nd turn, 3rd round = 60s
+const PEER_GUN_URLS     = NOGUN ? [] : (ENV.PEER_GUN_URLS   || '').split(',').filter(Boolean); // relays of other peers
+const BOOTSTRAP_MADDRS  = (ENV.BOOTSTRAP || '').split(',').filter(Boolean);        // libp2p peers
+const RADICLE_PUSH_SEC  = Number(ENV.RADICLE_PUSH_SEC || 600);           // first push at t=60s (end of turn 2 round 3 at 6s/round), then every 10 min
+const RADICLE_PUSH_FIRST_SEC = Number(ENV.RADICLE_PUSH_FIRST_SEC || 60); // initial delay before the first door push — paper rule: 2nd turn, 3rd round = 60s
 // Round/turn clock. A round is one simultaneous action (declare → commit →
 // reveal → resolve); ROUNDS_PER_TURN rounds make a turn, and only at turn end
 // do characters discard leftovers and draw back to 5 (rule 7 / rule 10;
@@ -308,27 +326,27 @@ const RADICLE_PUSH_FIRST_SEC = Number(process.env.RADICLE_PUSH_FIRST_SEC || 60);
 // reveal handshakes are event-driven — they complete as soon as every strong-
 // region member has answered — with short caps so a silent peer can't stall
 // the mesh (sync_region_tiers.failure_mode → treated as Empty Posture).
-const ROUND_SEC         = Number(process.env.ROUND_SEC        || 6);
-const ROUNDS_PER_TURN   = Number(process.env.ROUNDS_PER_TURN  || 3);
-const COMMIT_WAIT_MS    = Number(process.env.COMMIT_WAIT_MS   || 800);
-const REVEAL_WAIT_MS    = Number(process.env.REVEAL_WAIT_MS   || 1500);
+const ROUND_SEC         = Number(ENV.ROUND_SEC        || 6);
+const ROUNDS_PER_TURN   = Number(ENV.ROUNDS_PER_TURN  || 3);
+const COMMIT_WAIT_MS    = Number(ENV.COMMIT_WAIT_MS   || 800);
+const REVEAL_WAIT_MS    = Number(ENV.REVEAL_WAIT_MS   || 1500);
 // Extra wait for a reveal whose commit we already hold (a phone over the Nostr bus is seconds slower).
-const REVEAL_GRACE_MS   = Number(process.env.REVEAL_GRACE_MS  || 4000);
+const REVEAL_GRACE_MS   = Number(ENV.REVEAL_GRACE_MS  || 4000);
 // S7 fixed clock (user 2026-11-27, scale to ~20 nodes; CLOCK_SCHEDULE=1, off by default): action N runs on the wall
 // clock from EPOCH + N·P to EPOCH + (N+1)·P — planning, then a hard commit window (COMMIT_WAIT_MS), then a hard reveal
 // window (REVEAL_WAIT_MS), resolved at the boundary. Nobody waits on a busy or slow member any more: a reveal that
 // misses the window is replaced by its standing order (standingOrder) on every peer. EPOCH is shared: each peer
 // publishes its own (clock_epoch) and adopts the smallest one it hears that agrees with its publisher's action —
 // a smaller epoch only ever moves the action number forward, so the mesh converges on the oldest schedule.
-const CLOCK_SCHEDULE = process.env.CLOCK_SCHEDULE === '1';
+const CLOCK_SCHEDULE = ENV.CLOCK_SCHEDULE === '1';
 // One action = ROUND_SEC (6 s) with every phase included (user 2026-11-27: "6 seconds should be with all the phases
 // included") — planning gets what the hard commit + reveal windows leave (6000 - 800 - 1500 = 3.7 s by default).
-const CLOCK_PERIOD_MS = Number(process.env.CLOCK_PERIOD_MS || ROUND_SEC * 1000);
+const CLOCK_PERIOD_MS = Number(ENV.CLOCK_PERIOD_MS || ROUND_SEC * 1000);
 let clockEpoch = null;
 let standingTarget = null;   // S7: the hero's next journey hex (UI), reset every planning window (standingOrder)
 const cohortSelf = new Map();   // S7: action -> Map("q,r|life" -> {tile, life, n}) — noteCohortSelf / adoptCohortSelf
-const REVEAL_LATE_MS = Number(process.env.REVEAL_LATE_MS || 300);   // a reveal sent later than this before the boundary misses the others
-const STANDING_ACTIONS = Number(process.env.STANDING_ACTIONS || ROUNDS_PER_TURN);
+const REVEAL_LATE_MS = Number(ENV.REVEAL_LATE_MS || 300);   // a reveal sent later than this before the boundary misses the others
+const STANDING_ACTIONS = Number(ENV.STANDING_ACTIONS || ROUNDS_PER_TURN);
 const playedFor = new Map();   // action -> [{actor, kind, status, kept}] — fallbacks / standing orders my resolver played
 let catchUpSpan = null;   // S7: {from, to, adopted} — the actions my last clock catch-up skipped
 const scheduleEnds = (n) => { const end = clockEpoch + (n + 1) * CLOCK_PERIOD_MS; return { planning: end - COMMIT_WAIT_MS - REVEAL_WAIT_MS, reveal: end - REVEAL_WAIT_MS, resolution: end }; };
@@ -341,9 +359,9 @@ const HAND_SIZE         = 5;
 // other. The handshake waits for — and the resolver/state hash cover — only the
 // members inside STRONG_RADIUS; everyone further out is "reachable"/"far": we
 // hear their state, we never wait for them.
-const EM_MAX_STEPS      = Math.max(1, Number(process.env.EM_MAX_STEPS || 3));
-const STRONG_RADIUS     = Number(process.env.STRONG_RADIUS || (2 * EM_MAX_STEPS + 2));
-const REACH_RADIUS      = STRONG_RADIUS + Number(process.env.REVEAL_RADIUS || DEFAULT_REVEAL_RADIUS);
+const EM_MAX_STEPS      = Math.max(1, Number(ENV.EM_MAX_STEPS || 3));
+const STRONG_RADIUS     = Number(ENV.STRONG_RADIUS || (2 * EM_MAX_STEPS + 2));
+const REACH_RADIUS      = STRONG_RADIUS + Number(ENV.REVEAL_RADIUS || DEFAULT_REVEAL_RADIUS);
 
 const PEER_ID_STRING    = `peer:${PEER_LABEL}`;
 
@@ -417,7 +435,7 @@ const DATA_DIR = path.resolve(__dirname, '..', 'data');
 // CHAOSD6_ASSETS_DIR. Every peer must read the same file or the building
 // bonuses diverge — the short hash in the log line lets you compare peers.
 for (const [rel, set] of [['features/feature_table.json', setFeatureCatalog], ['terrain_bigfeatures/bigfeature_table.json', setBigFeatureCatalog]]) {
-  const tries = [path.resolve(__dirname, 'js', 'catalog', path.basename(rel)), path.resolve(__dirname, '..', 'assets', rel), ...(process.env.CHAOSD6_ASSETS_DIR ? [path.resolve(process.env.CHAOSD6_ASSETS_DIR, rel)] : [])];
+  const tries = [path.resolve(__dirname, 'js', 'catalog', path.basename(rel)), path.resolve(__dirname, '..', 'assets', rel), ...(ENV.CHAOSD6_ASSETS_DIR ? [path.resolve(ENV.CHAOSD6_ASSETS_DIR, rel)] : [])];
   const hit = tries.find(f => fsSync.existsSync(f));
   if (!hit) { console.warn(`[catalog] ${rel} NOT FOUND (${tries.join(' | ')}) — building bonuses off on this peer; it will diverge from peers that have it`); continue; }
   const txt = fsSync.readFileSync(hit, 'utf8');
@@ -427,11 +445,11 @@ for (const [rel, set] of [['features/feature_table.json', setFeatureCatalog], ['
 // chaosD6-GameModels (2026-11-24): races, village buildings, NPCs, monster agendas, quests — one compiled catalog
 // (tools/gamemodels-build.mjs). Villages change featureAt(): a peer without it diverges from peers that have it.
 const GAMEMODELS = (() => {
-  const tries = gameModelsCatalogTries([path.resolve(__dirname, '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(__dirname, 'assets', 'gamemodels', 'catalog.json'), ...(process.env.CHAOSD6_ASSETS_DIR ? [path.resolve(process.env.CHAOSD6_ASSETS_DIR, 'gamemodels', 'catalog.json')] : [])], process.env);
+  const tries = gameModelsCatalogTries([path.resolve(__dirname, '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(__dirname, 'assets', 'gamemodels', 'catalog.json'), ...(ENV.CHAOSD6_ASSETS_DIR ? [path.resolve(ENV.CHAOSD6_ASSETS_DIR, 'gamemodels', 'catalog.json')] : [])], ENV);
   const hit = tries.find(f => fsSync.existsSync(f));
   if (!hit) { console.warn(`[catalog] gamemodels/catalog.json NOT FOUND (${tries.join(' | ')}) — no villages on this peer; it will diverge from peers that have them`); return null; }
   const txt = fsSync.readFileSync(hit, 'utf8');
-  const j = testCatalogOverrides(JSON.parse(txt), process.env);
+  const j = testCatalogOverrides(JSON.parse(txt), ENV);
   setVillageCatalog(j);
   console.log(`[catalog] gamemodels ${String(j.hash || '').slice(0, 10)} from ${hit}`);
   return j;
@@ -454,7 +472,7 @@ const data = {};
 const DATA_INDEX = await loadJson('index.json');
 for (const n of ['battle_system', 'actions', 'characters', 'creatures', 'classes', 'elements']) {
   const cs = catalogSourceOf(DATA_INDEX, n), fromCat = cs && GAMEMODELS?.[cs.key]?.entries ? GAMEMODELS[cs.key] : null;
-  if (cs && !fromCat) { console.error(`[catalog] ${n}: the gamemodels catalog (assets/gamemodels/catalog.json) has no "${cs.key}" — rebuild it (node tools/gamemodels-build.mjs)`); process.exit(1); }
+  if (cs && !fromCat) { console.error(`[catalog] ${n}: the gamemodels catalog (assets/gamemodels/catalog.json) has no "${cs.key}" — rebuild it (node tools/gamemodels-build.mjs)`); peerExit(1); }
   const f = fromCat || await loadJson(`${n}.json`);
   data[n] = Object.fromEntries(f.entries.map(e => [e.id, pickActive(e)]));
 }
@@ -462,13 +480,13 @@ for (const n of ['battle_system', 'actions', 'characters', 'creatures', 'classes
 Object.assign(data.creatures, npcCreatureEntries(GAMEMODELS));
 // Class isolation phase 1: the classes are the bundled definitions (game/classes-data), not data/classes.json.
 // A broken definition would silently drop a class on this peer only: refuse to start instead.
-if (classBundleErrors().length) { console.error(`[classes] invalid class definitions:\n  ${classBundleErrors().join('\n  ')}`); process.exit(1); }
+if (classBundleErrors().length) { console.error(`[classes] invalid class definitions:\n  ${classBundleErrors().join('\n  ')}`); peerExit(1); }
 data.classes = builtinClassEntries();
 // Effect isolation F9: the effect cards are the definitions' card blocks (game/effects-data), not data/effects.json.
 data.effects = builtinEffectEntries();
 // Skill isolation: the skill cards are the definitions' card blocks (game/skills-data), not data/skills.json; a broken
 // definition refuses to start (like the classes). The building skill list comes from their flags.buildingSkill.
-if (skillBundleErrors().length) { console.error(`[skills] invalid skill definitions:\n  ${skillBundleErrors().join('\n  ')}`); process.exit(1); }
+if (skillBundleErrors().length) { console.error(`[skills] invalid skill definitions:\n  ${skillBundleErrors().join('\n  ')}`); peerExit(1); }
 data.skills = builtinSkillEntries();
 setBuildingSkills(SK_BUILDING_SKILLS, (id) => data.skills[id]?.name);
 // Fortress stat buy (user ruling 2026-11-14): data/rules.json rule_building_fortress → js/building-bonus.js FORTRESS.
@@ -484,14 +502,14 @@ try { const ne = (await loadJson('rules.json')).entries.find(e => e.id === 'rule
 // vanish_radius) before it leaves the dimension. Env SHADOW_MS / UNATTENDED_VANISH_MS override them (tests).
 let SHADOW_CFG = { silence_ms: 120_000, vanish_after_ms: 3_600_000, vanish_radius: 10 };
 try { const he = (await loadJson('rules.json')).entries.find(e => e.id === 'rule_unattended_character'); const hs = he && pickActive(he).data?.unattended; if (hs) SHADOW_CFG = { ...SHADOW_CFG, ...hs }; } catch (e) { console.warn(`unattended character rule not loaded (${e.message}) — defaults`); }
-const SHADOW_MS = Number(process.env.SHADOW_MS) > 0 ? Number(process.env.SHADOW_MS) : Number(SHADOW_CFG.silence_ms) || 120_000;
-const VANISH_MS = Number(process.env.UNATTENDED_VANISH_MS) > 0 ? Number(process.env.UNATTENDED_VANISH_MS) : Number(SHADOW_CFG.vanish_after_ms) || 3_600_000;
+const SHADOW_MS = Number(ENV.SHADOW_MS) > 0 ? Number(ENV.SHADOW_MS) : Number(SHADOW_CFG.silence_ms) || 120_000;
+const VANISH_MS = Number(ENV.UNATTENDED_VANISH_MS) > 0 ? Number(ENV.UNATTENDED_VANISH_MS) : Number(SHADOW_CFG.vanish_after_ms) || 3_600_000;
 const VANISH_RADIUS = Number(SHADOW_CFG.vanish_radius) || 10;
 // Dimension Out (user 2026-11-16): data/rules.json rule_dimension_out → how many paper rounds (engine turns) the
 // channel takes and what interrupts it. Env DIM_OUT_ROUNDS shortens it (tests only). See dimOutStart.
 let DIM_OUT_CFG = { rounds: 10, interrupted_by: ['move', 'attack', 'cast'] };
 try { const de = (await loadJson('rules.json')).entries.find(e => e.id === 'rule_dimension_out'); const dd = de && pickActive(de).data?.dimension_out; if (dd) DIM_OUT_CFG = { ...DIM_OUT_CFG, ...dd }; } catch (e) { console.warn(`dimension out rule not loaded (${e.message}) — defaults`); }
-const DIM_OUT_ROUNDS = Math.max(1, Number(process.env.DIM_OUT_ROUNDS) || Number(DIM_OUT_CFG.rounds) || 10);
+const DIM_OUT_ROUNDS = Math.max(1, Number(ENV.DIM_OUT_ROUNDS) || Number(DIM_OUT_CFG.rounds) || 10);
 // Combos (user ruling 2026-11-05): each character carries its own 3-slot
 // `combo` array directly in data/characters.json versions[].data.combo (see
 // char_oran_rief [M,B,P], char_pride_guardian [A,P,M], etc). `entity.combo`
@@ -626,7 +644,7 @@ if (!NOGUN) try { fsSync.mkdirSync(GUN_DIR, { recursive: true }); } catch {}
 // three peers down in one swarm run. `faith: false` keeps incoming data on
 // the ordinary path; the wrapper below is the belt to that brace — if pack is
 // ever reached and throws, log the value once and pass the data through.
-if (Gun?.SEA?.opt?.pack) {
+if (Gun?.SEA?.opt?.pack && !Gun.SEA.opt.pack.__chaosWrapped) {   // (hosted copies share the one Gun module: wrap once)
   const origPack = Gun.SEA.opt.pack;
   let packWarned = 0;
   Gun.SEA.opt.pack = function (d, cb, ...rest) {
@@ -636,6 +654,7 @@ if (Gun?.SEA?.opt?.pack) {
       return cb(d);
     }
   };
+  Gun.SEA.opt.pack.__chaosWrapped = true;
 }
 // NOGUN: an inert chain (get/map return itself, put/on do nothing) so the Gun call sites below stay as they are.
 const nullGun = () => { const c = { get: () => c, map: () => c, on: () => c, once: () => c, off: () => c, put: () => c }; return c; };
@@ -654,7 +673,7 @@ const gun = NOGUN ? nullGun() : Gun({
 if (!NOGUN) netAttachGun(gun);
 netStart({ label: PEER_LABEL });
 const wipeGunDir = () => { try { fsSync.rmSync(GUN_DIR, { recursive: true, force: true }); } catch {} };
-process.on('exit', wipeGunDir);
+if (!UNIT_HOST) process.on('exit', wipeGunDir);   // hosted: peerStop wipes it
 console.log(NOGUN ? `[${PEER_LABEL}] NOGUN=1 — Gun off: no relay, no client, no puts / reads` : `[${PEER_LABEL}] gun relay on ${myGunUrl}; peers = ${PEER_GUN_URLS.join(', ') || '(none yet)'}`);
 
 const dimRoot = gun.get('chaosd6').get('dimensions').get(DIM_ID);
@@ -677,7 +696,7 @@ const dialFailed = new Map();   // peerId string -> failures, to keep the log qu
 const addrsOf = new Map();      // libp2p peer id string -> { peerId (label), addr }
 // LIBP2P_DIAL=0: test only (tools/out/_gun_live.sh partition check) — never dial anyone, so with an
 // unreachable PEER_PUBLIC_IP and NOSTR_ENABLED=0 this peer hears the others through Gun alone.
-const LIBP2P_DIAL_OFF = process.env.LIBP2P_DIAL === '0';
+const LIBP2P_DIAL_OFF = ENV.LIBP2P_DIAL === '0';
 async function dialPeerAddrs(peerId, addrs, force = false) {
   if (LIBP2P_DIAL_OFF) return;
   for (const addr of addrs) {
@@ -741,7 +760,7 @@ async function healMesh() {
 // LINK_LONG links to farther peers chosen by a stable hash so the mesh never splits into islands (gossipsub relays
 // the rest). Unwanted links are not dialled or healed; open ones are hung up only past LINK_PRUNE_AT, so a link the
 // OTHER side wants (it may rank me higher than I rank it) is not torn down and re-dialled in a loop. Env LIBP2P_LINKS.
-const LINK_CAP = Number(process.env.LIBP2P_LINKS ?? (IS_MOBILE ? 8 : 12)), LINK_LONG = 2, LINK_PRUNE_AT = Math.ceil(LINK_CAP * 1.5);
+const LINK_CAP = Number(ENV.LIBP2P_LINKS ?? (IS_MOBILE ? 8 : 12)), LINK_LONG = 2, LINK_PRUNE_AT = Math.ceil(LINK_CAP * 1.5);
 const RTT_PROTO = `/chaos/${DIM_ID}/rtt/1`;
 const rttOf = new Map();   // libp2p peer id → smoothed round trip (ms), stream open included
 await libp2p.handle(RTT_PROTO, async (stream) => {
@@ -772,7 +791,7 @@ function rankLinks() {
   rows.sort((a, b) => a.cost - b.cost || (a.peerId < b.peerId ? -1 : 1));
   const near = rows.slice(0, Math.max(0, LINK_CAP - LINK_LONG));
   const far = rows.slice(near.length).sort((a, b) => a.h - b.h).slice(0, LINK_LONG);
-  const owner = ownerPeerId || process.env.OWNER_PEER_ID || '';
+  const owner = ownerPeerId || ENV.OWNER_PEER_ID || '';
   linkWantedSet = new Set([...near, ...far].map(r => r.peerId).concat(owner ? [owner] : []));
   return rows;
 }
@@ -902,9 +921,9 @@ if (CHARACTER_ID) {
 }
 entity.lifeMaxBase = entity.lifeMax;   // before token / tile bonuses (general_ux_hitpoints_calculations)
 // A hero shadow fights with its hero's stats (a profile character's, as its last snapshot told them).
-if (SHADOW_OF && entity.kind === 'character' && process.env.SHADOW_STATS_JSON) {
+if (SHADOW_OF && entity.kind === 'character' && ENV.SHADOW_STATS_JSON) {
   try {
-    const ss = JSON.parse(process.env.SHADOW_STATS_JSON);
+    const ss = JSON.parse(ENV.SHADOW_STATS_JSON);
     if (['vitality', 'world', 'matter', 'will'].every(k => Number.isInteger(ss[k]))) {
       entity.stats = { vitality: ss.vitality, world: ss.world, matter: ss.matter, will: ss.will };
       entity.lifeMax = entity.lifeMaxBase = Math.max(1, Math.round((ss.vitality + ss.world + ss.matter + ss.will) / 10));
@@ -917,12 +936,12 @@ if (SHADOW_OF && entity.kind === 'character' && process.env.SHADOW_STATS_JSON) {
 entity.fortressBank = null;     // { id: 'bld:q,r', stat, value, bank, turn, action }
 // Rejoin from a save / replacing a running copy of me: keep the life I had
 // (the launcher passes it), never more than my max, never a free corpse.
-if (Number(process.env.START_LIFE) > 0) entity.life = Math.min(entity.lifeMax, Math.round(Number(process.env.START_LIFE)));
+if (Number(ENV.START_LIFE) > 0) entity.life = Math.min(entity.lifeMax, Math.round(Number(ENV.START_LIFE)));
 // Wild monster: a creature that isn't a companion and plays on the enemy side
 // of the player. Spawns `sleeping` (does nothing) and flips to `awake` once any
 // player sits within 2 hexes of us (user ruling 2026-11-05). Companions and
 // summons never sleep. Characters are never monsters.
-entity.monsterState = (entity.kind === 'creature' && !IS_COMPANION && !IS_HUMAN && !process.env.NPC_ID) ? 'sleeping' : null;   // villagers (NPC_ID) are awake
+entity.monsterState = (entity.kind === 'creature' && !IS_COMPANION && !IS_HUMAN && !ENV.NPC_ID) ? 'sleeping' : null;   // villagers (NPC_ID) are awake
 // Combo tracker (user ruling 2026-11-05): a character can declare an active
 // combo via UI hotkey C; the resolver walks `entity.combo` one slot per
 // revealed action (M-slot: M/EM/EP/P all match). Wrong card resets. Three
@@ -1074,7 +1093,7 @@ const releaseHeld = (permId) => { for (let i = heldCards.length - 1; i >= 0; i--
 // I play — a companion spawned with POSSESSED_BY = me, published as possessed_by. `entity.possessMode` =
 // 'possess' | 'phylactery' | null (snapshot possess_mode). `entity.possessedBy`: I am that possessed creature.
 entity.possessMode = null;
-entity.possessedBy = process.env.POSSESSED_BY && process.env.OWNER_PEER_ID ? process.env.POSSESSED_BY : null;
+entity.possessedBy = ENV.POSSESSED_BY && ENV.OWNER_PEER_ID ? ENV.POSSESSED_BY : null;
 const possessedUnit = () => {
   if (!entity.possessing || entity.possessMode !== 'possess' || !possessPermOf(entity.permanents)) return null;
   const v = peersPublic.get(entity.possessing.peer_id);
@@ -1145,9 +1164,40 @@ async function spawnPhantom(permId) {
 // generation. Measured with 13 villagers: 203 → 166 MB RSS each at a 1 MB semi-space, at four times the GC time; 2 MB
 // is the trade. The old generation gets a ceiling far above the ~55 MB a peer uses. My own (the hero's) heap is left
 // alone: it has the UI to keep responsive. Env COMPANION_SEMI_MB / COMPANION_OLD_MB override (0 = V8's default).
-const COMPANION_SEMI_MB = Number(process.env.COMPANION_SEMI_MB ?? 2), COMPANION_OLD_MB = Number(process.env.COMPANION_OLD_MB ?? 384);
+const COMPANION_SEMI_MB = Number(ENV.COMPANION_SEMI_MB ?? 2), COMPANION_OLD_MB = Number(ENV.COMPANION_OLD_MB ?? 384);
 const COMPANION_NODE_ARGS = [...(COMPANION_SEMI_MB > 0 ? [`--max-semi-space-size=${COMPANION_SEMI_MB}`] : []), ...(COMPANION_OLD_MB > 0 ? [`--max-old-space-size=${COMPANION_OLD_MB}`] : [])];
 const COMPANION_LIMITS = { ...(COMPANION_SEMI_MB > 0 ? { maxYoungGenerationSizeMb: COMPANION_SEMI_MB * 3 } : {}), ...(COMPANION_OLD_MB > 0 ? { maxOldGenerationSizeMb: COMPANION_OLD_MB } : {}) };
+// T2 team hosts (team-hosts.mjs, user 2026-12-02): every unit I start joins its team's host — one isolate per team
+// (a worker on the phone, a unit-host.mjs process on the desktop) instead of one per unit. On by default on the phone,
+// TEAM_HOSTS=1 on the desktop (0 turns it off anywhere). A host holds up to UNITS_PER_HOST units; its heap gets the
+// companion ceiling plus 96 MB per further unit, and twice the companion young generation (all its units allocate there).
+const TEAM_HOSTS = ENV.TEAM_HOSTS ? ENV.TEAM_HOSTS === '1' : IS_MOBILE;
+const UNITS_PER_HOST = Math.max(1, Number(ENV.UNITS_PER_HOST || UNITS_PER_HOST_DEFAULT));
+const HOST_SEMI_MB = COMPANION_SEMI_MB > 0 ? COMPANION_SEMI_MB * 2 : 0, HOST_OLD_MB = COMPANION_OLD_MB > 0 ? COMPANION_OLD_MB + 96 * (UNITS_PER_HOST - 1) : 0;
+// A worker's "UI socket on ws://…" / "peer listening on" line would match the phone plugin's node_ready regex and
+// repoint the HUD at that unit — reworded, line-buffered so the phrase can't straddle chunks (spawnCompanionWorker).
+async function relabeledOut(src, what = 'companion') {
+  const { Transform } = await import('node:stream');
+  const reword = (s) => s.replace(/UI socket on ws:\/\//g, `${what} UI socket at `).replace(/peer listening on/g, `${what} listening at`);
+  let tail = '';
+  return src.pipe(new Transform({
+    transform(chunk, _enc, cb) { const lines = (tail + chunk).split('\n'); tail = lines.pop(); cb(null, lines.length ? reword(lines.join('\n') + '\n') : ''); },
+    flush(cb) { cb(null, tail ? reword(tail) : ''); },
+  }));
+}
+async function teamHostOpts() {
+  const baseEnv = { ...ENV }; delete baseEnv.PEER_LABEL;
+  return {
+    mode: IS_MOBILE ? 'worker' : 'process', cap: UNITS_PER_HOST, baseEnv,
+    limits: { ...(HOST_SEMI_MB > 0 ? { maxYoungGenerationSizeMb: HOST_SEMI_MB * 3 } : {}), ...(HOST_OLD_MB > 0 ? { maxOldGenerationSizeMb: HOST_OLD_MB } : {}) },
+    nodeArgs: [...(HOST_SEMI_MB > 0 ? [`--max-semi-space-size=${HOST_SEMI_MB}`] : []), ...(HOST_OLD_MB > 0 ? [`--max-old-space-size=${HOST_OLD_MB}`] : [])],
+    spawn, workerThreads: IS_MOBILE ? await import('node:worker_threads') : null, logDir: IS_MOBILE ? null : _dirForUi,
+    pipe: (out, err) => { relabeledOut(out).then(s => s.on('data', b => process.stdout.write(b))); relabeledOut(err).then(s => s.on('data', b => process.stderr.write(b))); },
+    log: (line) => console.log(`[${PEER_LABEL}] ${line}`),
+  };
+}
+const unitTeam = (env) => teamOf(env, { lookup: (id) => peersPublic.get(id) || null,
+  nameOf: (id) => (id === PEER_ID_STRING ? entity.name || PEER_LABEL : peersPublic.get(id)?.name || String(id).replace(/^peer:/, '')) });
 async function spawnCompanion(permId, { creature_id, name, env: extraEnv, at = null, ringOnly = false, wild = false, label = null, ignore = null, anyTile = false }) {
   const occ = new Set(livePeers().filter(p => p && p.life > 0 && p.peer_id !== ignore).map(p => `${p.tile_q},${p.tile_r}`)); occ.add(`${entity.tile.q},${entity.tile.r}`);
   // A companion that is still booting has no snapshot yet: its entry tile counts as taken (two summons
@@ -1163,23 +1213,32 @@ async function spawnCompanion(permId, { creature_id, name, env: extraEnv, at = n
   const blocksFile = path.join(os.tmpdir(), `chaos-summon-${tag.replace(/[^a-z0-9._-]+/gi, '_')}-${Date.now()}.json`);
   fsSync.writeFileSync(blocksFile, JSON.stringify(dimMap.blocks()));
   const env = {
-    ...process.env,
+    ...ENV,
     PEER_LABEL: tag, ALLIANCE: wild ? 'npc_b' : npcAllianceOf(MY_SIDE), START_TILE: JSON.stringify(tile),
     PEER_PORT_LIBP2P: String(pL), PEER_PORT_HTTP: String(pH), PEER_PORT_GUN: String(pG),
     MAP_SEED, MAP_BLOCKS_FILE: blocksFile, BOOTSTRAP: [...myMaddrs, ...BOOTSTRAP_MADDRS].join(','), PEER_GUN_URLS: [myGunUrl, ...PEER_GUN_URLS].join(','),
-    JOIN_SYNC_WAIT_MS: '4000', OWNER_PEER_ID: wild ? '' : PEER_ID_STRING, OWNER_RACE: wild ? '' : MY_RACE, FORCE_EFFECTS: '', FORCE_SKILLS: '', FORCE_OPENING: '', FORCE_ARCHIVE: '', FORCE_CLASS: wild && process.env.FORCE_CLASS_MONSTERS === '1' ? (process.env.FORCE_CLASS || '') : '', REPLACES_PEER_ID: '', START_LIFE: '', START_ACTION: String(hg.action), START_CLOCK_SRC: `spawner ${PEER_LABEL}`, START_TURN: '', START_ROUND: '',
+    JOIN_SYNC_WAIT_MS: '4000', OWNER_PEER_ID: wild ? '' : PEER_ID_STRING, OWNER_RACE: wild ? '' : MY_RACE, FORCE_EFFECTS: '', FORCE_SKILLS: '', FORCE_OPENING: '', FORCE_ARCHIVE: '', FORCE_CLASS: wild && ENV.FORCE_CLASS_MONSTERS === '1' ? (ENV.FORCE_CLASS || '') : '', REPLACES_PEER_ID: '', START_LIFE: '', START_ACTION: String(hg.action), START_CLOCK_SRC: `spawner ${PEER_LABEL}`, START_TURN: '', START_ROUND: '',
     PROFILE_FILE: '', PROFILE_CHAR_ID: '', PROFILE_TEAM: '', TEAM_GATE: '', TEAM_GATE_DOOR: '', HUMAN: '',
     SHADOW_OF: '', STANDIN_OF: '', SHADOW_STATS_JSON: '', SHADOW_DEATH_CARD: '', SHADOW_PROFILE_CHAR_ID: '', SHADOW_RESOURCES_ID: '', ALLY_OF: '', DIM_OUT_ON_START: '',
     RAISED_BY: String(permId || '').startsWith('class_') ? permId : '',   // C1 ruling 2026-11-16: a class-raised companion (Necromancer)
     FORCE_FOREIGN_CLASS: '', FOREIGN_CLASS_REF_JSON: '',   // CH: a companion does not inherit my foreign class (the phantom passes it below)
-    ...(process.env.TEST_PRIORITY === '1' ? { FORCE_FOREIGN_SKILL: '', FORCE_FOREIGN_EFFECT: '', FOREIGN_CARD_REFS_JSON: '', TEST_PRIORITY: '' } : {}),   // nor my Test Random drafts (test-priority.mjs)
+    ...(ENV.TEST_PRIORITY === '1' ? { FORCE_FOREIGN_SKILL: '', FORCE_FOREIGN_EFFECT: '', FOREIGN_CARD_REFS_JSON: '', TEST_PRIORITY: '' } : {}),   // nor my Test Random drafts (test-priority.mjs)
     LOCAL_UNITS_JSON: '',   // the launcher's roster is mine to poll for the RAM drop-down, not my companion's (pollUnitMem)
     POSSESSED_BY: '',   // Possess 2026-11-17: only the creature my Possess brings in gets it (extraEnv)
     ...extraEnv,
   };
   delete env.MAP_BLOCKS;
-  const proc = IS_MOBILE ? await spawnCompanionWorker(env) : spawn(process.execPath, [...COMPANION_NODE_ARGS, fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  if (IS_MOBILE) {
+  let proc = null;
+  if (TEAM_HOSTS) {   // T2: into my team's host (null: hosting is off for this game — the old way below)
+    const team = unitTeam(env);
+    const logFile = IS_MOBILE ? '' : path.join(_dirForUi, `peer_${String(tag).replace(/[^a-z0-9._-]+/gi, '_')}.log`);
+    proc = await hostUnit({ ...env, ...(logFile ? { UNIT_LOG_FILE: logFile } : {}) }, team, await teamHostOpts());
+    if (proc) console.log(`[${PEER_LABEL}] ${tag} runs in the team host of ${team.name} (${proc.host.id}, ${proc.host.units.size} unit(s))`);
+  }
+  if (!proc) proc = IS_MOBILE ? await spawnCompanionWorker(env) : spawn(process.execPath, [...COMPANION_NODE_ARGS, fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  if (proc.hosted) {
+    // its lines go to its own log (desktop: UNIT_LOG_FILE) or through its host's stdout (phone)
+  } else if (IS_MOBILE) {
     proc.stdout.on('data', b => process.stdout.write(b));
     proc.stderr.on('data', b => process.stderr.write(b));
   } else {
@@ -1263,7 +1322,7 @@ let boundOriginalAlliance = null, boundMode = null, boundPerm = null, boundAt = 
 const csGet = (cls, key, dflt) => CS.stateGet(entity.classStore, cls, key, dflt);
 const csSet = (cls, key, v) => CS.stateSet(entity.classStore, cls, key, v);
 const csOf = (snap) => CS.parseClassState(snap?.class_state_json);
-const RAISED_BY = /^class_[a-z0-9_]+$/.test(process.env.RAISED_BY || '') ? process.env.RAISED_BY : '';
+const RAISED_BY = /^class_[a-z0-9_]+$/.test(ENV.RAISED_BY || '') ? ENV.RAISED_BY : '';
 const raisedBy = () => RAISED_BY || (boundMode === 'revive' && String(boundPerm || '').startsWith('class_') ? boundPerm : '');
 const reanimFields = () => { const by = raisedBy(); return by ? { raised_by: by } : {}; };
 // Class isolation phase 5: one structured line per class event that took effect — tools/swarm-test.mjs counts them per
@@ -1298,7 +1357,7 @@ function vanish(why) {
   vanishing = true; entity.life = 0;
   console.log(`[${PEER_LABEL}] ${why} — I vanish`);
   // Say it twice so the mesh holds my corpse before the process is gone.
-  publishPublicState().catch(() => {}).finally(() => setTimeout(() => publishPublicState().catch(() => {}).finally(() => setTimeout(() => process.exit(0), 2500)), 1500));
+  publishPublicState().catch(() => {}).finally(() => setTimeout(() => publishPublicState().catch(() => {}).finally(() => setTimeout(() => peerExit(0), 2500)), 1500));
 }
 setInterval(() => {
   if (!ownerPeerId || vanishing) return;
@@ -1413,14 +1472,14 @@ const profileClassRef = (() => {
   if (rw) console.warn(`[${PEER_LABEL}] class ${ref.id} needs rework (${rw.n} test votes, mean ${rw.mean}) — played until its author pushes a new version`);
   return ref;
 })();
-const foreignBootClass = await clPeer.boot(process.env.FORCE_FOREIGN_CLASS ? { file: process.env.FORCE_FOREIGN_CLASS }
-  : { ref: process.env.FOREIGN_CLASS_REF_JSON || profileClassRef });
+const foreignBootClass = await clPeer.boot(ENV.FORCE_FOREIGN_CLASS ? { file: ENV.FORCE_FOREIGN_CLASS }
+  : { ref: ENV.FOREIGN_CLASS_REF_JSON || profileClassRef });
 {
   // FORCE_CLASS may list several (test runs): a peer named in FORCE_CLASS_LABELS (swarm-run.sh: every hero
   // label in order) takes the list round-robin by its position there, so each listed class is held; any other
   // peer takes one by its label's hash. Env plumbing only — no rule reads this.
-  const forcedList = (process.env.FORCE_CLASS || '').split(',').map(s => s.trim()).filter(Boolean);
-  const forcedAt = (process.env.FORCE_CLASS_LABELS || '').split(',').map(s => s.trim()).filter(Boolean).indexOf(PEER_LABEL);
+  const forcedList = (ENV.FORCE_CLASS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const forcedAt = (ENV.FORCE_CLASS_LABELS || '').split(',').map(s => s.trim()).filter(Boolean).indexOf(PEER_LABEL);
   const forced = forcedList.length > 1 ? forcedList[forcedAt >= 0 ? forcedAt % forcedList.length : parseInt(sha256Hex(`fclass:${PEER_LABEL}`).slice(0, 8), 16) % forcedList.length] : (forcedList[0] || '');
   const pool = Object.keys(data.classes).sort();
   // A profile character keeps the class it was created with (user ruling 2026-11-13).
@@ -1540,7 +1599,7 @@ function recoverFromDiscard(pred, what) {
 // every unit's world_ledger_json, and this peer keeps (entity.worldLedger, published + autosaved) what it has seen.
 // NPC builders (AI skirmish 2026-11-22): the world-edit payload of a Barricade — an impassable wall (features.js
 // overlay: blocks moves like a labyrinth wall; Awake may move it). A builder keeps BUILDER_MAX_STANDING standing.
-const BUILDER_MAX_STANDING = Number(process.env.BUILDER_MAX_STANDING) > 0 ? Number(process.env.BUILDER_MAX_STANDING) : 150;   // the ring wall (6R = 120 hexes at R 20)
+const BUILDER_MAX_STANDING = Number(ENV.BUILDER_MAX_STANDING) > 0 ? Number(ENV.BUILDER_MAX_STANDING) : 150;   // the ring wall (6R = 120 hexes at R 20)
 // A village wall hex put back by the mason (2026-11-25): the ring's own piece, impassable again.
 function villageWallMade(vh, q, r) {
   const w = villageTemplate(vh.village)?.wall || {};
@@ -1858,7 +1917,7 @@ if (profileChar) {
 }
 if (!profileChar) {
   // FORCE_SKILLS=skill_a,skill_b (dev/test only) pins those skills into the 4 dealt.
-  const forced = (process.env.FORCE_SKILLS || '').split(',').filter(id => SKILLS_IMPLEMENTED.includes(id) && data.skills[id]);
+  const forced = (ENV.FORCE_SKILLS || '').split(',').filter(id => SKILLS_IMPLEMENTED.includes(id) && data.skills[id]);
   const pool = SKILLS_IMPLEMENTED.filter(id => data.skills[id] && !forced.includes(id));
   for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
   for (const id of [...forced, ...pool].slice(0, 4)) deck.push(makeSkillCard(id));
@@ -1867,7 +1926,7 @@ if (entity.kind === 'character' && !profileChar) {
   // Deal 3 effect cards. Each carries its element_cost sequence so the client
   // can display the required glyphs and the resolver can walk the chain as
   // contiguous Postures emit elements (Rule 19). FORCE_EFFECTS pins them.
-  const forcedE = (process.env.FORCE_EFFECTS || '').split(',').map(s => s.trim()).filter(id => EFFECTS_IMPLEMENTED.includes(id) && data.effects[id]);
+  const forcedE = (ENV.FORCE_EFFECTS || '').split(',').map(s => s.trim()).filter(id => EFFECTS_IMPLEMENTED.includes(id) && data.effects[id]);
   const poolE = EFFECTS_IMPLEMENTED.filter(id => data.effects[id] && !forcedE.includes(id));
   for (let i = poolE.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [poolE[i], poolE[j]] = [poolE[j], poolE[i]]; }
   for (const id of [...forcedE, ...poolE].slice(0, 3)) deck.push(makeEffectCard(id));
@@ -1877,32 +1936,32 @@ if (entity.kind === 'character' && !profileChar) {
 // playable effects fixed per instance (seed: map seed, peer label, creature id — a restart rebuilds the same deck).
 const IS_MONSTER = entity.kind === 'creature' && !IS_COMPANION && !IS_HUMAN;
 // AI skirmish (2026-11-22, llm-brain.mjs): the role this bot plays for the local llama-server — '' = rules only.
-const AI_ROLE = aiRoleFor({ role: process.env.AI_ROLE || '', isHuman: IS_HUMAN });
+const AI_ROLE = aiRoleFor({ role: ENV.AI_ROLE || '', isHuman: IS_HUMAN });
 // GameModels NPC (2026-11-24): a villager / wanderer peer — villageTick() starts it with NPC_ID, VILLAGE_ID, HOME_Q/R;
 // a hero's quest reward starts one as its companion (FOLLOWER=1). AGENDA: the NPC's, else this monster's (JsonLogic).
-const NPC_ID = process.env.NPC_ID || '';
+const NPC_ID = ENV.NPC_ID || '';
 const NPC_DEF = NPC_ID ? GAMEMODELS?.npcs?.[NPC_ID] || null : null;
-const VILLAGE_ID = NPC_DEF ? process.env.VILLAGE_ID || '' : '';
+const VILLAGE_ID = NPC_DEF ? ENV.VILLAGE_ID || '' : '';
 // A den guardian (R5, 2026-11-29: a wild monster of js/dens.js, started by a hero's peer): DEN_HOME 'q,r' — its den is
 // its home (agenda `return`, dist_home), it wakes for any enemy within 2 (a raid party too), snapshot den_guard.
-const DEN_HOME = !NPC_ID && /^-?\d+,-?\d+$/.test(process.env.DEN_HOME || '') ? (([q, r]) => ({ q, r }))(process.env.DEN_HOME.split(',').map(Number)) : null;
-const NPC_HOME = NPC_DEF && /^-?\d+$/.test(process.env.HOME_Q || '') && /^-?\d+$/.test(process.env.HOME_R || '') ? { q: Number(process.env.HOME_Q), r: Number(process.env.HOME_R) } : DEN_HOME;
-const IS_FOLLOWER = !!NPC_DEF && process.env.FOLLOWER === '1';
+const DEN_HOME = !NPC_ID && /^-?\d+,-?\d+$/.test(ENV.DEN_HOME || '') ? (([q, r]) => ({ q, r }))(ENV.DEN_HOME.split(',').map(Number)) : null;
+const NPC_HOME = NPC_DEF && /^-?\d+$/.test(ENV.HOME_Q || '') && /^-?\d+$/.test(ENV.HOME_R || '') ? { q: Number(ENV.HOME_Q), r: Number(ENV.HOME_R) } : DEN_HOME;
+const IS_FOLLOWER = !!NPC_DEF && ENV.FOLLOWER === '1';
 // A builder a hero hired (its price: a consume quest, user 2026-11-24) — builds what its leader orders (npc.builds).
 const HIRED_BUILDER = IS_FOLLOWER && NPC_DEF?.role === 'builder' && Array.isArray(NPC_DEF?.builds) && NPC_DEF.builds.length > 0;
 // A siege engine an engineer built for a hero (user 2026-11-25): GameModels npc.siege { kind, class, min, max, speed |
 // rounds } — it follows its hero, plays only EP / EM and uses its class once a turn (siegePlan; resolver "siege").
 // A village's own engine (layout 2, user 2026-11-28: "2 catapults and one ballista … on the different walls inside
 // guarding"): a villager (no follower) posted inside the wall (home = its post) — it shoots the village's foes.
-const SIEGE_POSTED = !IS_FOLLOWER && !!NPC_DEF && NPC_DEF.role === 'siege' && !!process.env.VILLAGE_ID;
+const SIEGE_POSTED = !IS_FOLLOWER && !!NPC_DEF && NPC_DEF.role === 'siege' && !!ENV.VILLAGE_ID;
 const SIEGE = (IS_FOLLOWER || SIEGE_POSTED) && NPC_DEF?.role === 'siege' && NPC_DEF.siege ? NPC_DEF.siege : null;
 // The village mason (2026-11-25): a villager whose npc has `repairs` mends its village's broken buildings and wall.
 const MASON = !IS_FOLLOWER && NPC_DEF?.repairs ? NPC_DEF.repairs : null;
 // A diplomat a hero leads (2026-11-25): the village it travels to; once its hero records `venvoy:<me>` it stays there.
-const DIPLOMAT_TO = IS_FOLLOWER && npcHasRole(NPC_DEF, 'diplomat') ? process.env.DIPLOMAT_TO || '' : '';
-const DIPLOMAT_SPY = !!DIPLOMAT_TO && process.env.DIPLOMAT_SPY === '1';   // a spy mission (paid): −5 % between the two villages
+const DIPLOMAT_TO = IS_FOLLOWER && npcHasRole(NPC_DEF, 'diplomat') ? ENV.DIPLOMAT_TO || '' : '';
+const DIPLOMAT_SPY = !!DIPLOMAT_TO && ENV.DIPLOMAT_SPY === '1';   // a spy mission (paid): −5 % between the two villages
 // A wanderer a hero walks home (2026-11-25): its village; once its hero records `vhome:<me>` it is home.
-const HOMEWARD_TO = IS_FOLLOWER && NPC_DEF?.role === 'wanderer' ? process.env.HOMEWARD_TO || '' : '';
+const HOMEWARD_TO = IS_FOLLOWER && NPC_DEF?.role === 'wanderer' ? ENV.HOMEWARD_TO || '' : '';
 if (HOMEWARD_TO) setInterval(() => {
   if (vanishing || entity.life <= 0) return;
   const me = UNIT_LABEL.replace(/_f$/, '');
@@ -1932,7 +1991,7 @@ entity.repair = null;   // { q, r, n, at } — actions of work in a row on that 
 // = the vote refs { kind: 'gamemodels', id, branch, commit, sha256, ns, author } of the proposals in this game's catalog.
 // The hero's snapshot lists them all (gm_proposals_json: the browser asks for a vote on the ones it meets); a unit that
 // IS one (its npc / creature id) carries its own ref (proposal_ref_json).
-const GM_PROPOSALS = (() => { try { const a = JSON.parse(process.env.GAMEMODELS_PROPOSALS || '[]'); return Array.isArray(a) ? a.filter(x => x && typeof x.id === 'string' && typeof x.branch === 'string') : []; } catch { return []; } })();
+const GM_PROPOSALS = (() => { try { const a = JSON.parse(ENV.GAMEMODELS_PROPOSALS || '[]'); return Array.isArray(a) ? a.filter(x => x && typeof x.id === 'string' && typeof x.branch === 'string') : []; } catch { return []; } })();
 const GM_PROPOSAL_SELF = GM_PROPOSALS.find(x => x.id === NPC_ID || x.id === CREATURE_ID) || null;
 entity.siegeShots = [];   // my shots in flight (js/siege.js makeShot records) — snapshot siege_shots_json
 entity.siegeTurn = -1;    // the turn my class was last used (ready again at the start of the next)
@@ -1943,13 +2002,13 @@ const villageAllyFoes = new Set();   // villager: units fighting a hero my villa
 let villageLeaving = false;          // villager: I walk back into the village (not a death — snapshot village_leaving)
 // Hire terms (2026-11-30, js/player-towers.js): a hired NPC serves HIRE_TURNS turns (test knob HIRE_TURNS) from its
 // hero's `vrec:` record — myHire { at, until, over } (follower), then it leaves the party and walks home.
-const HIRE_TURNS_NOW = Number(process.env.HIRE_TURNS) > 0 ? Number(process.env.HIRE_TURNS) : HIRE_TURNS;
+const HIRE_TURNS_NOW = Number(ENV.HIRE_TURNS) > 0 ? Number(ENV.HIRE_TURNS) : HIRE_TURNS;
 let myHire = null, hireLeaving = false, hireSaid = false, hireHomeN = 0;
-const LLM = llmConfig(process.env);
+const LLM = llmConfig(ENV);
 // Routing (llm-route.mjs): my team's device key + owners (team AI bots: LLM_PROFILE_FILE; my hero: PROFILE_FILE), the
 // OCI route (LLM_REMOTE_URL/KEY or <profile dir>/llm.json). The hero serves my team's bots from its llama-server.
-const LLM_SERVE = IS_HUMAN && process.env.LLM_SERVE !== '0';
-const LLM_AUTH = AI_ROLE || LLM_SERVE ? loadTeamAuth(process.env.LLM_PROFILE_FILE || PROFILE_FILE) : null;
+const LLM_SERVE = IS_HUMAN && ENV.LLM_SERVE !== '0';
+const LLM_AUTH = AI_ROLE || LLM_SERVE ? loadTeamAuth(ENV.LLM_PROFILE_FILE || PROFILE_FILE) : null;
 let llmRouter = null;   // created once libp2p is up (below fxPeer.attach)
 // A monster's innate effect is never a deck card: it stands as natural permanents (below), no further copies.
 const INNATE_ID = IS_MONSTER ? (data.creatures[CREATURE_ID]?.data?.innate_effect || null) : null;
@@ -2025,9 +2084,9 @@ function makeEffectCard(id) {
 }
 // FOREIGN_CARD_REFS_JSON=[{kind, id, ref}] (Test Random character, test-priority.mjs): my team's published custom
 // skills / effects in my deck — from the content cache, else fetched once connected (profileForeignPending).
-if (process.env.FOREIGN_CARD_REFS_JSON && !profileChar) {
+if (ENV.FOREIGN_CARD_REFS_JSON && !profileChar) {
   let refs = [];
-  try { refs = JSON.parse(process.env.FOREIGN_CARD_REFS_JSON); } catch (e) { console.warn(`[${PEER_LABEL}] FOREIGN_CARD_REFS_JSON: ${e.message}`); }
+  try { refs = JSON.parse(ENV.FOREIGN_CARD_REFS_JSON); } catch (e) { console.warn(`[${PEER_LABEL}] FOREIGN_CARD_REFS_JSON: ${e.message}`); }
   for (const x of (Array.isArray(refs) ? refs : []).filter(x => ['skill', 'effect'].includes(x?.kind) && x.ref).slice(0, 7)) {
     const rw = reworkOf(x.kind, x.ref, PROFILE_FILE);
     if (rw) { console.log(`[${PEER_LABEL}] test priority: my team's ${x.kind} ${x.id} needs rework (${rw.n} test votes, mean ${rw.mean}) — skipped`); continue; }
@@ -2042,28 +2101,28 @@ for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() *
 // FORCE_FOREIGN_EFFECT=<def.json>[,<def.json>…] (dev/test; Test Random: my drafts): player-branch effects on top of my deck (E4 handshake).
 // FORCE_FOREIGN_COPIES=n (1–4, tools/effect-gen-test.mjs): n copies, the first on top, the others every 4th card after it.
 const forcedFiles = (v) => String(v || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 4);
-for (const file of forcedFiles(process.env.FORCE_FOREIGN_EFFECT).reverse()) {
+for (const file of forcedFiles(ENV.FORCE_FOREIGN_EFFECT).reverse()) {
   const fc = fxPeer.forcedCard(file);
   if (fc) {
     deck.unshift(fc);
-    const n = Math.max(1, Math.min(4, Number(process.env.FORCE_FOREIGN_COPIES) || 1));
+    const n = Math.max(1, Math.min(4, Number(ENV.FORCE_FOREIGN_COPIES) || 1));
     for (let i = 1; i < n; i++) deck.splice(Math.min(deck.length, 4 * i), 0, { ...fc, card_id: `${fc.card_id}${i}` });
   }
 }
 // FORCE_FOREIGN_SKILL=<def.json>[,…] (dev/test; Test Random: my drafts): player-branch skills on top of my deck (S4 handshake).
 // FORCE_FOREIGN_SKILL_COPIES=n (1–4, tools/effect-gen-test.mjs): n copies, placed like FORCE_FOREIGN_COPIES.
-for (const file of forcedFiles(process.env.FORCE_FOREIGN_SKILL).reverse()) {
+for (const file of forcedFiles(ENV.FORCE_FOREIGN_SKILL).reverse()) {
   const sc = skPeer.forcedCard(file);
   if (sc) {
     deck.unshift(sc);
-    const n = Math.max(1, Math.min(4, Number(process.env.FORCE_FOREIGN_SKILL_COPIES) || 1));
+    const n = Math.max(1, Math.min(4, Number(ENV.FORCE_FOREIGN_SKILL_COPIES) || 1));
     for (let i = 1; i < n; i++) deck.splice(Math.min(deck.length, 4 * i), 0, { ...sc, card_id: `${sc.card_id}${i}` });
   }
 }
 // TEST_PRIORITY=1 (Test Random character, user 2026-11-23): my drafts, then my team's published cards TAKE the dealt
 // slots (4 skills, 3 effects) — the built-ins only fill what is left; the foreign cards are spread every 3rd card from
 // the top (the opening hand holds some, with action cards to play them). Private deck state: never hashed.
-if (process.env.TEST_PRIORITY === '1' && !profileChar && entity.kind === 'character') {
+if (ENV.TEST_PRIORITY === '1' && !profileChar && entity.kind === 'character') {
   const isForeign = (c) => !!(c.fx || c.sk);
   for (const [kind, slots] of [['skill', 4], ['effect', 3]]) {
     let over = deck.filter(c => c.kind === kind).length - slots;
@@ -2079,9 +2138,9 @@ if (process.env.TEST_PRIORITY === '1' && !profileChar && entity.kind === 'charac
 // FORCE_OPENING=skill_sanctuary,B,A (dev/test only): move one card per entry
 // to the top of the deck so the opening hand is predictable. Only characters —
 // monsters keep their shuffle so a pinned hero test is not mirrored by the foe.
-if (process.env.FORCE_OPENING && entity.kind === 'character') {
+if (ENV.FORCE_OPENING && entity.kind === 'character') {
   const top = [];
-  for (const want of process.env.FORCE_OPENING.split(',').map(s => s.trim()).filter(Boolean)) {
+  for (const want of ENV.FORCE_OPENING.split(',').map(s => s.trim()).filter(Boolean)) {
     const i = deck.findIndex(c => c.skill_id === want || c.effect_id === want || c.code === want);
     if (i >= 0) top.push(...deck.splice(i, 1));
   }
@@ -2098,18 +2157,18 @@ const discard = [];
 const archive = [...profileArchived];   // a profile character's archive cards start here (user ruling 2026-11-13)
 // Test hook (live tests, like FORCE_EFFECTS): FORCE_ARCHIVE=<creature id>,… starts those creature cards in my archive
 // (and effect_* / skill_* ids those cards — quest tests, GameModels 2026-11-24).
-for (const cid of String(process.env.FORCE_ARCHIVE || '').split(',').map(s => s.trim()).filter(Boolean)) {
+for (const cid of String(ENV.FORCE_ARCHIVE || '').split(',').map(s => s.trim()).filter(Boolean)) {
   const c = /^(effect|skill)_/.test(cid) ? cardFromRef({ kind: cid.startsWith('skill_') ? 'skill' : 'effect', id: cid }) : creatureCard(cid);
   if (c) archive.push(c);
 }
 // Swarm coverage (Phase C, user 2026-11-29: "the swarm really covers trade"): SWARM_TRADE_ARCHIVE=<n> gives a hero that
 // has no effect / skill card in its archive n effect cards picked by its label (different heroes → different cards, so
 // a trade pair exists). Cosmetic for the resolver (the archive is in no reveal, plan or state hash); off by default.
-if (Number(process.env.SWARM_TRADE_ARCHIVE) > 0 && CHARACTER_ID && !process.env.OWNER_PEER_ID && !SHADOW_OF && !profileChar && !archive.some(c => c.kind === 'effect' || c.kind === 'skill')) {
+if (Number(ENV.SWARM_TRADE_ARCHIVE) > 0 && CHARACTER_ID && !ENV.OWNER_PEER_ID && !SHADOW_OF && !profileChar && !archive.some(c => c.kind === 'effect' || c.kind === 'skill')) {
   const pool = [...EFFECTS_IMPLEMENTED].filter(id => /^effect_/.test(id)).sort();
   let h = 2166136261;
   for (const ch of PEER_LABEL) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
-  const want = Math.min(6, Number(process.env.SWARM_TRADE_ARCHIVE));
+  const want = Math.min(6, Number(ENV.SWARM_TRADE_ARCHIVE));
   for (let i = 0; i < want * 4 && pool.length && archive.filter(c => c.kind === 'effect').length < want; i++) {
     const id = pool[(h + i * 7919) % pool.length];
     if (!archive.some(c => c.effect_id === id)) { const c = cardFromRef({ kind: 'effect', id }); if (c) archive.push(c); }
@@ -2229,6 +2288,7 @@ const describeTile = (q, r) => {
     for (const o of parseJsonArr(p.obstacles_json)) if (o.q === q && o.r === r) bits.push(`${o.label || 'obstacle'} (${o.hp} hp)`);
     for (const t of parseJsonArr(p.tile_tokens_json)) if (t.q === q && t.r === r) bits.push(`${t.item || `${t.kind} token`} ${t.elem.replace('elem_', '')} ${t.value}`);
   }
+  for (const o of buildingWalls(liveWorldEdits())) if (o.q === q && o.r === r) bits.push(`${o.label} (${o.hp} hp)`);   // building walls: dimension state (2026-12-01)
   if (entity.tile.q === q && entity.tile.r === r) bits.unshift('you stand here');
   for (const t of entity.traps) if (t.q === q && t.r === r) bits.push(`your trap ${data.effects[t.effect_id]?.name || t.effect_id}`);
   return bits.join('; ');
@@ -2281,14 +2341,14 @@ const actionKey = (turn, round) => turn * ROUNDS_PER_TURN + round;
 // the whole session. The on-disk tape (game/sessions/<dim>/hashgraph.jsonl, diagnostics only — restore
 // reads the TMJ) rotates to hashgraph.1.jsonl past TAPE_MAX_BYTES, so a dimension's local footprint stays
 // ≤ 2 × cap: default 512 KB on the phone (it was 1.8 MB after 32 turns), 16 MB on desktop; 0 = unbounded.
-const TAPE_MAX_BYTES = Number(process.env.TAPE_MAX_BYTES ?? (IS_MOBILE ? 512 * 1024 : 16 * 1024 * 1024));
+const TAPE_MAX_BYTES = Number(ENV.TAPE_MAX_BYTES ?? (IS_MOBILE ? 512 * 1024 : 16 * 1024 * 1024));
 // Lean tape (user 2026-11-26: "fix its memory issue and you may remove the tape" — phone). Every envelope carries a
 // full public snapshot (`state`, up to ~25 KB) and on the phone the hero, villagers, allies and bots are each their own
 // peer instance in the one app, each with its own tape: up to 2000 snapshots apiece before the old prune. Only the
 // resolver's reveal loop reads env.state, and only for this action's reveals — so the tape keeps the snapshot on
 // reveals of the current + previous action, drops it everywhere else, and prunes to the last two turns once per
 // action (not at 2000 entries). The disk tape is off on the phone (TAPE_FILE=1 brings it back; desktop tools read it).
-const TAPE_FILE = process.env.TAPE_FILE ? process.env.TAPE_FILE !== '0' : !IS_MOBILE;
+const TAPE_FILE = ENV.TAPE_FILE ? ENV.TAPE_FILE !== '0' : !IS_MOBILE;
 const leanEnv = (e) => { if (!e.state) return e; const { state, ...rest } = e; return rest; };   // a copy: the caller still sends env
 let tapePruneAt = 2000, tapeAction = null;
 function tapePush(env) {
@@ -2433,7 +2493,7 @@ setInterval(() => {
 // hints learned earlier. `map_blocks` lets a peer notice it is behind on the
 // map and lets the one ahead push its blocks (see mergePeerState).
 // A replacement for a vanished monster / summon names the one it replaces; receivers drop that ghost.
-const REPLACES_PEER_ID = process.env.REPLACES_PEER_ID || '';
+const REPLACES_PEER_ID = ENV.REPLACES_PEER_ID || '';
 // Whom my snapshots say I replace: REPLACES_PEER_ID at boot; a hero that is heard again after a shadow of it stood
 // in takes that shadow's place back (heroShadowSeen) — receivers then drop the shadow, never two copies.
 let replacesNow = REPLACES_PEER_ID;
@@ -2445,7 +2505,7 @@ let _shadowLeaving = false;       // a shadow stepping down (shadowStepDown)
 // outside the state hash.
 let _deathCard = null;
 function deathCardRef() {
-  if (SHADOW_OF) { try { return process.env.SHADOW_DEATH_CARD ? JSON.parse(process.env.SHADOW_DEATH_CARD) : null; } catch { return null; } }
+  if (SHADOW_OF) { try { return ENV.SHADOW_DEATH_CARD ? JSON.parse(ENV.SHADOW_DEATH_CARD) : null; } catch { return null; } }
   if (entity?.kind !== 'character' || ownerPeerId) return null;
   try {
     if (profileChar) {
@@ -2469,7 +2529,7 @@ let ledBy = '';
 // file; a follower keeps the last order it received in its own order file. 'follow' only when nothing was ever ordered.
 const ORDER_DIR = path.join(profileDir(), 'orders', DIM_ID);
 const LEADER_ORDER_FILE = path.join(ORDER_DIR, orderFileName(`hero_${PEER_LABEL}`));   // (the dimension dir keeps it per game; a random hero re-rolls its character id)
-const UNIT_ORDER_FILE = path.join(ORDER_DIR, orderFileName(`unit_${process.env.OWNER_PEER_ID || SHADOW_OF || 'x'}_${process.env.NPC_ID || CREATURE_ID || CHARACTER_ID || PEER_LABEL}`));
+const UNIT_ORDER_FILE = path.join(ORDER_DIR, orderFileName(`unit_${ENV.OWNER_PEER_ID || SHADOW_OF || 'x'}_${ENV.NPC_ID || CREATURE_ID || CHARACTER_ID || PEER_LABEL}`));
 let followCmd = entity.kind === 'character' && !IS_COMPANION
   ? normFollowCmd((profileChar && FOLLOW_CMDS.includes(profileChar.follow_cmd) ? profileChar.follow_cmd : '') || loadOrder(LEADER_ORDER_FILE) || 'follow')
   : 'follow';
@@ -2560,7 +2620,7 @@ function currentStateSnapshot(slim = false) {
     combo_slot: entity.comboState?.slot || 0,
     combo_seq_csv: Array.isArray(entity.combo) ? entity.combo.join(',') : '',
     // Profile (user ruling 2026-11-13) — display only, outside the per-action state hash (id / tile / life).
-    team_name: PROFILE_TEAM, profile_char_id: profileChar ? PROFILE_CHAR_ID : (process.env.SHADOW_PROFILE_CHAR_ID || ''), resources_id: myLookId(),
+    team_name: PROFILE_TEAM, profile_char_id: profileChar ? PROFILE_CHAR_ID : (ENV.SHADOW_PROFILE_CHAR_ID || ''), resources_id: myLookId(),
     llm_srv: llmRouter?.serving() ? 1 : 0,   // AI skirmish: my llama-server answers my team's bots (llm-route.mjs, signed)
   };
   if (slim) return s;
@@ -2643,16 +2703,16 @@ const snapPrior = new Map();
 // private tests (JOIN-RACE 2026-12-01): TEST_DROP_LOOK="<receiver re>@<sender re>" — this node never learns the sender's
 // look: resources_id is stripped from every snapshot of it (state frames, Gun, envelope states), as if the joiner's
 // snapshot that carried it never arrived. The resolver must still take the race from the action records.
-const TEST_DROP_LOOK = (() => { const [me, who] = String(process.env.TEST_DROP_LOOK || '').split('@'); try { return me && who && new RegExp(me).test(PEER_LABEL) ? new RegExp(who) : null; } catch { return null; } })();
+const TEST_DROP_LOOK = (() => { const [me, who] = String(ENV.TEST_DROP_LOOK || '').split('@'); try { return me && who && new RegExp(me).test(PEER_LABEL) ? new RegExp(who) : null; } catch { return null; } })();
 let testDropLookSaid = false;
 const testDropLook = (st) => { if (!TEST_DROP_LOOK || !st || typeof st !== 'object' || !st.resources_id || !TEST_DROP_LOOK.test(`${st.peer_id} ${st.character_id} ${st.name}`)) return st; const { resources_id, ...rest } = st; if (!testDropLookSaid) { testDropLookSaid = true; console.log(`[${PEER_LABEL}] TEST_DROP_LOOK: I never learn the look ${resources_id} of ${st.name || st.peer_id}`); } return rest; };
-const TEST_MISS_DEATH = (() => { const [me, who] = String(process.env.TEST_MISS_DEATH || '').split('@'); try { return me && who && new RegExp(me).test(PEER_LABEL) ? new RegExp(who) : null; } catch { return null; } })();
-const TEST_OCC_ANY_SNAPSHOT = process.env.TEST_OCC_ANY_SNAPSHOT === '1';
-const TEST_STASH_NEAR = process.env.TEST_STASH_NEAR === '1';
-const TEST_MOVE_LOG = Number(process.env.TEST_MOVE_LOG || 0);
-const TEST_NO_BOOT_WAIT = process.env.TEST_NO_BOOT_WAIT === '1';
+const TEST_MISS_DEATH = (() => { const [me, who] = String(ENV.TEST_MISS_DEATH || '').split('@'); try { return me && who && new RegExp(me).test(PEER_LABEL) ? new RegExp(who) : null; } catch { return null; } })();
+const TEST_OCC_ANY_SNAPSHOT = ENV.TEST_OCC_ANY_SNAPSHOT === '1';
+const TEST_STASH_NEAR = ENV.TEST_STASH_NEAR === '1';
+const TEST_MOVE_LOG = Number(ENV.TEST_MOVE_LOG || 0);
+const TEST_NO_BOOT_WAIT = ENV.TEST_NO_BOOT_WAIT === '1';
 // private tests: TEST_DELAY_REVEAL="<sender re>@<receiver re>@<ms>" — the receiver gets the senders' reveals of actions 0-2 that late
-const TEST_DELAY_REVEAL = (([f, to, ms] = String(process.env.TEST_DELAY_REVEAL || '').split('@')) => f && to && new RegExp(to).test(PEER_LABEL) ? { from: new RegExp(f), ms: Number(ms) || 2500 } : null)();   // private tests: the old boot rule (no wait for committed units)   // private tests: log every move and its veto up to this action   // live test of the Dragon's stash: a village Dragon within 40 counts as in talk range
+const TEST_DELAY_REVEAL = (([f, to, ms] = String(ENV.TEST_DELAY_REVEAL || '').split('@')) => f && to && new RegExp(to).test(PEER_LABEL) ? { from: new RegExp(f), ms: Number(ms) || 2500 } : null)();   // private tests: the old boot rule (no wait for committed units)   // private tests: log every move and its veto up to this action   // live test of the Dragon's stash: a village Dragon within 40 counts as in talk range
 // Never two copies of one monster: a non-hero peer that hears a fresh, living process publishing ITS peer id with an
 // earlier joined_at (tie: lower `instance`) is the duplicate (a lurker spawned twice in a race) and leaves; the earlier copy
 // plays on.
@@ -2664,7 +2724,7 @@ function dupSelfSeen(p) {
   if (!(theirs < mine || (theirs === mine && p.instance && String(p.instance) < INSTANCE_ID))) return;   // the earlier copy (tie: lower instance) stays
   dupSelfSeen.done = true;
   console.log(`[${PEER_LABEL}] duplicate: another process already plays ${PEER_ID_STRING} (joined ${p.joined_at}, I joined ${JOINED_AT}) — this copy exits`);
-  setTimeout(() => process.exit(0), 200);
+  setTimeout(() => peerExit(0), 200);
 }
 function mergePeerState(p, via = 'wire') {
   mark('mergePeerState');
@@ -2869,18 +2929,18 @@ if (!MAP_SYNC_LEGACY) {
   console.log(`[${PEER_LABEL}] MAP_SYNC_LEGACY=1 — behaving like a pre-M3 build (map blocks via Gun + evt_map_sync, no map_root)`);
 }
 // E4: foreign-effect fetch/serve — libp2p /chaos/<dim>/effects/1 (same framing as map sync), bus `fx` fallback.
-await fxPeer.attach({ libp2p, openConnTo, getBus: () => bus, netStat, forceBus: process.env.FX_FORCE_BUS === '1' });
+await fxPeer.attach({ libp2p, openConnTo, getBus: () => bus, netStat, forceBus: ENV.FX_FORCE_BUS === '1' });
 // S4: foreign-skill fetch/serve — libp2p /chaos/<dim>/skills/1 (same framing), bus `sk` fallback.
-await skPeer.attach({ libp2p, openConnTo, getBus: () => bus, netStat, forceBus: process.env.SK_FORCE_BUS === '1' });
+await skPeer.attach({ libp2p, openConnTo, getBus: () => bus, netStat, forceBus: ENV.SK_FORCE_BUS === '1' });
 // CH: foreign-class fetch/serve — libp2p /chaos/<dim>/classes/1 (same framing), bus `cl` fallback.
-await clPeer.attach({ libp2p, openConnTo, getBus: () => bus, netStat, forceBus: process.env.CL_FORCE_BUS === '1' });
+await clPeer.attach({ libp2p, openConnTo, getBus: () => bus, netStat, forceBus: ENV.CL_FORCE_BUS === '1' });
 // AI skirmish routing (llm-route.mjs): /chaos/<dim>/llm/1 — direct libp2p ONLY (prompts hold a hand: never the public
 // relay bus); a teammate's node serves only after its device key signs as one of my team profile's owners.
 if (AI_ROLE || LLM_SERVE) {
   let handle = null;
   const request = await attachLlmRpc({ libp2p, proto: LLM_PROTO(DIM_ID), openConnTo, handle: LLM_SERVE ? (m) => (handle ? handle(m) : { op: 'denied', why: 'starting' }) : null });
-  llmRouter = createLlmRouter({ cfg: LLM, remote: remoteConfig(process.env, process.env.LLM_PROFILE_FILE || PROFILE_FILE), auth: LLM_AUTH, selfId: PEER_ID_STRING,
-    request: LLM_AUTH ? request : null, serve: LLM_SERVE, serveSlots: Math.max(1, Number(process.env.LLM_SERVE_SLOTS) || 2), log: (t) => console.log(`[${PEER_LABEL}] llm: ${t}`),
+  llmRouter = createLlmRouter({ cfg: LLM, remote: remoteConfig(ENV, ENV.LLM_PROFILE_FILE || PROFILE_FILE), auth: LLM_AUTH, selfId: PEER_ID_STRING,
+    request: LLM_AUTH ? request : null, serve: LLM_SERVE, serveSlots: Math.max(1, Number(ENV.LLM_SERVE_SLOTS) || 2), log: (t) => console.log(`[${PEER_LABEL}] llm: ${t}`),
     candidates: () => livePeers().filter(p => p && p.peer_id !== PEER_ID_STRING && p.llm_srv && p.human && LLM_AUTH?.team && p.team_name === LLM_AUTH.team && sideOf(p.alliance) === MY_SIDE).map(p => p.peer_id) });
   handle = llmRouter.handle;
   setTimeout(() => llmRouter.refreshTeam().catch(() => {}), 3_000).unref?.();
@@ -3028,13 +3088,13 @@ setInterval(() => { if (uiClients.size) broadcastUI(telemetryMsg()); }, TELEMETR
 // levels down (an ally's summon) still shows. In a phone worker heap_* / external are that isolate's, rss is the whole
 // app process (rss_scope 'process'). I poll only while a UI watches me (the hero) or my owner asked within 30 s.
 function unitKind() {
-  const role = String(process.env.AI_ROLE || '');
+  const role = String(ENV.AI_ROLE || '');
   if (NPC_DEF?.role === 'siege') return { kind: 'siege', role: NPC_DEF.siege?.class || NPC_DEF.siege?.kind || 'siege', ...(IS_FOLLOWER ? { follower: true } : {}) };
   if (NPC_DEF) return { kind: 'villager', role: NPC_DEF.role || 'villager', ...(IS_FOLLOWER ? { follower: true } : {}) };
   if (SHADOW_OF) return { kind: 'shadow', role: 'unattended hero' };
   if (STANDIN_OF) return { kind: 'other', role: 'stand-in' };
   if (IS_PHANTOM) return { kind: 'summon', role: 'phantom' };
-  if (IS_COMPANION) return { kind: 'summon', role: process.env.POSSESSED_BY ? 'possessed' : RAISED_BY ? 'raised' : '' };
+  if (IS_COMPANION) return { kind: 'summon', role: ENV.POSSESSED_BY ? 'possessed' : RAISED_BY ? 'raised' : '' };
   if (IS_HUMAN) return { kind: 'hero', role: '' };
   if (entity.kind === 'creature') return { kind: 'other', role: 'monster' };
   if (ALLIANCE === 'npc_a' || role === 'team' || role === 'builder') return { kind: 'ally', role: role || '' };
@@ -3044,11 +3104,13 @@ const UNIT_MEM_MS = 10_000;
 const unitMem = new Map();   // label -> latest /mem report of a unit I poll (its own children flattened into .units)
 let unitMemAskedAt = 0, unitMemBusy = false;
 let launchUnits = [];
-try { launchUnits = JSON.parse(process.env.LOCAL_UNITS_JSON || '[]').filter(u => u && u.label && Number(u.port) > 0); } catch { launchUnits = []; }
+try { launchUnits = JSON.parse(ENV.LOCAL_UNITS_JSON || '[]').filter(u => u && u.label && Number(u.port) > 0); } catch { launchUnits = []; }
 function memReport() {
   const mu = process.memoryUsage();
   return { label: PEER_LABEL, peer_id: PEER_ID_STRING, name: entity.name || PEER_LABEL, ...unitKind(),
-    rss: mu.rss, rss_scope: IS_MOBILE ? 'process' : 'own', heap_used: mu.heapUsed, heap_total: mu.heapTotal, external: mu.external, at: Date.now() };
+    rss: mu.rss, rss_scope: IS_MOBILE || UNIT_HOST ? 'process' : 'own', heap_used: mu.heapUsed, heap_total: mu.heapTotal, external: mu.external, at: Date.now(),
+    // hosted (unit host / team host): the heap is the host isolate's, shared by its units — the memory panel counts it once per host
+    ...(UNIT_HOST ? { host: UNIT_HOST.uid || `${UNIT_HOST.label}@${process.pid}`, host_name: UNIT_HOST.name || UNIT_HOST.label, host_units: UNIT_HOST.count?.() ?? null } : {}) };
 }
 function unitsFlat() {
   const out = [];
@@ -3091,7 +3153,7 @@ const lurkersChecked = new Set();
 const lurkerDiscsLater = [];
 setInterval(() => { if (hg.turn >= 1) for (const d of lurkerDiscsLater.splice(0)) try { discoverTrapMonsters(d.q, d.r); } catch (e) { console.warn(`[${PEER_LABEL}] lurker scan failed: ${e.message}`); } }, 3000).unref?.();
 function discoverTrapMonsters(cq, cr) {
-  if (IS_COMPANION || entity.kind !== 'character' || !WILD_MONSTERS.length || process.env.WILD_LURKERS === '0') return;
+  if (IS_COMPANION || entity.kind !== 'character' || !WILD_MONSTERS.length || ENV.WILD_LURKERS === '0') return;
   if (hg.turn < 1) { lurkerDiscsLater.push({ q: cq, r: cr }); return; }
   const R = REVEAL_RADIUS;
   for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) {
@@ -3288,7 +3350,7 @@ function shadowStepDown(p) {
   if (_shadowLeaving) return;
   _shadowLeaving = true;
   console.log(`[${PEER_LABEL}] ${STANDIN_OF ? 'stand-in' : 'shadow'}: ${p.name || p.peer_id} (${p.peer_id}) takes my place${p.peer_id === SHADOW_OF ? ' — my hero is back' : p.peer_id === STANDIN_OF ? ' — the original is back' : ''} (hp ${p.life}); the ${STANDIN_OF ? 'stand-in' : 'shadow'} steps down`);
-  setTimeout(() => process.exit(0), 300);
+  setTimeout(() => peerExit(0), 300);
 }
 // I am a hero and I hear a shadow of me (my game was cut off long enough for one to stand in): I take its place
 // back — its life when lower (it may have been hurt), dead if it was killed (its killer already has my death card;
@@ -3353,7 +3415,7 @@ function leaveDimension(why) {
   // The phone (nodejs-mobile starts Node once per app process): never exit — mobile-entry.mjs stops this peer
   // (__chaosPeerStop) and serves the start menu again. Desktop / worker peers: the process ends.
   const inProcess = IS_MOBILE && typeof globalThis.__chaosMobileLeave === 'function';   // (a worker has its own globalThis: it exits)
-  const exitSoon = () => setTimeout(() => { if (inProcess) globalThis.__chaosMobileLeave({ why, dimension: DIM_NAME }); else process.exit(0); }, 1500);
+  const exitSoon = () => setTimeout(() => { if (inProcess) globalThis.__chaosMobileLeave({ why, dimension: DIM_NAME }); else peerExit(0); }, 1500);
   publishPublicState().catch(() => {}).finally(() => setTimeout(() => publishPublicState().catch(() => {}).finally(() => Promise.resolve().then(() => publishDoor()).catch(() => {}).finally(exitSoon)), 1500));
 }
 // Dimension Out (rule_dimension_out, user 2026-11-16): my own character leaves the dimension cleanly through a
@@ -3397,14 +3459,14 @@ function dimOutNow() {
 }
 setInterval(() => {
   if (outNow) return;
-  if (!dimOut && process.env.DIM_OUT_ON_START === '1' && !dimOutCancel.started && hg.turn > 0 && entity.life > 0 && currentPhase === 'planning') {
+  if (!dimOut && ENV.DIM_OUT_ON_START === '1' && !dimOutCancel.started && hg.turn > 0 && entity.life > 0 && currentPhase === 'planning') {
     dimOutCancel.started = true;   // once per process
     dimOutStart('the start screen (DIM_OUT_ON_START)');
   }
   // Swarm bot heroes are player-alliance peers (IS_HUMAN), so SWARM_DIMOUT must not exclude them (Swarm combo run 2: 0 casts).
   // …but never the hero SWARM_SHADOW kills (swarm-0710: P-Agent4 dimensioned out before its kill → no shadow to test).
-  if (!dimOut && process.env.SWARM_DIMOUT === '1' && !SHADOW_OF && !IS_COMPANION
-    && !(process.env.SWARM_SHADOW === '1' && PEER_LABEL === (process.env.SWARM_SHADOW_LABEL || 'P-Agent4')) && entity.kind === 'character' && entity.life > 0 && hg.turn >= 3
+  if (!dimOut && ENV.SWARM_DIMOUT === '1' && !SHADOW_OF && !IS_COMPANION
+    && !(ENV.SWARM_SHADOW === '1' && PEER_LABEL === (ENV.SWARM_SHADOW_LABEL || 'P-Agent4')) && entity.kind === 'character' && entity.life > 0 && hg.turn >= 3
     && currentPhase === 'planning' && dimOutCancel.botTurn !== hg.turn) { dimOutCancel.botTurn = hg.turn; if (Math.random() < 0.15) dimOutStart('the swarm bot (SWARM_DIMOUT)'); }
   if (!dimOut) return;
   if (entity.life <= 0) { console.log(`[${PEER_LABEL}] dimension out: I fell before it was done`); dimOut = null; return; }
@@ -3495,7 +3557,7 @@ function fullStateDue() { return Date.now() - lastFullBusAt >= FULL_STATE_BUS_MS
 // when it opens a planning window (≈1 relay event per action — the handshake envelopes already carry the
 // reveal / resolution phases). Deduped on action|phase|deadline; receivers merge it like any snapshot.
 const CLOCK_KEYS = [...GUN_MEMBER_CORE.filter(k => k !== 'gun_v'), 'clock_epoch'];   // clock_epoch: S7 (only set with CLOCK_SCHEDULE=1)
-const LEAN_COMMIT = process.env.LEAN_COMMIT !== '0';
+const LEAN_COMMIT = ENV.LEAN_COMMIT !== '0';
 let lastClockSig = '', lastClockBusSig = '';
 function publishClock(snap) {
   const { sig, rec } = clockFrame(snap, CLOCK_KEYS);
@@ -3686,7 +3748,7 @@ function adoptEpoch() {
 // is still open — a short settle after it opens, so the others' post-resolution snapshots are in — instead of at the
 // deadline, where every peer's commit, gossip and resolver land at once. The plan is committed at the deadline as
 // before. Not for LLM bots (their answer arrives during the window) or the hero. NPC_PREPLAN=0/1 overrides.
-const NPC_PREPLAN = process.env.NPC_PREPLAN ? process.env.NPC_PREPLAN === '1' : CLOCK_SCHEDULE;
+const NPC_PREPLAN = ENV.NPC_PREPLAN ? ENV.NPC_PREPLAN === '1' : CLOCK_SCHEDULE;
 let prePlan = null;   // { action, done: Promise }
 function schedulePrePlan() {
   if (!NPC_PREPLAN || IS_HUMAN || AI_ROLE || entity.life <= 0) return;
@@ -3740,7 +3802,11 @@ function enterPhase(name) {
       if (p.phase !== 'planning' || typeof p.phase_ends_at !== 'number') continue;
       if (p.phase_ends_at > roundDeadline && p.phase_ends_at < maxLag) roundDeadline = p.phase_ends_at;
     }
-    if (laggingBehind) roundDeadline = Math.max(roundDeadline, Math.min(maxLag, Date.now() + ROUND_SEC * 1000));
+    // A peer one action behind (user 2026-12-02: "the new round should be within 6 seconds — take the time a longer
+    // phase needed from the planning"): it is finishing that action's handshake and adopts this same deadline when it
+    // enters planning (cohortDeadline above). Pushing mine to now + ROUND_SEC each time that happened (nearly every
+    // action, someone always resolves a few ms later) made every action 6 s + the handshake.
+    if (laggingBehind) roundDeadline = Math.max(roundDeadline, Date.now() + 2000);
     phaseEndsAt = roundDeadline;
     ms = phaseEndsAt - Date.now();
   } else {
@@ -3750,6 +3816,10 @@ function enterPhase(name) {
   // M6 step 1: a new planning window / deadline on the wire at once (deduped). Reveal / resolution are
   // announced by the commit / reveal envelopes themselves — no extra frame (keeps it ≈ 2 frames per action).
   if (name === 'planning') publishClock(currentStateSnapshot(true));
+  // The roster before the new window (2026-12-02): the UI stages a journey's next step from my tile the moment the
+  // planning frame lands; the throttled roster (PEERS_UI_MS) came after it, so the step was aimed from the tile I had
+  // just left — the hex I now stand on — and the hero stood still every other action.
+  if (name === 'planning' && uiClients.size) { if (peersUiTimer) clearTimeout(peersUiTimer); for (const ws of uiClients) ws._peersDue = true; flushPeersUI(); }
   if (name === 'planning') { adoptCohortSelf(); schedulePrePlan(); const act = hg.action; setTimeout(() => { if (hg.action === act) buildFallback(); }, Math.min(800, Math.max(0, ms * 0.2))); }
   if (name === 'planning' && AI_ROLE && llmRouter?.available() && !IS_HUMAN) llmKick();
   broadcastUI({ kind: 'phase', name, seconds: Math.round(ms / 100) / 10, heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN });
@@ -4887,7 +4957,9 @@ async function doResolution() {
     return Math.max(0, s);
   };
   // Earth obstacles (Creation): every peer's `obstacles_json`; impassable for the creator's enemies.
-  const allObstacles = [...view.values()].flatMap(v => parseJson(v?.obstacles_json, []).map(o => ({ ...o, owner: v.peer_id }))).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  // Building walls (2026-12-01, js/building-walls.js): dimension state — the view's world-edit ledger, not the raiser's
+  // snapshot, so they stand after the raiser died or left; `dim` marks them (hits / moves are world edits).
+  const allObstacles = [...view.values()].flatMap(v => parseJson(v?.obstacles_json, []).map(o => ({ ...o, owner: v.peer_id }))).concat(buildingWalls(worldEditsNow)).sort((a, b) => String(a.id).localeCompare(String(b.id)));
   const obstacleAt = (q, r) => allObstacles.find(o => o.q === q && o.r === r) || null;
   // A wall raised by a building (`wall: true`) stops everyone, its raiser included.
   const obstacleBlocks = (who, q, r) => { const o = obstacleAt(q, r); return !!o && (o.wall || (o.owner !== who && enemyOf(o.owner, who))); };
@@ -4922,7 +4994,7 @@ async function doResolution() {
       // Wall tokens (user ruling 2026-11-18): obstacles (Creation, a building's wall arc — moved by their owner) and
       // labyrinth walls (moved as world edits) within 2 of me.
       const walls = [
-        ...allObstacles.filter(ob => hexDist(me, ob) <= AWAKE_CONFIG.wallNear).map(ob => ({ q: ob.q, r: ob.r, owner: ob.owner, id: ob.id, label: ob.wall ? 'wall' : 'obstacle' })),
+        ...allObstacles.filter(ob => hexDist(me, ob) <= AWAKE_CONFIG.wallNear).map(ob => ({ q: ob.q, r: ob.r, owner: ob.owner, id: ob.id, label: ob.wall ? 'wall' : 'obstacle', ...(ob.dim ? { dim: true } : {}) })),
         ...discAround(me, AWAKE_CONFIG.wallNear).filter(h => isLabyrinthWallAt(MAP_SEED, h.q, h.r) && !isVillageWallAt(MAP_SEED, h.q, h.r) && !obstacleAt(h.q, h.r)).map(h => ({ q: h.q, r: h.r, lab: true, label: 'Impassable Wall' })),
       ];
       awakeMemo.set(key, awakePlan({ me, units, buildings, walls, picked, unitFree: clear, siteFree: (q, r) => clear(q, r) && !buildingFeatureAt(MAP_SEED, q, r), hasBuilding: standing }));
@@ -5405,7 +5477,8 @@ async function doResolution() {
   }
   // Creation: an enemy that moves (or aims an Attack / Empty Move) into an Earth obstacle is held
   // there and wears it down by round(Matter/10) — Matter under 5 scratches nothing.
-  const obstacleHits = [];              // { owner, id, by, amount }
+  const obstacleHits = [];              // { owner, id, by, amount } (+ dim, q, r, falls: a building wall)
+  const dimWallHitsNow = new Map();     // building wall id → hp taken off this action
   for (const [key, list] of byDest) {
     const [oq, or] = key.split(',').map(Number);
     const ob = obstacleAt(oq, or);
@@ -5416,8 +5489,17 @@ async function doResolution() {
       list.splice(i, 1);
       // Only an enemy wears it down: a building's wall stops its owner and allies too, but walking into your own wall
       // used to knock round(Matter/10) off it — the hero's journey took the whole arc down (user 2026-11-28).
-      const amount = ob.owner !== it.actor && enemyOf(ob.owner, it.actor) ? roundHalfUp10(statOf(it.actor, 'matter')) : 0;
-      if (amount > 0) obstacleHits.push({ owner: ob.owner, id: ob.id, by: it.actor, amount });
+      // A building wall (dim) whose raiser left: judged on the side it recorded.
+      const foe = ob.dim ? wallFoe(ob, it.actor, { enemy: enemyOf, inView: view.has(ob.owner), sideOfWho: sideOfId, sideOf }) : ob.owner !== it.actor && enemyOf(ob.owner, it.actor);
+      const amount = foe ? roundHalfUp10(statOf(it.actor, 'matter')) : 0;
+      if (amount > 0 && ob.dim) {
+        const before = ob.hp - (dimWallHitsNow.get(ob.id) || 0);
+        if (before > 0) {
+          dimWallHitsNow.set(ob.id, (dimWallHitsNow.get(ob.id) || 0) + amount);
+          obstacleHits.push({ owner: ob.owner, id: ob.id, by: it.actor, amount, dim: true, q: oq, r: or, falls: before - amount <= 0 });
+          log(`[${PEER_LABEL}] building wall ${ob.id} at (${oq},${or}): ${view.get(it.actor)?.name || it.actor.slice(0, 14)} wears it −${amount} → ${Math.max(0, before - amount)}/${ob.hp_max} hp${before - amount <= 0 ? ' — it falls' : ''}`);
+        }
+      } else if (amount > 0) obstacleHits.push({ owner: ob.owner, id: ob.id, by: it.actor, amount });
       vetoed.set(it.actor, amount > 0 ? `held by an Earth obstacle (${amount} off it)` : 'stopped by a wall of its own side');
       journeyResults.set(it.actor, { outcome: 'blocked', q: oq, r: or, action: it.action });
       if (it.actor === PEER_ID_STRING || ob.owner === PEER_ID_STRING) log(`[${PEER_LABEL}] ${it.actor.slice(0, 8)} hits ${ob.owner.slice(0, 8)}'s obstacle at (${oq},${or}): −${amount} (hp ${ob.hp})`);
@@ -6929,6 +7011,8 @@ async function doResolution() {
     if (rl.kind === 'building' || rl.kind === 'wall') { awakeBuildingMove(rl); continue; }
     if (rl.kind === 'obstacle' && rl.label === 'wall' || rl.kind === 'obstacle' && rl.label === 'obstacle' && rl.by) console.log(`[${PEER_LABEL}] awake/surgery: ${String(rl.by).slice(0, 14)} moves ${String(rl.owner).slice(0, 14)}'s ${rl.label} ${rl.id} → (${rl.q},${rl.r})`);
     // A world-generated feature: the mover records where it went (world_edits_json).
+    // A building wall (dimension state, 2026-12-01): the mover re-records it at its new hex (same id, a later clock).
+    if (rl.kind === 'obstacle' && rl.dim) { if (rl.by === PEER_ID_STRING) { const w = liveWorldEdits().get(rl.id); if (w && !w.gone) { entity.worldEdits = entity.worldEdits.filter(e => e.id !== rl.id); entity.worldEdits.push({ ...w, q: rl.q, r: rl.r, at: hg.action }); console.log(`[${PEER_LABEL}] building wall ${rl.id} moved to (${rl.q},${rl.r})`); _autosave?.markDirty(); } } continue; }
     if (rl.owner === 'world') { if (rl.by === PEER_ID_STRING) { entity.worldEdits = entity.worldEdits.filter(e => e.id !== rl.id); entity.worldEdits.push({ id: rl.id, q: rl.q, r: rl.r, at: hg.action }); console.log(`[${PEER_LABEL}] ${rl.label || rl.id} moved to (${rl.q},${rl.r})`); } continue; }
     if (rl.owner !== PEER_ID_STRING) continue;
     const list = rl.kind === 'token' ? entity.tileTokens : rl.kind === 'trap' ? entity.traps : entity.obstacles;
@@ -6941,6 +7025,20 @@ async function doResolution() {
   for (const cb of channelsBroken) if (cb.owner === PEER_ID_STRING && entity.permanents.has(cb.effect_id) && !everyOutlasts(cb.effect_id)) { dropPermanent(cb.effect_id); console.log(`[${PEER_LABEL}] ${cb.effect_id} ${cb.why ? `dropped (${cb.why})` : 'channel broken (concentration lost)'}`); }
   // My Earth obstacles wear down under enemy Matter; at 0 hp they are gone.
   for (const h of obstacleHits) {
+    // A building wall (2026-12-01): the hitter records the hit; the one whose hit took its last hp records it gone.
+    if (h.dim) {
+      if (h.by === PEER_ID_STRING) {
+        const hid = wallHitId(h.id, hg.action, PEER_LABEL.slice(-10));
+        if (!entity.worldEdits.some(e => e.id === hid)) {
+          entity.worldEdits.push({ id: hid, d: h.amount, at: hg.action });
+          if (h.falls) { entity.worldEdits = entity.worldEdits.filter(e => e.id !== h.id); entity.worldEdits.push({ id: h.id, gone: true, at: hg.action }); }
+          console.log(`[${PEER_LABEL}] building wall: my hit −${h.amount} on ${h.id} at (${h.q},${h.r})${h.falls ? ' — it falls' : ''}`);
+          _autosave?.markDirty();
+        }
+      }
+      if (h.owner === PEER_ID_STRING && IS_HUMAN && !IS_COMPANION) broadcastUI(handMsg({ notice: `⌂ ${peersPublic.get(h.by)?.name || 'An enemy'} wears your wall at (${h.q},${h.r}) −${h.amount}${h.falls ? ' — it falls' : ''}` }));
+      continue;
+    }
     if (h.owner !== PEER_ID_STRING) continue;
     const ob = entity.obstacles.find(o => o.id === h.id);
     if (!ob) continue;
@@ -7730,16 +7828,31 @@ async function doResolution() {
       revealAround(far.q, far.r).catch(e => console.warn(`[${PEER_LABEL}] explore failed: ${e.message}`));
       tell(`a far place is explored around (${far.q},${far.r})`);
     }
+    // Walls (user ruling 2026-12-01, js/building-walls.js): the next arc of the ring rises and stands until destroyed —
+    // world edits, dimension state. A complete ring: the building does nothing until WALL_REBUILD turns later.
     if (entity.kind === 'character' && pw?.kind === 'walls') {
-      const tag = `bw:${entity.tile.q},${entity.tile.r}:`;
+      const bq = entity.tile.q, br = entity.tile.r, edits = liveWorldEdits();
       const occ = new Set([...livePeers()].filter(p => p && p.life > 0).map(p => `${p.tile_q},${p.tile_r}`));
-      occ.add(`${entity.tile.q},${entity.tile.r}`);
-      // Each turn adds an arc (they pile up — every arc lasts three turns); hexes already walled are skipped.
-      for (const p of livePeers()) { try { for (const o of JSON.parse(p?.obstacles_json || '[]')) occ.add(`${o.q},${o.r}`); } catch {} }
-      for (const o of entity.obstacles) occ.add(`${o.q},${o.r}`);
-      const arc = wallArc(MAP_SEED, entity.tile.q, entity.tile.r, hg.turn).filter(h => !occ.has(`${h.q},${h.r}`) && !isLabyrinthWallAt(MAP_SEED, h.q, h.r) && !buildingPowerAt(h.q, h.r));
-      arc.forEach((h, i) => entity.obstacles.push({ id: `${tag}${hg.turn}#${i}`, q: h.q, r: h.r, hp: 6, elem: 'elem_earth', wall: true, until_turn: hg.turn + 3, label: `${bb.source} wall` }));
-      if (arc.length) tell(`${arc.length} wall hexes rise 5 hexes away (for 3 turns)`);
+      occ.add(`${bq},${br}`);
+      const walledSet = new Set(buildingWalls(edits).map(o => `${o.q},${o.r}`));
+      for (const p of livePeers()) for (const o of parseJsonArr(p?.obstacles_json)) walledSet.add(`${o.q},${o.r}`);
+      for (const o of entity.obstacles) walledSet.add(`${o.q},${o.r}`);
+      const ring = wallRing(MAP_SEED, bq, br);
+      const hexesRise = (n) => n === 1 ? '1 wall hex rises' : `${n} wall hexes rise`;
+      const unbuildable = (h) => !hexWalkableAt(MAP_SEED, h.q, h.r) || isLabyrinthWallAt(MAP_SEED, h.q, h.r) || !!buildingPowerAt(h.q, h.r);
+      const done = wallDone(edits, bq, br);
+      const st = wallStep({ ring, walled: (h) => walledSet.has(`${h.q},${h.r}`), unbuildable, occupied: (h) => occ.has(`${h.q},${h.r}`), done, turn: hg.turn, rebuild: WALL_REBUILD });
+      if (st.kind === 'built') tell(st.whole ? 'the wall is already built — it stands whole; standing here rebuilds what falls' : `the wall is already built — it can be rebuilt from turn ${st.until}`);
+      else {
+        for (const h of st.raise) entity.worldEdits.push({ id: wallId(bq, br, h.slot, hg.turn), q: h.q, r: h.r, bq, br, slot: h.slot, hp: WALL_HP, elem: WALL_ELEM, wall: true, label: `${bb.source} wall`, owner: PEER_ID_STRING, side: ALLIANCE, turn: hg.turn, at: hg.action });
+        const buildable = ring.filter(h => !unbuildable(h)).length;
+        if (st.kind === 'complete') {
+          entity.worldEdits = entity.worldEdits.filter(e => e.id !== wallDoneId(bq, br));
+          entity.worldEdits.push({ id: wallDoneId(bq, br), turn: hg.turn, at: hg.action, label: bb.source });
+          tell(`${st.raise.length ? `${hexesRise(st.raise.length)} — ` : ''}the wall ring is complete (${buildable} hexes) — it stands until destroyed; it can be rebuilt from turn ${st.until}`);
+        } else tell(`${hexesRise(st.raise.length)} 5 hexes away — they stand until destroyed; ${st.left} of ${buildable} still to build`);
+        _autosave?.markDirty();
+      }
     }
   }
   if (wasAlive && entity.life <= 0) {
@@ -8103,8 +8216,18 @@ async function endTurn() {
   if (entity.classFlags) entity.classFlags.movedRounds = [];   // CR: guardian_reset
 
   hg.round = 0; hg.turn += 1;
-  // Building walls stand for three turns.
+  // Legacy building walls in my obstacles (before 2026-12-01 they stood three turns; new ones are world edits).
   entity.obstacles = entity.obstacles.filter(o => !o.until_turn || o.until_turn >= hg.turn);
+  // Building walls as this peer's ledger sees them (log only, when the count / hp changes): dimension state.
+  { const bw = buildingWalls(liveWorldEdits()), by = new Map();
+    for (const w of bw) by.set(`${w.bq},${w.br}`, (by.get(`${w.bq},${w.br}`) || 0) + 1);
+    const key = `${bw.length}:${bw.reduce((a, w) => a + w.hp, 0)}`;
+    if ((key !== _bwLogKey && (bw.length || _bwLogKey)) || (bw.length && hg.turn % 5 === 0)) {
+      _bwLogKey = key;
+      // what would stand if every other raiser left now: the ledger copies (world_ledger_json) and my own edits only
+      const kept = buildingWalls(worldLens(new Map([...[...peersPublic].filter(([id]) => id !== PEER_ID_STRING).map(([id, v]) => [id, { world_ledger_json: v?.world_ledger_json }]), [PEER_ID_STRING, { world_edits_json: JSON.stringify(entity.worldEdits || []), world_ledger_json: JSON.stringify(entity.worldLedger || []) }]])).edits).length;
+      console.log(`[${PEER_LABEL}] building walls: ${bw.length} standing on T${hg.turn} (${[...by].map(([k, v]) => `${v} round (${k})`).join(', ') || 'none'}; hp ${bw.reduce((a, w) => a + w.hp, 0)}; ${kept} kept by the ledger copies alone)`);
+    } }
   // Turn-scoped effect state (paper "until end of round") expires now.
   entity.elemPen = entity.elemPen.filter(x => x.until_turn >= hg.turn);
   entity.shieldElems = entity.shieldElems.filter(x => x.permanent || x.until_turn >= hg.turn);
@@ -8348,7 +8471,7 @@ async function banterFor(ids) {
     const place = DIM_NAME.replace(/^(Real|GenTest)-/, '').replace(/-/g, ' ');
     let ans = await askBanter(LLM, { units, place });
     // a random hero has no PROFILE_FILE: the device's own llm.json (profile dir) still holds the OCI route (2026-11-23)
-    const remote = remoteConfig(process.env, process.env.LLM_PROFILE_FILE || PROFILE_FILE || profilePath());
+    const remote = remoteConfig(ENV, ENV.LLM_PROFILE_FILE || PROFILE_FILE || profilePath());
     if ((!ans || ans.error) && remote?.url) ans = await askBanter({ ...LLM, url: String(remote.url).replace(/\/+$/, ''), key: remote.key || '', signer: remote.signer }, { units, place });
     if (!ans || ans.error) { console.log(`[${PEER_LABEL}] banter: no answer (${ans?.error || 'model off'}, ${ans?.ms ?? '?'} ms)`); return; }
     console.log(`[${PEER_LABEL}] banter: ${ans.lines.length} lines for ${units.length} units in ${ans.ms} ms`);
@@ -8428,7 +8551,7 @@ function llmApply() {
 // Builder ring wall (builder-ring.mjs, user 2026-11-23): walk out to the BUILDER_RING_RADIUS ring around (0,0) and
 // raise it one Barricade a turn on my own arc. Planning only — the resolver checks each Barricade as before.
 const BUILDER_CENTRE = (VILLAGE_ID && villageById(MAP_SEED, VILLAGE_ID)) || { q: 0, r: 0 };   // a village builder walls its village
-const BUILDER_RING = AI_ROLE === 'builder' ? ringHexes({ q: BUILDER_CENTRE.q, r: BUILDER_CENTRE.r }, Number(process.env.BUILDER_RING_RADIUS ?? 20)) : [];
+const BUILDER_RING = AI_ROLE === 'builder' ? ringHexes({ q: BUILDER_CENTRE.q, r: BUILDER_CENTRE.r }, Number(ENV.BUILDER_RING_RADIUS ?? 20)) : [];
 const BUILDER_HOME = homeIndex(UNIT_LABEL, BUILDER_RING.length);
 const ringSkip = new Set();   // sites I could not reach (walled off): the next one along
 let ringWalk = { site: '', at: '', still: 0, action: -1 };
@@ -8441,6 +8564,7 @@ function builderRingPlan() {
   if (!BUILDER_RING.length || entity.life <= 0) return null;
   const occ = new Set(livePeers().filter(p => p && p.life > 0 && p.peer_id !== PEER_ID_STRING).map(p => `${p.tile_q},${p.tile_r}`));
   const obs = new Set(livePeers().flatMap(p => { try { return JSON.parse(p?.obstacles_json || '[]').map(o => `${o.q},${o.r}`); } catch { return []; } }));
+  for (const o of buildingWalls(liveWorldEdits())) obs.add(`${o.q},${o.r}`);   // building walls (2026-12-01)
   const obstacleAtTile = (q, r) => obs.has(`${q},${r}`);
   const blocksStep = (q, r) => { const f = buildingFeatureAt(MAP_SEED, q, r); return !hexWalkableAt(MAP_SEED, q, r) || isLabyrinthWallAt(MAP_SEED, q, r) || !!(f && (f.kind === 'wall' || f.blocking)); };
   // Two builders never race for one site: a hex clearly nearer another live builder (by 2+) is its job, not mine.
@@ -8509,7 +8633,7 @@ const _tq = (p) => ({ q: p.tile_q, r: p.tile_r });
 // A WBC3 look pick (snapshot resources_id 'wbc3:<Race>/<Unit>', js/wbc3.js) gives its race instead; an unknown ref = the base's.
 const heroRaceOf = (p) => lookRaceOf(p?.resources_id) || data.characters[p?.character_id]?.race || '';
 // My look ref (snapshot resources_id): the profile pick, or — a hero shadow — the look of the hero it stands in for.
-function myLookId() { return profileChar?.resources?.id || process.env.SHADOW_RESOURCES_ID || (IS_HUMAN && !IS_COMPANION ? process.env.TEST_LOOK_ID || '' : '') || ''; }   // TEST_LOOK_ID: private tests only
+function myLookId() { return profileChar?.resources?.id || ENV.SHADOW_RESOURCES_ID || (IS_HUMAN && !IS_COMPANION ? ENV.TEST_LOOK_ID || '' : '') || ''; }   // TEST_LOOK_ID: private tests only
 function myLookRace() { return lookRaceOf(myLookId()) || data.characters[CHARACTER_ID]?.race || ''; }
 const MY_RACE = myLookRace();
 // JOIN-RACE (2026-12-01): the race my action records state (wbc3-catalog.mjs raceRecordFields) — a hero its own, a
@@ -8520,7 +8644,7 @@ function myRaceFields() {
   if (CHARACTER_ID && !NPC_DEF) return raceRecordFields({ hero: true, race: MY_RACE });
   if (!ownerPeerId) return {};
   const o = peersPublic.get(ownerPeerId);
-  return raceRecordFields({ ownerRace: o?.character_id && !o.npc_id ? heroRaceOf(o) : (process.env.OWNER_RACE ?? null) });
+  return raceRecordFields({ ownerRace: o?.character_id && !o.npc_id ? heroRaceOf(o) : (ENV.OWNER_RACE ?? null) });
 }
 const heroSnap = (p) => !!p && !!p.character_id && !p.owner_peer_id && !p.npc_id && !p.shadow_of && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && (!!p.human || isHumanAlliance(p.alliance));
 function myLedgerUnit() { return { peer_id: PEER_ID_STRING, world_edits_json: JSON.stringify(entity.worldEdits || []), world_ledger_json: JSON.stringify(entity.worldLedger || []) }; }
@@ -9156,12 +9280,12 @@ function trapSeekerPlan() {
 }
 // Test games (TRAP_SEEKER_TEST=1, private / swarm dimensions only): the first wanderer of a village I found counts as
 // walked home (no relationship bonus unless TRAP_SEEKER_TEST_REP), so its trap seeker lives there at once.
-const TRAP_SEEKER_TEST = process.env.TRAP_SEEKER_TEST === '1' && (DIM_PRIVATE || /^Swarm-/.test(DIM_NAME));
+const TRAP_SEEKER_TEST = ENV.TRAP_SEEKER_TEST === '1' && (DIM_PRIVATE || /^Swarm-/.test(DIM_NAME));
 function trapSeekerTestHome(v, edits) {
   const w = villageWanderers(MAP_SEED, v)[0];
   if (!w || edits.some(e => e.id === `vhome:${w.label}`) || (entity.worldEdits || []).some(e => e.id === `vhome:${w.label}`)) return;
   if (!Object.values(GAMEMODELS?.npcs || {}).some(n => n.rescued_from === w.npc)) return;
-  const e1 = { id: `vrec:${w.label}`, v: v.id, by_homeward: 1, at: hg.action }, e2 = { id: `vhome:${w.label}`, v: v.id, d: Math.max(-60, Math.min(60, Number(process.env.TRAP_SEEKER_TEST_REP) || 0)), turn: hg.turn, at: hg.action, test: 1 };   // TRAP_SEEKER_TEST_REP: a relationship bonus for the test (a welcome hero)
+  const e1 = { id: `vrec:${w.label}`, v: v.id, by_homeward: 1, at: hg.action }, e2 = { id: `vhome:${w.label}`, v: v.id, d: Math.max(-60, Math.min(60, Number(ENV.TRAP_SEEKER_TEST_REP) || 0)), turn: hg.turn, at: hg.action, test: 1 };   // TRAP_SEEKER_TEST_REP: a relationship bonus for the test (a welcome hero)
   entity.worldEdits.push(e1, e2); edits.push({ ...e1, by: PEER_ID_STRING }, { ...e2, by: PEER_ID_STRING });
   console.log(`[${PEER_LABEL}] trap seeker: test — ${w.name} counts as walked home to ${v.team}; it lives there as its trap seeker`);
 }
@@ -9173,7 +9297,7 @@ function trapSeekerTestHome(v, edits) {
 setTimeout(() => {
   if (!GAMEMODELS?.charges) return;
   const testDim = DIM_PRIVATE || /^Swarm-/.test(DIM_NAME);
-  let ids = testDim ? String((IS_HUMAN && !IS_COMPANION ? process.env.CHARGES_TEST : iAmWildMonster() ? process.env.CHARGES_TEST_MONSTERS : '') || '').split(',').map(x => x.trim()).filter(Boolean) : [];
+  let ids = testDim ? String((IS_HUMAN && !IS_COMPANION ? ENV.CHARGES_TEST : iAmWildMonster() ? ENV.CHARGES_TEST_MONSTERS : '') || '').split(',').map(x => x.trim()).filter(Boolean) : [];
   const natural = !ids.length && iAmWildMonster() && entity.life > 0 && !Object.keys(myCharges?.s || {}).length;
   if (natural) ids = monsterLoadout(Object.keys(chargeDefs()), chargeDefs(), `${MAP_SEED}:monster:${PEER_LABEL}`, sha256Hex, DEN_HOME ? MONSTER_DEN_ITEMS : MONSTER_WILD_ITEMS);
   for (const id of ids) { const d = chargeDefs()[id]; if (d) myCharges = buyCharge(myCharges, { id, ...d }); }
@@ -9276,13 +9400,13 @@ function agendaPlan() {
 // dimension) and keeps up to VILLAGE_ACTIVE of its units walking (village-life.mjs: residents + produced − gone, cap
 // 20), each where its home hex is on my map. A villager seen dead is gone for good (`vgone:<label>`); one that walked
 // back in (no hero near) comes out again later. Wanderers walk out when a hero comes within WANDERER_NEAR of their spot.
-const VILLAGE_NEAR = Number(process.env.VILLAGE_NEAR ?? 30);
-const VILLAGE_ACTIVE = Number(process.env.VILLAGE_ACTIVE ?? (IS_MOBILE ? 4 : 15));   // 2026-11-29: the whole 10-resident roster of a village (+ its engines at war / attacked) on the desktop
+const VILLAGE_NEAR = Number(ENV.VILLAGE_NEAR ?? 30);
+const VILLAGE_ACTIVE = Number(ENV.VILLAGE_ACTIVE ?? (IS_MOBILE ? 4 : 15));   // 2026-11-29: the whole 10-resident roster of a village (+ its engines at war / attacked) on the desktop
 // (VILLAGE_FIGHTERS is gone, 2026-11-29: a village has no fighters any more — everyone fights; an outpost's fighter is
 // one of its few ordinary units)
 const villageAtWar = new Map(), villageSiegeOut = new Map();   // gate guard + the 3 outside the wall + trader, builder, smith, wizard, mercenary + 2 guards (2026-11-24) + dragon, engineer (2026-11-25)
-const WANDERER_NEAR = Number(process.env.WANDERER_NEAR ?? 25);
-const VILLAGER_LEAVE = Number(process.env.VILLAGER_LEAVE ?? 40);
+const WANDERER_NEAR = Number(ENV.WANDERER_NEAR ?? 25);
+const VILLAGER_LEAVE = Number(ENV.VILLAGER_LEAVE ?? 40);
 const villageSpawning = new Set(), villageLogged = new Map();
 function villageSpawnerFor(at, radius) {
   const ids = [...livePeers().filter(p => heroSnap(p) && (p.peer_id === PEER_ID_STRING || isFresh(p)) && _hd(_tq(p), at) <= radius).map(p => p.peer_id)];
@@ -9291,7 +9415,7 @@ function villageSpawnerFor(at, radius) {
 }
 // The phone (2026-11-27, 700–900 MB): every villager is a whole peer.mjs worker in the app's one Node process, so all
 // villages and wanderers together keep at most VILLAGE_MAX_MOBILE out (desktop: separate processes, no cap).
-const VILLAGE_MAX_MOBILE = Number(process.env.VILLAGE_MAX_MOBILE ?? 5);
+const VILLAGE_MAX_MOBILE = Number(ENV.VILLAGE_MAX_MOBILE ?? 5);
 // A layout-2 village's posted engines (2 catapults + 1 ballista, user 2026-11-28 "I don't see the catapult and the
 // ballista" on the phone) walk out on the phone too — INSIDE VILLAGE_MAX_MOBILE (user 2026-11-28: "the catapults and
 // ballista should be in that count"), every worker counts the same.
@@ -9325,7 +9449,7 @@ function villageGoneMap(edits) {
 }
 function villageTick() {
   mark('villageTick');
-  if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.life <= 0 || !dimMap || selfStalled() || process.env.VILLAGES === '0') return;
+  if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.life <= 0 || !dimMap || selfStalled() || ENV.VILLAGES === '0') return;
   const me = { q: entity.tile.q, r: entity.tile.r };
   const peers = livePeers().filter(Boolean);
   const ledger = villageLedger(), edits = ledgerEdits(ledger);
@@ -9397,10 +9521,10 @@ function villageTick() {
 // called) and `vrde:` (over); a hero writes its own `vrj:` (joined) and `vraid:` (+10 when it survived the success);
 // any hero that sees it writes `dden:` (the den broken: its guardians fallen and a raider on it for one action). The
 // villagers read it from the ledger and march on their own peers (goal 'raid'). Nothing of it is in the state hash.
-const RAID_INT = (k) => /^\d+$/.test(process.env[k] || '') ? Number(process.env[k]) : undefined;
+const RAID_INT = (k) => /^\d+$/.test(ENV[k] || '') ? Number(ENV[k]) : undefined;
 // Test games only (private dimensions): quicker raids, any den counts as known.
 const RAID_OVER = DIM_PRIVATE ? { wait_turns: RAID_INT('RAID_WAIT_TURNS'), den_radius: RAID_INT('RAID_DEN_RADIUS'), cooldown_turns: RAID_INT('RAID_COOLDOWN_TURNS') } : {};
-const RAID_KNOWN_ANY = DIM_PRIVATE && process.env.RAID_KNOWN_ANY === '1';
+const RAID_KNOWN_ANY = DIM_PRIVATE && ENV.RAID_KNOWN_ANY === '1';
 const raidLogged = new Map(), raidAsked = new Set(), raidOnDen = new Map(), raidWhyLogged = new Map();
 const raidAlive = (id) => { const pid = String(id).startsWith('peer:') ? String(id) : `peer:${id}`; if (pid === PEER_ID_STRING) return entity.life > 0; const p = peersPublic.get(pid); return !!p && (p.life ?? 0) > 0; };
 const raidTargetWords = (t, from) => `${t.name}${t.kind === 'den' ? ` (${t.q},${t.r})` : ''}${from ? `, ${compassOf(from, t)}, ${walkWords(_hd(from, t), ROUND_SEC)}` : ''}`;
@@ -9590,7 +9714,7 @@ function dragonRoarCheck(v, peers, edits, gone) {
 // Test games (GAMEMODELS_TEST_NPC=<npc id>, private dimensions only — the GameModels editor's test): one unit of that
 // NPC ~6 hexes from the hero, a unit of the nearest village (its home: where it stands), label test_npc_<id>.
 function testNpcTick() {
-  const id = process.env.GAMEMODELS_TEST_NPC;
+  const id = ENV.GAMEMODELS_TEST_NPC;
   if (!id || !DIM_PRIVATE || !GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.life <= 0 || !dimMap) return;
   const label = `test_npc_${id.replace(/[^a-z0-9]+/gi, '_')}`;
   if (peersPublic.has(`peer:${label}`) || companions.some(c => c.label === label) || villageSpawning.has(label)) return;
@@ -9608,10 +9732,10 @@ function testNpcTick() {
 // Test games (GAMEMODELS_TEST_FOLLOWER=<npc id>, private dimensions only): that unit follows me from the start, as
 // if bought (a siege engine of the engineer's) — once per game.
 function testFollowerTick() {
-  let id = process.env.GAMEMODELS_TEST_FOLLOWER;
+  let id = ENV.GAMEMODELS_TEST_FOLLOWER;
   if (!id || testFollowerTick.done || !(DIM_PRIVATE || /^Swarm-/.test(DIM_NAME)) || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.life <= 0 || !dimMap || !GAMEMODELS) return;
   // a swarm (2026-11-30): only a share of the heroes (GAMEMODELS_TEST_FOLLOWER_P, by my label) gets the test follower
-  const share = Number(process.env.GAMEMODELS_TEST_FOLLOWER_P ?? 1);
+  const share = Number(ENV.GAMEMODELS_TEST_FOLLOWER_P ?? 1);
   if (share < 1 && parseInt(sha256Hex(`tfollow:${PEER_LABEL}`).slice(0, 8), 16) / 0xffffffff >= share) { testFollowerTick.done = true; return; }
   const v = villagesNear(MAP_SEED, entity.tile.q, entity.tile.r, 400)[0];
   if (!v) return;
@@ -10405,12 +10529,12 @@ async function parleyHello(p) {
 // PARLEY_LLM=0 = templates only. A host that failed rests a minute.
 let _parleyCfgs = null;
 async function parleyLlmConfigs() {
-  if (process.env.PARLEY_LLM === '0') return [];
+  if (ENV.PARLEY_LLM === '0') return [];
   if (_parleyCfgs) return _parleyCfgs;
   const out = [];
   try {
     const { genConfig } = await import('./effect-gen.mjs');
-    const big = genConfig(process.env, { file: path.join(path.dirname(process.env.LLM_PROFILE_FILE || PROFILE_FILE || profilePath()), 'llm.json') });
+    const big = genConfig(ENV, { file: path.join(path.dirname(ENV.LLM_PROFILE_FILE || PROFILE_FILE || profilePath()), 'llm.json') });
     const local = (u) => /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(u);
     if (big.url) out.push({ url: big.url, key: big.key, signer: big.signer, model: big.model, ms: local(big.url) ? 25_000 : 45_000, tag: local(big.url) ? '8B' : '8B (remote)' });
     if (big.fallback?.url) out.push({ url: big.fallback.url, key: big.fallback.key, signer: big.signer, model: big.model, ms: 45_000, tag: '8B (remote)' });
@@ -11158,7 +11282,8 @@ async function npcPlanRules() {
   if (entity.monsterState === 'sleeping') {
     const hereH = { tile_q: entity.tile.q, tile_r: entity.tile.r };
     const trigger = livePeers().some(p => p && isHumanAlliance(p.alliance) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && hexDistance(hereH, p) <= 2 && !CS.anyChargeUsed(csOf(p), 'threat', hg.turn) && !snapInvisible(p))
-      || (!!DEN_HOME && npcEnemies().some(p => Number.isInteger(p.tile_q) && hexDistance(hereH, p) <= 2));   // a den guardian: any enemy (R5)
+      || (!!DEN_HOME && npcEnemies().some(p => Number.isInteger(p.tile_q) && hexDistance(hereH, p) <= 2))   // a den guardian: any enemy (R5)
+      || (!!ENV.TEST_MODE && Number(ENV.TEST_MONSTERS_AWAKE_TURN) >= 0 && ENV.TEST_MONSTERS_AWAKE_TURN !== '' && hg.turn >= Number(ENV.TEST_MONSTERS_AWAKE_TURN));   // private tests: wake on turn N (building walls test)
     if (trigger) entity.monsterState = 'awake';
     else { queued = ['EMPTY']; queuedSkills = []; queuedExtra = null; target = null; return; }
   }
@@ -11392,7 +11517,7 @@ function inboxApply(env) {
 // with `evt_peek` {for_peer, req_id, cards, hand_count} that only the requester's UI shows (popup). Nothing
 // here enters the resolver or the state hash. Resolves with {peer_id, name, cards, hand_count} or null (timeout).
 // req_id → { resolve, timer }; a hoisted accessor so an envelope arriving during startup never meets a TDZ const.
-function handRequestsMap() { return (globalThis.__chaosHandRequests ||= new Map()); }
+function handRequestsMap() { return (globalThis[`__chaosHandRequests${UNIT_KEY}`] ||= new Map()); }   // per unit: hosted copies share globalThis
 function requestHand(peerId, { n = null, why = 'peek', timeoutMs = 8000 } = {}) {
   const req_id = `${PEER_ID_STRING.slice(-8)}:${hg.action}:${randomBytes(4).toString('hex')}`;
   return new Promise((resolve) => {
@@ -11700,12 +11825,12 @@ const activeVisionGrants = () => { for (let i = visionGrants.length - 1; i >= 0;
 // Peer snapshots arrive over the bus (every peer republishes within 15s, the
 // relay replays the last two minutes on subscribe), Gun and the optional
 // discovery mirror — all land in peersPublic. Wait briefly for the first one.
-const JOIN_SYNC_WAIT_MS = Number(process.env.JOIN_SYNC_WAIT_MS || 6000);
-const JOIN_SYNC_SETTLE_MS = Number(process.env.JOIN_SYNC_SETTLE_MS || 1500);
+const JOIN_SYNC_WAIT_MS = Number(ENV.JOIN_SYNC_WAIT_MS || 6000);
+const JOIN_SYNC_SETTLE_MS = Number(ENV.JOIN_SYNC_SETTLE_MS || 1500);
 // The last known clock the launcher hands me (merge-order.mjs lastKnownClock of the newest Door clocks + the local
 // TMJ save; spawnCompanion passes the spawner's own action): START_ACTION, or START_TURN (+ START_ROUND).
-const START_CLOCK_ENV = (process.env.START_ACTION ?? '') !== '' ? { action: Number(process.env.START_ACTION), source: process.env.START_CLOCK_SRC || 'START_ACTION' }
-  : (process.env.START_TURN ?? '') !== '' ? { turn: Number(process.env.START_TURN), round: Number(process.env.START_ROUND || 0), source: process.env.START_CLOCK_SRC || 'START_TURN' } : null;
+const START_CLOCK_ENV = (ENV.START_ACTION ?? '') !== '' ? { action: Number(ENV.START_ACTION), source: ENV.START_CLOCK_SRC || 'START_ACTION' }
+  : (ENV.START_TURN ?? '') !== '' ? { turn: Number(ENV.START_TURN), round: Number(ENV.START_ROUND || 0), source: ENV.START_CLOCK_SRC || 'START_TURN' } : null;
 let joinedClock = false;        // join sync adopted the mesh clock → the startup enterPhase must not shift it again
 let joinAbstainAction = -1;     // the action we joined in the middle of (reveal / resolution): not resolved here
 // The no-damage zones laid earlier this turn by actions we did not resolve (Swarm-0544 T4.R3) — from the
@@ -11735,7 +11860,7 @@ async function syncClockFromMesh() {
   // round and turn"): a fresh live node that is not a wild monster → its clock (below). Nobody, or only monsters
   // / stale snapshots → the last known state (START_ACTION from the launcher = newest Door clock / local save;
   // the RESTORE_FROM_TMJ save's meta) or the live monsters' action, whichever is further, entered in planning.
-  const known = lastKnownClock([START_CLOCK_ENV, saveClockCand(_restoredTmj?.meta, process.env.RESTORE_FROM_TMJ)], { roundsPerTurn: ROUNDS_PER_TURN });
+  const known = lastKnownClock([START_CLOCK_ENV, saveClockCand(_restoredTmj?.meta, ENV.RESTORE_FROM_TMJ)], { roundsPerTurn: ROUNDS_PER_TURN });
   const pick = pickStartClock(others, known, { roundsPerTurn: ROUNDS_PER_TURN });
   if (pick.source !== 'live') {
     const why = others.length ? `only ${others.length} monster / stale peer(s) heard, none further` : `no live peers heard in ${JOIN_SYNC_WAIT_MS}ms`;
@@ -12007,7 +12132,7 @@ function buildDoor(now) {
     clock: { turn: hg.turn, round: hg.round, action: hg.action, rounds_per_turn: ROUNDS_PER_TURN, round_seconds: ROUND_SEC, phase: currentPhase, phase_ends_at: phaseEndsAt, at: now },
     // profile_char_id (+ team) let a launcher refuse to clone a profile character that is still alive here;
     // owner_peer_id keeps summons out of a quiet join's regenerated monsters (user rulings 2026-11-15).
-    profile_char_id: profileChar ? PROFILE_CHAR_ID : (process.env.SHADOW_PROFILE_CHAR_ID || ''), team_name: PROFILE_TEAM,
+    profile_char_id: profileChar ? PROFILE_CHAR_ID : (ENV.SHADOW_PROFILE_CHAR_ID || ''), team_name: PROFILE_TEAM,
     // Hero shadows (rule_hero_shadow): a shadow's hero and, once it fell, who killed it with which card — the
     // player's device settles its profile from these (join-plan.mjs resolveShadows, game/shadow-settle.mjs).
     shadow_of: SHADOW_OF, standin_of: STANDIN_OF, ...(shadowDeath ? { shadow_death: shadowDeath } : {}),
@@ -12057,7 +12182,7 @@ async function publishDoor() {
       `ActiveDimensions/${DIM_NAME}/rules_snapshot_commit`,
     ]);
     if (r.pushed) {
-      const uiPort = process.env.UI_PORT || 7357;
+      const uiPort = ENV.UI_PORT || 7357;
       const localUrl = `http://127.0.0.1:${uiPort}/commit/${r.commit}`;
       const explorerUrl = r.explorerUrl || null;
       const treeUrl = r.treeUrl || null;
@@ -12151,8 +12276,8 @@ const uiHttp = http.createServer(async (req, res) => {
     // and [CODES], which arrive as %20 / %5B and never matched the files.
     let u;
     try { u = decodeURIComponent((req.url || '/').split('?')[0]); } catch { res.writeHead(400); res.end(); return; }
-    const ASSETS_DIR = process.env.CHAOSD6_ASSETS_DIR || '';
-    const USER_DATA_DIR = process.env.CHAOSD6_USER_DATA_DIR || '';
+    const ASSETS_DIR = ENV.CHAOSD6_ASSETS_DIR || '';
+    const USER_DATA_DIR = ENV.CHAOSD6_USER_DATA_DIR || '';
     // The village catalog = the one THIS peer loaded (b9 2026-11-25, phone: "no villages"): the OCI pack may lack it or hold
     // another build, and a browser drawing other villages than its resolver plays is a silent mismatch.
     if (u === '/assets/gamemodels/catalog.json' && GAMEMODELS) {
@@ -12192,7 +12317,7 @@ const uiHttp = http.createServer(async (req, res) => {
 // AssetBootstrap.gd downloads from. One fetch per file (concurrent requests
 // share it); a miss is remembered for 10 min so a file the pack lacks isn't re-asked on every frame, yet a pack
 // republished while the app runs heals without a restart (2026-11-27: 472 NPC sheets were missing from the pack).
-const PACK_BASE = process.env.CHAOSD6_PACK_BASE || 'https://92-5-138-121.sslip.io/pack';
+const PACK_BASE = ENV.CHAOSD6_PACK_BASE || 'https://92-5-138-121.sslip.io/pack';
 const packInFlight = new Map();
 const packMisses = new Map();   // rel → time of the 404
 const PACK_MISS_MS = 10 * 60_000;
@@ -12220,16 +12345,24 @@ function fetchPackAsset(root, rel) {
 const wss = new WebSocketServer({ server: uiHttp });
 // The phone's way back to the start menu after a Dimension Out (leaveDimension; nodejs-mobile can't restart Node):
 // close everything this peer listens on / dials so mobile-entry.mjs can clear my timers and run the menu again on
-// the same port. Desktop never calls it (the process exits).
-globalThis.__chaosPeerStop = async () => {
+// the same port. Desktop never calls it (the process exits). Hosted (unit-host.mjs): the host calls it when this unit
+// exits or is removed — then my companions and my Gun folder go too.
+const peerStop = async () => {
   try { for (const c of wss.clients) c.terminate(); wss.close(); } catch {}
   try { uiHttp.closeAllConnections?.(); await new Promise(r => uiHttp.close(() => r())); } catch {}
   try { gunHttp?.closeAllConnections?.(); gunHttp?.close(); } catch {}
   try { bus?.close?.(); } catch {}
   try { await _autosave?.stop?.(); } catch {}
   try { await libp2p.stop(); } catch {}
+  if (UNIT_HOST) {
+    for (const c of companions) { try { c.proc.kill(); } catch {} }
+    wipeGunDir();
+    console.log(`[${PEER_LABEL}] stopped in the unit host`);
+    return;
+  }
   console.log(`[${PEER_LABEL}] stopped in-process (Dimension Out) — the menu takes the port back`);
 };
+if (UNIT_HOST) UNIT_HOST.register(UNIT_KEY, { stop: peerStop }); else globalThis.__chaosPeerStop = peerStop;
 wss.on('connection', (ws) => {
   uiClients.add(ws);
   ws.send(JSON.stringify({ kind: 'hello', peer_id: PEER_ID_STRING, alliance: entity.alliance, entity, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), dimension: DIM_NAME, door: DOOR_ID, turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN, phase: currentPhase, phase_ends_in: Math.max(0, phaseEndsAt - Date.now()), peers: peersForUI(), map: mapSummary(), class_texts: Object.fromEntries([...Object.keys(data.classes).map(id => [id, data.classes[id]?.data?.text || '']), ...clPeer.store.ready().map(p => [p.ref.id, p.shape.text])]), class_colours: Object.fromEntries([...Object.keys(data.classes), ...clPeer.store.ready().map(p => p.ref.id)].map(id => [id, classColours(id)])), class_ui: Object.fromEntries([...Object.keys(data.classes), ...clPeer.store.ready().map(p => p.ref.id)].map(id => [id, classUiOf(id)])), class_state: classStateForUI(), queued_class_ability: queuedClassAbility, effect_ui: effectUiMap(), skill_ui: skillUiMap(), building_skills: [...SK_BUILDING_SKILLS] }));
@@ -12557,7 +12690,7 @@ if (_restoredTmj) {
 // writes `data/dimensions/<dim_id>/map_autosave.tmj` every AUTOSAVE_INTERVAL_MS
 // (default 60 s) when the state is dirty. On shutdown it renames the
 // autosave file to `map_hard.tmj` so the launcher's restore list can show it.
-const AUTOSAVE_INTERVAL_MS = Number(process.env.AUTOSAVE_INTERVAL_MS || 60_000);
+const AUTOSAVE_INTERVAL_MS = Number(ENV.AUTOSAVE_INTERVAL_MS || 60_000);
 const getSnapshot = () => ({
   seed: MAP_SEED,
   bounds: dimMap.bounds(),
@@ -12585,7 +12718,7 @@ const getSnapshot = () => ({
 // summon or a monster writing last made "me" a creature.
 if (IS_HUMAN && !IS_COMPANION) try {
   _autosave = autosaveStart({ dimensionId: DIM_ID, dimensionName: DIM_NAME, mapSeed: MAP_SEED, intervalMs: AUTOSAVE_INTERVAL_MS, getSnapshot,
-    privateGame: DIM_PRIVATE ? { mode: process.env.TEST_MODE || 'test' } : null });   // private.json: "test" in Load old Dimension
+    privateGame: DIM_PRIVATE ? { mode: ENV.TEST_MODE || 'test' } : null });   // private.json: "test" in Load old Dimension
   console.log(`[${PEER_LABEL}] autosave: every ${AUTOSAVE_INTERVAL_MS}ms → ${_autosave.path}`);
 } catch (e) { console.warn(`[${PEER_LABEL}] autosave disabled: ${e.message}`); }
 
@@ -12603,11 +12736,14 @@ async function _gracefulShutdown(sig) {
   try { await _autosave?.stop(); } catch {}
   for (const c of companions) { try { c.proc.kill(); } catch {} }
   try { await libp2p.stop(); } catch {}
-  process.exit(0);
+  peerExit(0);
 }
-process.on('SIGINT',  () => { _gracefulShutdown('SIGINT').catch(() => process.exit(1)); });
-process.on('SIGTERM', () => { _gracefulShutdown('SIGTERM').catch(() => process.exit(1)); });
-process.on('beforeExit', () => { try { _autosave?.hardSave(); } catch {} });
+// (hosted: the host's signal handler stops every unit through peerStop)
+if (!UNIT_HOST) {
+  process.on('SIGINT',  () => { _gracefulShutdown('SIGINT').catch(() => peerExit(1)); });
+  process.on('SIGTERM', () => { _gracefulShutdown('SIGTERM').catch(() => peerExit(1)); });
+  process.on('beforeExit', () => { try { _autosave?.hardSave(); } catch {} });
+}
 
 // S6: every declaration above has run — the timers may reach all of it now.
 moduleReady = true;

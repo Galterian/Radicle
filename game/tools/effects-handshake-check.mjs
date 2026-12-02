@@ -452,7 +452,7 @@ function world(stats, tiles, sides) {
   // spawnCompanion must keep passing the owner's env: `...process.env` first, and no reset of the refusal knobs.
   const peerSrc = fs.readFileSync(new URL('../peer.mjs', import.meta.url), 'utf8');
   const envBlock = (peerSrc.match(/async function spawnCompanion\([\s\S]*?const env = \{([\s\S]*?)\n  \};/) || [])[1] || '';
-  yes('RF: spawnCompanion env starts with ...process.env', /^\s*\.\.\.process\.env,/.test(envBlock));
+  yes('RF: spawnCompanion env starts with ...ENV (the unit env; process.env standalone)', /^\s*\.\.\.ENV,/.test(envBlock));
   eq('RF: spawnCompanion env does not reset FX/SK/CL_ACCEPT, FOREIGN_REFUSERS/ORDER, PEER_LABEL pattern ok',
     [/\b(FX|SK|CL)_ACCEPT\s*:/.test(envBlock), /FOREIGN_(REFUSERS|ORDER)\s*:/.test(envBlock), /OWNER_PEER_ID: wild \? '' : PEER_ID_STRING/.test(envBlock), /PEER_ID_STRING\s*=\s*`peer:\$\{PEER_LABEL\}`/.test(peerSrc)], [false, false, true, true]);
 }

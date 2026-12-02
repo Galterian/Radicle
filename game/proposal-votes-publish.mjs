@@ -19,6 +19,7 @@
 // Afterwards collectAll() (desktop: git CLI here; phone: engine 'iso' from proposal-votes.mjs after the bridge publish): every votes/* branch in the local Radicle storage of the three def repos
 // (author votes dropped) + my local votes → <profile dir>/proposal_votes.collected.json (ruling 4 review flag).
 // Test hooks: remoteUrlFor(rid, nid) (e.g. a bare repo path), radSync: false, bridgeFile, storageDirFor(rid).
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -34,14 +35,14 @@ import { PROFILES_RID, OCI_NID as PROFILES_DELEGATE_NID } from './profile-sync.m
 
 const ridBare = (rid) => String(rid).replace(/^rad:/, '');
 export const defaultRemoteUrl = (rid, nid) => `rad://${ridBare(rid)}${nid ? `/${nid}` : ''}`;
-const radHome = () => process.env.RAD_HOME || path.join(os.homedir(), '.radicle');
+const radHome = () => ENV.RAD_HOME || path.join(os.homedir(), '.radicle');
 export const defaultStorageDir = (rid) => path.join(radHome(), 'storage', ridBare(rid));
 // The phone's in-app node keeps its storage next to its bridge.json (RadicleBoot.gd; gm-proposals.mjs gmStorageDir).
-export const phoneStorageDir = (rid, bridgeFile = process.env.CHAOSD6_RADICLE_BRIDGE || '') =>
+export const phoneStorageDir = (rid, bridgeFile = ENV.CHAOSD6_RADICLE_BRIDGE || '') =>
   (bridgeFile ? path.join(path.dirname(bridgeFile), 'storage', ridBare(rid)) : defaultStorageDir(rid));
 
 function toolEnv() {
-  const env = { ...process.env };
+  const env = { ...ENV };
   const radBin = path.join(os.homedir(), '.radicle', 'bin');
   if (fs.existsSync(radBin) && !String(env.PATH || '').includes(radBin)) env.PATH = `${radBin}${path.delimiter}${env.PATH || ''}`;
   // `wsl -- bash` shells skip ~/.bashrc → no SSH_AUTH_SOCK; the user's agent socket lives in ~/.ssh/agent.sock.
@@ -60,7 +61,7 @@ export function radNid(env = toolEnv()) {
 }
 
 /** bridge.json of the phone's in-app node when it can publish votes, else { error }. */
-export function readVotesBridge(file = process.env.CHAOSD6_RADICLE_BRIDGE || '') {
+export function readVotesBridge(file = ENV.CHAOSD6_RADICLE_BRIDGE || '') {
   let b;
   try { b = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { error: 'phone Radicle node not running (no bridge.json)' }; }
   if (!b?.port || !b?.token) return { error: 'phone Radicle bridge.json incomplete' };
@@ -110,8 +111,8 @@ async function publishRepoBridge({ rid, votes, me, bridgeFile, fetchImpl = globa
   finally { clearTimeout(t); }
 }
 
-export async function publishAll({ profileFile = '', nid = null, via = process.env.CHAOSD6_MOBILE === '1' ? 'bridge' : 'git', remoteUrlFor = defaultRemoteUrl,
-  radSync = true, bridgeFile = process.env.CHAOSD6_RADICLE_BRIDGE || '', fetchImpl = globalThis.fetch, now = () => new Date() } = {}) {
+export async function publishAll({ profileFile = '', nid = null, via = ENV.CHAOSD6_MOBILE === '1' ? 'bridge' : 'git', remoteUrlFor = defaultRemoteUrl,
+  radSync = true, bridgeFile = ENV.CHAOSD6_RADICLE_BRIDGE || '', fetchImpl = globalThis.fetch, now = () => new Date() } = {}) {
   const env = toolEnv();
   const me = voterIdentity(profileFile, '', { create: false });
   const status = loadPublishStatus(publishFile(profileFile));
@@ -186,7 +187,7 @@ const verSummary = (ver) => ({ available: ver.available, teams: ver.teams, verif
 // cache / a stale one: the local storage, exactly as with the flag off. Unset / anything else: off.
 export const SEED_OWNERS_FILE = 'team_owners.seed.json';
 export const SEED_OWNERS_MAX_AGE_MS = 6 * 3600_000;
-export const ratingsOwnersFrom = () => (String(process.env.CHAOSD6_RATINGS_OWNERS || '').trim().toLowerCase() === 'oci' ? 'oci' : 'local');
+export const ratingsOwnersFrom = () => (String(ENV.CHAOSD6_RATINGS_OWNERS || '').trim().toLowerCase() === 'oci' ? 'oci' : 'local');
 export const seedOwnersFile = (profileFile = '') => path.join(votesDir(profileFile), SEED_OWNERS_FILE);
 /** The cached seed owner list: Map(<branch team> -> Set(ids)), or null (none / stale / unreadable). */
 export function loadSeedOwners(profileFile = '', now = new Date()) {
@@ -234,7 +235,7 @@ const SIG_PREFIX = 'ed25519:';                                                  
 const trailersOf = (msg) => Object.fromEntries(String(msg || '').split('\n').map(l => /^([A-Za-z0-9-]+): (.+)$/.exec(l.trim())).filter(Boolean).map(m => [m[1], m[2]]));
 const ridKey = (rid) => `rad:${ridBare(rid)}`;
 const KIND_OF_RID = () => Object.fromEntries(Object.entries(DEFAULT_RIDS).map(([k, r]) => [ridKey(r), k]));
-export const defaultProfilesDelegate = () => process.env.PROFILES_NAMESPACE || PROFILES_DELEGATE_NID;
+export const defaultProfilesDelegate = () => ENV.PROFILES_NAMESPACE || PROFILES_DELEGATE_NID;
 
 /** = editor-publish.mjs verifyDefinitionSignature, given the content sha256 (hex) instead of the def. */
 export function verifyShaSignature(sha, signature, authorId) {

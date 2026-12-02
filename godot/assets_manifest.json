@@ -1,6 +1,6 @@
 {
-  "generated": "2026-12-01T13:30:18.492Z",
-  "total_bytes": 631779382,
+  "generated": "2026-12-02T03:48:57.745Z",
+  "total_bytes": 631779376,
   "count": 4154,
   "missing": 0,
   "entries": [
@@ -20396,7 +20396,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_awake.json",
-      "size": 26991,
+      "size": 26985,
       "src": "code"
     },
     {

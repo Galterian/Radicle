@@ -23,24 +23,25 @@
 //   const profile = await ps.pull();          // null for a brand-new player
 //   await ps.save({ ...profile, name: 'X' });  // → { pushed: true, oid }
 
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateIdentity, idFromPrivateKeyPem, profileRef, signPush, AUTH_HEADER } from './profile-auth.mjs';
 
-const SEED_HOST = process.env.RADICLE_SEED_HOST || '92-5-138-121.sslip.io';
+const SEED_HOST = ENV.RADICLE_SEED_HOST || '92-5-138-121.sslip.io';
 // Deployed by infra/oci/profiles-setup.sh (2026-11-13): chaosD6-Profiles and its sole delegate, the OCI node.
-export const PROFILES_RID = process.env.RADICLE_PROFILES_RID || 'rad:z4Y11mZyhHRbkHMGN98w5gPwTWTFH';
+export const PROFILES_RID = ENV.RADICLE_PROFILES_RID || 'rad:z4Y11mZyhHRbkHMGN98w5gPwTWTFH';
 export const OCI_NID = 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
 const ZERO = '0000000000000000000000000000000000000000';
 const FILE = 'profile.json';
 
 export const DEFAULTS = {
-  readUrl: process.env.PROFILES_READ_URL || (PROFILES_RID ? `https://${SEED_HOST}/${PROFILES_RID.replace(/^rad:/, '')}.git` : ''),
-  pushUrl: process.env.PROFILES_PUSH_URL || `https://${SEED_HOST}/profiles-push`,
+  readUrl: ENV.PROFILES_READ_URL || (PROFILES_RID ? `https://${SEED_HOST}/${PROFILES_RID.replace(/^rad:/, '')}.git` : ''),
+  pushUrl: ENV.PROFILES_PUSH_URL || `https://${SEED_HOST}/profiles-push`,
   // NID of the delegate (the OCI node) whose namespace holds the branches.
   // Empty = the read URL serves refs/heads/profiles/* directly (local tests,
   // or the push service's own fallback read path).
-  namespace: process.env.PROFILES_NAMESPACE ?? (process.env.PROFILES_READ_URL ? '' : OCI_NID),
+  namespace: ENV.PROFILES_NAMESPACE ?? (ENV.PROFILES_READ_URL ? '' : OCI_NID),
 };
 
 // A TLS-intercepting proxy (Zscaler on the dev PC) re-signs https: PROFILES_CA_FILE (PEM, added to Node's
@@ -50,7 +51,7 @@ export const DEFAULTS = {
 let caDone = false;
 export async function extraCa(dir) {
   if (caDone) return;
-  const f = process.env.PROFILES_CA_FILE || (dir ? path.join(dir, 'extra-ca.pem') : '');
+  const f = ENV.PROFILES_CA_FILE || (dir ? path.join(dir, 'extra-ca.pem') : '');
   if (!f || !fs.existsSync(f)) return;
   caDone = true;
   const [{ default: https }, { default: tls }] = await Promise.all([import('node:https'), import('node:tls')]);
@@ -96,7 +97,7 @@ export function loadIdentity(dir) {
 // promotion doesn't show up in time the HTTPS push of that same commit is the fallback and both can land.
 // CHAOSD6_RADICLE_BRIDGE = <RAD_HOME>/bridge.json ({ port, token }), written by the node while it runs.
 
-const BRIDGE_WAIT_MS = Number(process.env.PROFILES_BRIDGE_WAIT_MS || 15000);
+const BRIDGE_WAIT_MS = Number(ENV.PROFILES_BRIDGE_WAIT_MS || 15000);
 
 function readBridge(file) {
   if (!file) return null;
@@ -124,8 +125,8 @@ const httpReason = (e) => e?.data?.statusMessage || e?.data?.reason || e?.messag
  * team profile; each branch gets its own shallow gitdir + pending file under `dir` (`name` keys them).
  */
 export async function openProfileStore({ dir, readUrl = DEFAULTS.readUrl, pushUrl = DEFAULTS.pushUrl, namespace, ref: wantRef = null, name = null, log = () => {},
-  bridgeFile = process.env.CHAOSD6_RADICLE_BRIDGE || '', rid = PROFILES_RID,
-  seedNid = process.env.CHAOSD6_OCI_SEED_NID || process.env.OCI_SEED_NID || OCI_NID } = {}) {   // the seed this node syncs with (OCI_NID stays the delegate)
+  bridgeFile = ENV.CHAOSD6_RADICLE_BRIDGE || '', rid = PROFILES_RID,
+  seedNid = ENV.CHAOSD6_OCI_SEED_NID || ENV.OCI_SEED_NID || OCI_NID } = {}) {   // the seed this node syncs with (OCI_NID stays the delegate)
   namespace ??= readUrl === DEFAULTS.readUrl ? DEFAULTS.namespace : '';   // the delegate namespace belongs to the seed URL
   if (!dir) throw new Error('openProfileStore: dir required');
   if (!readUrl) throw new Error('openProfileStore: no read URL (set RADICLE_PROFILES_RID or PROFILES_READ_URL)');
@@ -285,7 +286,7 @@ export async function teamOwnersFromSeed({ dir, readUrl = DEFAULTS.readUrl, name
       if (!have) await git.fetch({ fs, http, gitdir, remote: 'origin', remoteRef: `${prefix}${team}`, ref: `teams/${team}`, singleBranch: true, depth: 1, tags: false });
       const { blob } = await git.readBlob({ fs, gitdir, oid, filepath: FILE });
       out.set(team, new Set(ownerIds(JSON.parse(Buffer.from(blob).toString('utf8')))));
-    } catch (e) { if (process.env.PROFILE_SYNC_DEBUG) console.error('teamOwnersFromSeed', team, e.message); }   // unreadable: no owners
+    } catch (e) { if (ENV.PROFILE_SYNC_DEBUG) console.error('teamOwnersFromSeed', team, e.message); }   // unreadable: no owners
   }
   return out;
 }
@@ -316,7 +317,7 @@ export async function listDeviceBranches({ dir, readUrl = DEFAULTS.readUrl, name
       if (!have) await git.fetch({ fs, http, gitdir, remote: 'origin', remoteRef: ref, ref: id, singleBranch: true, depth: 1, tags: false });
       const { blob } = await git.readBlob({ fs, gitdir, oid, filepath: FILE });
       out.push({ id, oid, profile: JSON.parse(Buffer.from(blob).toString('utf8')) });
-    } catch (e) { if (process.env.PROFILE_SYNC_DEBUG) console.error('listDeviceBranches', id, e.message); }   // unreadable: not a request
+    } catch (e) { if (ENV.PROFILE_SYNC_DEBUG) console.error('listDeviceBranches', id, e.message); }   // unreadable: not a request
   }
   return out;
 }

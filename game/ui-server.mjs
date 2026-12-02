@@ -385,6 +385,41 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
       console.log(`[launcher] TEST_NEAR_VILLAGE: the roster starts by ${v.team} (${v.race_name}) at (${v.q},${v.r}) — player-1 at (${roster[0].tile.q},${roster[0].tile.r})`);
     } else console.warn('[launcher] TEST_NEAR_VILLAGE: no village catalog (assets/gamemodels/catalog.json) — normal start');
   }
+  // TEST_WALLS_BUILDING=1 (test modes and Swarm-* dimensions only; building walls 2026-12-01): player-1 starts ON the
+  // nearest walls building (power { kind: 'walls' }) to its start, ally-1 next to it, the foes TEST_WALLS_FOES_AT
+  // (default 22) hexes out.
+  if ((test || /^Swarm-/.test(DIM_NAME)) && process.env.TEST_WALLS_BUILDING === '1') {
+    try {
+      const seed = MAP_SEED;
+      villageNearSpawn(seed);   // the village catalog changes featureAt
+      const { setFeatureCatalog } = await import('./js/features.js');
+      const { setBigFeatureCatalog } = await import('./js/bigfeature.js');
+      const { buildingBonusAt, wallRing } = await import('./js/building-bonus.js');
+      const { hexWalkableAt } = await import('./join-plan.mjs');
+      for (const [rel, set] of [['features/feature_table.json', setFeatureCatalog], ['terrain_bigfeatures/bigfeature_table.json', setBigFeatureCatalog]]) set(JSON.parse(fsSync.readFileSync(path.resolve(__dirname, '..', 'assets', rel), 'utf8')));
+      const c0 = roster[0].tile;
+      let best = null;
+      for (let d = 0; d <= 80 && !best; d++) for (let dq = -d; dq <= d && !best; dq++) for (let dr = Math.max(-d, -dq - d); dr <= Math.min(d, -dq + d) && !best; dr++) {
+        if (Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)) !== d) continue;
+        const q = c0.q + dq, r = c0.r + dr;
+        const b = buildingBonusAt(seed, q, r);
+        if (b?.kind !== 'building' || b.bonus.power?.kind !== 'walls') continue;
+        const ok = wallRing(seed, q, r).filter(h => hexWalkableAt(seed, h.q, h.r)).length;
+        if (ok >= 24) best = { q, r, source: b.source, ok };
+      }
+      if (best) {
+        const occupied = new Set([`${best.q},${best.r}`]);
+        roster[0].tile = { q: best.q, r: best.r };
+        const far = Number(process.env.TEST_WALLS_FOES_AT) > 0 ? Number(process.env.TEST_WALLS_FOES_AT) : 22;
+        for (const p of roster.slice(1)) {
+          const ring = p.alliance === 'npc_b' ? { min: far, max: far + 4 } : { min: 1, max: 2 };
+          p.tile = tileInRing(roster[0].tile, { ...ring, seed, salt: p.label, occupied }) || p.tile;
+          occupied.add(`${p.tile.q},${p.tile.r}`);
+        }
+        console.log(`[launcher] TEST_WALLS_BUILDING: player-1 starts on ${best.source} (${best.q},${best.r}) — ${best.ok}/30 ring hexes walkable; ${roster.slice(1).map(p => `${p.label} (${p.tile.q},${p.tile.r})`).join(', ')}`);
+      } else console.warn('[launcher] TEST_WALLS_BUILDING: no walls building within 80 hexes — normal start');
+    } catch (e) { console.warn(`[launcher] TEST_WALLS_BUILDING failed (${e.message}) — normal start`); }
+  }
   if (override?.allies?.length) {
     // "Test my team": the next characters of the team order replace the Pride
     // Guardian, each on a walkable hex at the tier's distance from player-1.
@@ -446,9 +481,12 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
   // ones already up (via their /status) and dials them straight away. Without
   // this the first rounds ran before the roster had found itself on the bus.
   const bootstrap = [];
+  // UNIT_HOST=1 (team peers T1a, 2026-12-02): every unit after player-1 runs in ONE unit-host.mjs process (one heap)
+  // instead of one process each — still a full peer each (own ports, libp2p, Gun); the host chains their bootstrap.
+  const hosted = [];
   for (const p of peers) {
     const others = allGunUrls.filter(u => !u.includes(`:${p.gun}/`));
-    spawnChild(`peer:${p.label}`, [path.join(__dirname, 'peer.mjs')], {
+    const unitEnv = {
       BOOTSTRAP:         bootstrap.join(','),
       PEER_LABEL:        p.label,
       ALLIANCE:          p.alliance,
@@ -473,12 +511,20 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
       ...(ai && p.aiRole === 'team' ? { LLM_PROFILE_FILE: file } : {}),
       // every AI bot may fall back to the OCI 1.7B (llm.json; rivals / builders have no profile of their own)
       ...(ai && p.aiRole ? { LLM_REMOTE_FILE: path.join(path.dirname(file), 'llm.json') } : {}),
-    });
+    };
+    if (process.env.UNIT_HOST === '1' && p !== peers[0]) { hosted.push({ p, env: unitEnv }); continue; }
+    spawnChild(`peer:${p.label}`, [path.join(__dirname, 'peer.mjs')], unitEnv);
     if (!(await waitForPort(p.http))) throw new Error(`peer-${p.label} did not come up on :${p.http}`);
     try {
       const st = await fetch(`http://127.0.0.1:${p.http}/status`, { signal: AbortSignal.timeout(2000) }).then(r => r.json());
       for (const a of (st.multiaddrs || [])) bootstrap.push(a);
     } catch (e) { console.warn(`[launcher] could not read ${p.label} addresses: ${e.message}`); }
+  }
+  if (hosted.length) {
+    const units = hosted.map(({ p, env }) => ({ ...env, BOOTSTRAP: bootstrap.join(','), UNIT_LOG_FILE: logStreamFor(`peer:${p.label}`, env).path }));
+    spawnChild(`unithost:${slug(DIM_NAME)}`, [path.join(__dirname, 'unit-host.mjs')], { DIM_NAME, UNIT_HOST_LABEL: `unithost-${slug(DIM_NAME)}`, UNIT_HOST_CHAIN: '1', UNITS_JSON: JSON.stringify(units) });
+    console.log(`[launcher] unit host: ${hosted.map(h => h.p.label).join(', ')} in one process`);
+    for (const { p } of hosted) if (!(await waitForPort(p.http, 60000))) throw new Error(`peer-${p.label} did not come up on :${p.http} (unit host)`);
   }
   const ok = await waitForPort(peers[0].http);
   if (!ok) throw new Error(`peer-player-1 did not come up on :${peers[0].http}`);

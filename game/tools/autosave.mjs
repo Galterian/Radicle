@@ -28,6 +28,7 @@
 //
 // Only node built-ins are used. No new npm deps.
 
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +38,7 @@ import { blockTiles } from '../js/map.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 // CHAOSD6_DIMENSIONS_DIR: test launchers only (a temp dir instead of the real saves).
-export const DIMENSIONS_DIR = process.env.CHAOSD6_DIMENSIONS_DIR || path.join(REPO_ROOT, 'data', 'dimensions');
+export const DIMENSIONS_DIR = ENV.CHAOSD6_DIMENSIONS_DIR || path.join(REPO_ROOT, 'data', 'dimensions');
 
 export const SCHEMA_VERSION = 'chaosd6-tmj-1';
 export const CHUNK = 16;

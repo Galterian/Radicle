@@ -38,7 +38,8 @@ stop_swarm() {
   n=$(grep -oE 'hosted Swarm-[0-9]+' /tmp/swarm.log 2>/dev/null | head -1 | grep -oE '[0-9]+$' || true)
   dim="dim-swarm-${n:-none}"
   kill -- -"$LAUNCHER_PID" 2>/dev/null || kill "$LAUNCHER_PID" 2>/dev/null || true
-  for p in $(pgrep -f 'peer\.mjs' || true); do
+  # unit-host.mjs too (UNIT_HOST=1 / TEAM_HOSTS=1): Swarm-0456's unit host kept its units playing 80 min after its run
+  for p in $(pgrep -f '(peer|unit-host)\.mjs' || true); do
     tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "DIM_ID=$dim" && kill "$p" 2>/dev/null || true
   done
   echo "swarm stopped: launcher A (pid $LAUNCHER_PID) and the peers of $dim"

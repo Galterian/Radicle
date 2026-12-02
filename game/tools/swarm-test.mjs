@@ -13,7 +13,7 @@ import { hexDistance } from '../js/hex.js';
 import { biomeFor } from '../js/biome.js';
 import { featureAt as buildingFeatureAt, isBuildingFeature, isLabyrinthWallAt, setFeatureCatalog } from '../js/features.js';
 import { setBigFeatureCatalog } from '../js/bigfeature.js';
-import { fortressAt } from '../js/building-bonus.js';
+import { fortressAt, buildingBonusAt } from '../js/building-bonus.js';
 import { parseClassState, anyChargeUsed } from '../class-state.mjs';
 import { loadClassDefs, abilityRecordsOf } from '../class-engine.mjs';
 // F8: the bots read what an effect is from its definition (flags / naturalKind), never from its id.
@@ -65,6 +65,16 @@ const buildingKind = (seed, q, r) => {
   if (!_bldMemo.has(k)) { const f = buildingFeatureAt(seed, q, r); _bldMemo.set(k, !isBuildingFeature(f) ? '' : fortressAt(seed, q, r) ? 'f' : 'b'); }
   return _bldMemo.get(k);
 };
+// Building walls (2026-12-01): SWARM_WALLS_P (per action, default 0 = off) — walk to a walls building within 14 and
+// stand on it SWARM_WALLS_STAY actions (default 24), so its ring rises arc by arc and a complete one says "already built".
+const WALLS_P = Number(process.env.SWARM_WALLS_P ?? 0), WALLS_STAY = Math.max(3, Number(process.env.SWARM_WALLS_STAY ?? 24));
+const _wallsMemo = new Map();
+const isWallsBuilding = (seed, q, r) => {
+  const k = `${seed}:${q},${r}`;
+  if (!_wallsMemo.has(k)) { let w = false; try { const b = buildingBonusAt(seed, q, r); w = b?.kind === 'building' && b.bonus?.power?.kind === 'walls'; } catch {} _wallsMemo.set(k, w); }
+  return _wallsMemo.get(k);
+};
+const wallsNear = (seed, c, R) => hexesWithin(c, R).filter(h => isWallsBuilding(seed, h.q, h.r)).map(h => ({ ...h, d: hexDistance(c, h) })).sort((x, y) => x.d - y.d || x.q - y.q || x.r - y.r)[0] || null;
 // Buildings within R of c, nearest first (fortress: only with withFortress).
 const buildingsNear = (seed, c, R, withFortress = false) => hexesWithin(c, R).filter(h => { const b = buildingKind(seed, h.q, h.r); return b === 'b' || (withFortress && b === 'f'); })
   .map(h => ({ ...h, d: hexDistance(c, h) })).sort((x, y) => x.d - y.d || x.q - y.q || x.r - y.r);
@@ -513,6 +523,20 @@ function startAgent(peerId, port, attempt = 0) {
       if (p >= 0) queue(p, skillsFor('P')); else queue('EMPTY', skillsFor('M', 'P'));
       send({ kind: 'target', target: near.peer_id }); send({ kind: 'lock' });
       return;
+    }
+    // Building walls (SWARM_WALLS_P, 2026-12-01): walk to a walls building, stand on it WALLS_STAY actions.
+    if (WALLS_P > 0 && !a.wallsGoal && a.rounds - (a.wallsAt ?? -99) >= 30 && Math.random() < WALLS_P) {
+      const b = wallsNear(a.map.seed, { q: me.tile_q, r: me.tile_r }, 14);
+      if (b) { a.wallsGoal = b; a.wallsUntil = a.rounds + 3 * b.d + 12; a.wallsStay = null; console.log(`[swarm] ${peerId.slice(0, 14)} walking to the walls building (${b.q},${b.r}), ${b.d} hexes`); }
+    }
+    if (a.wallsGoal) {
+      const g = a.wallsGoal, on = me.tile_q === g.q && me.tile_r === g.r;
+      if (on && a.wallsStay === null) { a.wallsStay = a.rounds + WALLS_STAY; a.wallsStands = (a.wallsStands || 0) + 1; console.log(`[swarm] ${peerId.slice(0, 14)} stands on the walls building (${g.q},${g.r}) for ${WALLS_STAY} actions`); }
+      if (on && a.rounds < a.wallsStay) { queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: null }); send({ kind: 'lock' }); return; }
+      if (!on && a.wallsStay === null && a.rounds <= a.wallsUntil && !(near && dist(near) <= 2)) {
+        a.dest = { q: g.q, r: g.r }; queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: { q: g.q, r: g.r } }); send({ kind: 'lock' }); a.moves++; a.wallsWalks = (a.wallsWalks || 0) + 1; return;
+      }
+      a.wallsGoal = null; a.wallsAt = a.rounds;
     }
     // Hunt the nearest living monster (that is what stresses the resolver);
     // wander 3–9 hexes only when none is known.

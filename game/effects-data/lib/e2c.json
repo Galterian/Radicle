@@ -1,7 +1,7 @@
 {
   "schema": "chaosd6.effect-lib/1",
   "id": "e2c",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Map surgery building blocks (Metaphysics, Disruption, Mind Blast, Awake): what lies on a tile, the unit on a tile, the chosen tile check, move-one-thing, tile switch, awake move. Pure; mirrors effects.mjs#resolveEffect (surgery block).",
   "subs": {
     "e2c_surgery_ok": {
@@ -895,14 +895,63 @@
         ]
       }
     },
-    "e2c_awake": {
+    "e2c_awake_near": {
       "params": [],
-      "doc": "Awake: the chosen free tile within 10 receives the first adjacent ally (by id), else me",
+      "doc": "Awake's reach (user 2026-12-01, was the shared 10): the chosen tile is within 3 hexes (else fizzled)",
       "body": {
         "if": [
           {
-            "call": [
-              "e2c_dest_ok"
+            ">": [
+              {
+                "hex_dist": [
+                  {
+                    "var": "my_tile"
+                  },
+                  {
+                    "var": "cast.target.ref"
+                  }
+                ]
+              },
+              3
+            ]
+          },
+          {
+            "seq": [
+              {
+                "put": [
+                  "status",
+                  "fizzled"
+                ]
+              },
+              {
+                "note": [
+                  "no free tile within 3 chosen"
+                ]
+              },
+              false
+            ]
+          },
+          true
+        ]
+      }
+    },
+    "e2c_awake": {
+      "params": [],
+      "doc": "Awake: the chosen free tile within 3 receives the first adjacent ally (by id), else me",
+      "body": {
+        "if": [
+          {
+            "and": [
+              {
+                "call": [
+                  "e2c_awake_near"
+                ]
+              },
+              {
+                "call": [
+                  "e2c_dest_ok"
+                ]
+              }
             ]
           },
           {
