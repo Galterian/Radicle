@@ -353,7 +353,9 @@ const RADICLE_PUSH_FIRST_SEC = Number(ENV.RADICLE_PUSH_FIRST_SEC || 60); // init
 // reveal handshakes are event-driven — they complete as soon as every strong-
 // region member has answered — with short caps so a silent peer can't stall
 // the mesh (sync_region_tiers.failure_mode → treated as Empty Posture).
-const ROUND_SEC         = Number(ENV.ROUND_SEC        || 6);
+// 4 s per action (user 2026-12-02/03, was 6): seeded swarms at 4 s — 2130 (19 procs) and 12030012 (22 procs, 10
+// monsters, after BEHIND_CLOSE) 0 divergences, 0 missed cards, 4.06 s/action. ROUND_SEC=6 restores the old pace.
+const ROUND_SEC         = Number(ENV.ROUND_SEC        || 4);
 const ROUNDS_PER_TURN   = Number(ENV.ROUNDS_PER_TURN  || 3);
 // Handshake caps (user 2026-12-02, were 800 / 1500): at 6 s, swarm 1037 (400 / 1200) vs 12020532 (800 / 1500) — 0 late
 // reveals, 0 divergences, nothing measurable lost; planning gains up to 0.7 s.
