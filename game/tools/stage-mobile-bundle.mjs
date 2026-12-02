@@ -119,7 +119,7 @@ for (const rel of files) {
   if (!/\.(mjs|js)$/.test(rel)) continue;
   const src = stripComments(fs.readFileSync(path.join(DEST, rel), 'utf8'));
   for (const m of src.matchAll(IMPORT_RE)) {
-    const dep = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1]));
+    const dep = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1].replace(/[?#].*$/, '')));   // the file, as in the closure walk
     if (!dep.startsWith('..') && !fs.existsSync(path.join(DEST, dep))) unresolved.push(`${rel} → ${m[1]}`);
   }
   // npm deps come from the bundle's own node_modules (installed separately) — a new package needs an npm install there.
