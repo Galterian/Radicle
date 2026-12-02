@@ -2432,6 +2432,7 @@ let lastBusAt = 0;                 // last envelope / snapshot that went out on 
 // world_sig asks that peer for its full state (worldSigCheck → `state_ask` on libp2p, targeted bus `who`).
 // WORLD_LEAN=0: the strings on every envelope again (A/B).
 const WORLD_LEAN = ENV.WORLD_LEAN !== '0';
+const BEHIND_CLOSE = ENV.BEHIND_CLOSE !== '0';   // enterPhase: a non-human unit behind the cohort closes its window at once
 const WORLD_CARRY = 6;
 let worldSigMemo = { e: null, l: null, sig: '' };
 function worldSigOf(e, l) {
@@ -3878,6 +3879,25 @@ function enterPhase(name) {
       const was = roundDeadline;
       roundDeadline = Math.max(cohortEnd, Date.now() + 2000);
       if (was - roundDeadline > 250) console.log(`[${PEER_LABEL}] phase offset: planning deadline for T${hg.turn}.R${hg.round + 1} pulled in ${was - roundDeadline}ms to the cohort's`);
+    }
+    // Behind the cohort (Swarm-2223, 4 s, 22 peers: joiner M-Foe9's reveal landed one action late at every peer for
+    // 9 actions — 114 missed cards, all its). Entering planning for N after the strong peers at N already closed
+    // theirs (their snapshots: N in reveal / resolution), the pull-in above sees nobody (it counts planning peers
+    // only), I open a full window and stay a phase behind; catchUpClock fires only once they are at N+1. Not a
+    // human's unit: close this window at once (fallback / pre-plan ready) — this one card is late either way, and my
+    // next window opens with theirs. A human keeps the 2 s floor. BEHIND_CLOSE=0: off (A/B).
+    if (BEHIND_CLOSE && !IS_HUMAN) {
+      const strong = new Set(expectedMembers());
+      let past = 0, planningToo = 0;
+      for (const p of clockPeers()) {
+        if (p.peer_id === PEER_ID_STRING || !strong.has(p.peer_id) || p.action !== hg.action) continue;
+        if (p.phase === 'reveal' || p.phase === 'resolution') past++; else if (p.phase === 'planning') planningToo++;
+      }
+      if (past && past > planningToo && roundDeadline > Date.now() + 300) {
+        roundDeadline = Date.now() + 300;
+        const n = (enterPhase.behind = (enterPhase.behind || 0) + 1);
+        if (n <= 5 || n % 20 === 0) console.log(`[${PEER_LABEL}] phase behind: ${past} strong peer(s) already past planning T${hg.turn}.R${hg.round + 1} (${planningToo} still in it) — closing my window now (#${n})`);
+      }
     }
     // Trail the slowest live peer that's at our action and still planning:
     // without this the faster peer tears off to the next handshake while the
