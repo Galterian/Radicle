@@ -13,6 +13,7 @@
 // This module is pure: no peer globals. skills.mjs (the dispatcher, SKILL_ENGINE=js|data|shadow) wraps the
 // resolver ctx as W = { c: ctx, sd(id), flag(id, key) } before calling runHookProgram.
 import fs from 'node:fs';
+import { sharedJson } from './host-shared.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runProgram, validateLogic, SPECIAL_OPS, PURE_OP_NAMES, EffectEngineLimit, EffectProgramError } from './effect-engine.mjs';
@@ -359,7 +360,7 @@ export function validateSkillDef(def, opts = {}) {
 }
 
 // ------------------------------------------------------------ loading
-const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, ''));
+const readJson = (p) => sharedJson(p, { freeze: false });   // T1b (2026-12-03): hosted units share one parse per file (host-shared.mjs); not frozen — $subs is bound on it once
 const jsonFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => path.join(dir, f)) : []);
 let _defaultLibs = null;
 export function defaultLibs() { return (_defaultLibs ||= jsonFiles(path.join(SKILLS_DATA_DIR, 'lib')).map(readJson)); }

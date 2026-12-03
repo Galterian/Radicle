@@ -20,6 +20,7 @@
 // Node-18 compatible, no dependencies (the evaluator is our own so it can count ops;
 // json-logic-js has a global op registry and no budget).
 import fs from 'node:fs';
+import { sharedJson } from './host-shared.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -452,7 +453,7 @@ export function validateLib(lib) {
   return errors;
 }
 
-const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, ''));
+const readJson = (p) => sharedJson(p, { freeze: false });   // T1b (2026-12-03): hosted units share one parse per file (host-shared.mjs); not frozen — $subs is bound on it once
 const jsonFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => path.join(dir, f)) : []);
 
 // loadEffectDefs(dir | {effects: [...], libs: [...]} | [defs]) → Map(effect id → def).
@@ -485,7 +486,7 @@ export function loadEffectDefs(src = process.env.EFFECT_DEFS_DIR || EFFECTS_DATA
     const errs = validateEffectDef(def, subs);
     if (errs.length) throw new Error(`effect ${def?.id}: ${errs.join('; ')}`);
     if (defs.has(def.id)) throw new Error(`effect ${def.id} defined twice`);
-    Object.defineProperty(def, '$subs', { value: subs, enumerable: false });
+    if (!def.$subs) Object.defineProperty(def, '$subs', { value: subs, enumerable: false });   // hosted: a shared def is bound once (same dir → same libs)
     defs.set(def.id, def);
   }
   return defs;

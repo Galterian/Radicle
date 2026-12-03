@@ -39,6 +39,8 @@ const HOST_NAME = process.env.UNIT_HOST_NAME || HOST;
 const chan = !isMainThread && parentPort ? { on: (fn) => parentPort.on('message', fn), send: (m) => parentPort.postMessage(m) }
   : typeof process.send === 'function' ? { on: (fn) => process.on('message', fn), send: (m) => { try { process.send(m); } catch {} } } : null;
 const als = new AsyncLocalStorage();
+// T1b (2026-12-03): read-only data parsed once for all units of this host (host-shared.mjs sharedJson)
+globalThis.__chaosHostShared ??= new Map();
 const units = new Map();   // key -> { key, label, env, log, timers: Set, state: 'starting'|'up'|'stopping'|'stopped', stop }
 let generation = 0, everHosted = false;
 // A team host whose spawner is gone (its IPC channel closed: the hero's process died) is nobody's to close: it ends

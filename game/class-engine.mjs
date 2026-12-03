@@ -11,6 +11,7 @@
 // This module is pure: no peer globals. classes.mjs (the dispatcher, CLASS_ENGINE=js|data|shadow) wraps the resolver
 // ctx as W = { c: ctx, cd(id), flag(id, key), sha(s), elemStat(el) } before calling runHookProgram.
 import fs from 'node:fs';
+import { sharedJson } from './host-shared.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runProgram, validateLogic, SPECIAL_OPS, PURE_OP_NAMES, EffectEngineLimit, EffectProgramError } from './effect-engine.mjs';
@@ -295,7 +296,7 @@ export function validateClassDef(def, opts = {}) {
 }
 
 // ------------------------------------------------------------ loading
-const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, ''));
+const readJson = (p) => sharedJson(p, { freeze: false });   // T1b (2026-12-03): hosted units share one parse per file (host-shared.mjs); not frozen — $subs is bound on it once
 const jsonFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => path.join(dir, f)) : []);
 let _defaultLibs = null;
 export function defaultLibs() { return (_defaultLibs ||= jsonFiles(path.join(CLASSES_DATA_DIR, 'lib')).map(readJson)); }

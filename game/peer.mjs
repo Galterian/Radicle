@@ -131,6 +131,9 @@ import { pvHandle, pvHello } from './proposal-votes.mjs';   // PV: proposal vote
 import { definitionsCollectionText, catalogSourceOf } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { phylacteryConfig, possessArchivePick, phylacteryPick, releasedCompanions } from './possess.mjs';   // Possess / Phylactery (user ruling 2026-11-17)
 import { boundReleaseOf, boundReleases, releasedBoundView } from './bound-release.mjs';   // bound-creature release judged on the frozen view (2026-11-19)
+import { sharedJson } from './host-shared.mjs';
+import { hostGunFor, registerHostGun, holdHostGun, onHostChain } from './host-gun.mjs';   // T1b: one Gun per unit host
+import { unitLibp2p, withTarget } from './host-p2p.mjs';   // T1b: one libp2p node per unit host   // T1b (2026-12-03): hosted units share one frozen parse of read-only data
 import { seedMathRandom, seededRandom } from './seeded-random.mjs';   // SWARM_RANDOM_SEED: repeatable A/B swarms (2026-12-02)
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -474,7 +477,7 @@ for (const [rel, set] of [['features/feature_table.json', setFeatureCatalog], ['
   const hit = tries.find(f => fsSync.existsSync(f));
   if (!hit) { console.warn(`[catalog] ${rel} NOT FOUND (${tries.join(' | ')}) — building bonuses off on this peer; it will diverge from peers that have it`); continue; }
   const txt = fsSync.readFileSync(hit, 'utf8');
-  set(JSON.parse(txt));
+  set(sharedJson(hit));
   console.log(`[catalog] ${path.basename(rel)} ${createHash('sha256').update(txt).digest('hex').slice(0, 10)} from ${hit}`);
 }
 // chaosD6-GameModels (2026-11-24): races, village buildings, NPCs, monster agendas, quests — one compiled catalog
@@ -483,15 +486,14 @@ const GAMEMODELS = (() => {
   const tries = gameModelsCatalogTries([path.resolve(__dirname, '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(__dirname, 'assets', 'gamemodels', 'catalog.json'), ...(ENV.CHAOSD6_ASSETS_DIR ? [path.resolve(ENV.CHAOSD6_ASSETS_DIR, 'gamemodels', 'catalog.json')] : [])], ENV);
   const hit = tries.find(f => fsSync.existsSync(f));
   if (!hit) { console.warn(`[catalog] gamemodels/catalog.json NOT FOUND (${tries.join(' | ')}) — no villages on this peer; it will diverge from peers that have them`); return null; }
-  const txt = fsSync.readFileSync(hit, 'utf8');
-  const j = testCatalogOverrides(JSON.parse(txt), ENV);
+  const j = testCatalogOverrides(sharedJson(hit), ENV);   // hosted: one frozen parse of the 2 MB catalog per host
   setVillageCatalog(j);
   console.log(`[catalog] gamemodels ${String(j.hash || '').slice(0, 10)} from ${hit}`);
   return j;
 })();
 let GAMEMODELS_TEXT = null;   // GAMEMODELS as the UI is served it (/assets/gamemodels/catalog.json), built on first ask
 async function loadJson(name) {
-  return JSON.parse(await fs.readFile(path.join(DATA_DIR, name), 'utf8'));
+  return sharedJson(path.join(DATA_DIR, name));
 }
 function pickActive(entry) {
   const live = entry.versions.filter(v => v.status !== 'rejected' && v.status !== 'superseded');
@@ -615,9 +617,11 @@ const ELEM_TO_STAT = {};
 for (const [id, e] of Object.entries(data.elements)) ELEM_TO_STAT[id] = (e.data?.stat || '').replace(/^stat_/, '');
 
 // -------- libp2p node --------
-const privateKey = await generateKeyPair('Ed25519');
-const libp2p = await createLibp2p({
-  privateKey,
+// T1b (2026-12-03, host-p2p.mjs): a hosted unit uses its host's node of this dimension when one runs (the first unit
+// makes it); everyone gets a per-unit view of a node. HOST_P2P=0: one node per unit as before.
+const HOST_P2P = !!UNIT_HOST && ENV.HOST_P2P !== '0';
+const libp2p = await unitLibp2p({ key: DIM_ID, selfId: PEER_ID_STRING, hosted: HOST_P2P, port: PEER_PORT_LIBP2P, make: async () => { const node = await createLibp2p({
+  privateKey: await generateKeyPair('Ed25519'),
   addresses: {
     listen: [`/ip4/${BIND_HOST}/tcp/${PEER_PORT_LIBP2P}`],
     announce: [`/ip4/${PEER_PUBLIC_IP}/tcp/${PEER_PORT_LIBP2P}`],
@@ -641,7 +645,7 @@ const libp2p = await createLibp2p({
       ...(ENV.GOSSIP_FAST_ID === '0' ? {} : { fastMsgIdFn: (m) => (m.from && m.seqno ?`${Buffer.from(m.from).toString('base64')}:${Buffer.from(m.seqno).toString('hex')}` : `d:${createHash('sha1').update(m.data || new Uint8Array(0)).digest('base64')}`) }),
       ...(GOSSIP_D !== 6 ? { D: GOSSIP_D, Dlo: Math.max(1, GOSSIP_D - 2), Dhi: GOSSIP_D * 2, Dout: Math.max(0, Math.min(Math.floor(GOSSIP_D / 2), GOSSIP_D - 3)) } : {}) }),
   },
-});
+}); await node.start(); return node; } });
 await libp2p.start();
 
 const TOPIC_STRONG = `/chaos/${DIM_ID}/strong`;
@@ -649,8 +653,13 @@ await libp2p.services.pubsub.subscribe(TOPIC_STRONG);
 
 // Advertise the announce address explicitly so remote peers get the dialable
 // public form, regardless of how libp2p chooses to render its own listen set.
-const myMaddrs = [`/ip4/${PEER_PUBLIC_IP}/tcp/${PEER_PORT_LIBP2P}/p2p/${libp2p.peerId.toString()}`];
-const myGunUrl = NOGUN ? '' : `http://${PEER_PUBLIC_IP}:${PEER_PORT_GUN}/gun`;   // '' = no relay (NOGUN): snapshots / Doors advertise none
+const myMaddrs = [`/ip4/${PEER_PUBLIC_IP}/tcp/${libp2p.announcePort}/p2p/${libp2p.peerId.toString()}`];   // hosted: the host node's port
+// T1b (2026-12-03, host-gun.mjs): a hosted unit uses its host's Gun of this dimension when one runs — its relay URL, no
+// server / folder / graph of my own. HOST_GUN=0: one Gun per unit as before.
+const HOST_GUN = !NOGUN && !!UNIT_HOST && ENV.HOST_GUN !== '0';
+const gunShared = HOST_GUN ? hostGunFor(DIM_ID) : null;
+const myGunUrl = NOGUN ? '' : gunShared ? gunShared.url : `http://${PEER_PUBLIC_IP}:${PEER_PORT_GUN}/gun`;   // '' = no relay (NOGUN): snapshots / Doors advertise none
+const gunMade = HOST_GUN && !gunShared ? registerHostGun(DIM_ID, { url: myGunUrl }) : null;   // registered now: a sibling starting meanwhile waits for my Gun
 console.log(`[${PEER_LABEL}] libp2p peer id = ${libp2p.peerId.toString()}`);
 console.log(`[${PEER_LABEL}] bound ${BIND_HOST}:${PEER_PORT_LIBP2P}; advertising ${myMaddrs.join(', ')}`);
 
@@ -663,7 +672,7 @@ await Promise.allSettled(BOOTSTRAP_MADDRS.map(async (addr) => {
 }));
 
 // -------- GunDB relay (per peer) --------
-const gunHttp = NOGUN ? null : http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('gun relay'); });
+const gunHttp = NOGUN || gunShared ? null : http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('gun relay'); });
 gunHttp?.listen(PEER_PORT_GUN, BIND_HOST);
 // Gun needs its storage adapter to answer `get`s coming from OTHER relays —
 // with `radisk: false` a put stays readable locally but every remote read is
@@ -673,13 +682,13 @@ gunHttp?.listen(PEER_PORT_GUN, BIND_HOST);
 // peers in the roster). So: radisk on, but into a throw-away directory that
 // is unique to this process, wiped at boot and again on exit.
 const GUN_LABEL = String(PEER_LABEL).replace(/[^a-z0-9._-]+/gi, '_');
-const GUN_DIR = path.join(os.tmpdir(), 'chaosd6-gun', _slug(DIM_NAME), `${GUN_LABEL}-${process.pid}`);
+const GUN_DIR = gunShared ? null : path.join(os.tmpdir(), 'chaosd6-gun', _slug(DIM_NAME), `${GUN_LABEL}-${process.pid}`);
 // Only our own label's leftovers: sibling peers of this dimension may be live — and so may another process with our
 // label (a duplicate lurker that has not noticed us yet; swarm-2346 wiped the live copy's folder and it crashed): a
 // folder whose pid still runs is left alone, and only `<label>-<pid>` is ours (not a `<label>-r1-<pid>` replacement).
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-try { for (const d of fsSync.readdirSync(path.dirname(GUN_DIR))) if (d.startsWith(`${GUN_LABEL}-`)) { const rest = d.slice(GUN_LABEL.length + 1), pid = Number(rest); if (/^\d+$/.test(rest) && (pid === process.pid || !pidAlive(pid))) fsSync.rmSync(path.join(path.dirname(GUN_DIR), d), { recursive: true, force: true }); } } catch {}
-if (!NOGUN) try { fsSync.mkdirSync(GUN_DIR, { recursive: true }); } catch {}
+if (!gunShared) try { for (const d of fsSync.readdirSync(path.dirname(GUN_DIR))) if (d.startsWith(`${GUN_LABEL}-`)) { const rest = d.slice(GUN_LABEL.length + 1), pid = Number(rest); if (/^\d+$/.test(rest) && (pid === process.pid || !pidAlive(pid))) fsSync.rmSync(path.join(path.dirname(GUN_DIR), d), { recursive: true, force: true }); } } catch {}
+if (!NOGUN && !gunShared) try { fsSync.mkdirSync(GUN_DIR, { recursive: true }); } catch {}
 // Gun's Node build always loads SEA, and lib/server.js defaults `opt.faith`
 // to true, which routes data coming back from the store through
 // SEA.opt.pack → a permissive JSON pre-parser that throws on some plain
@@ -701,7 +710,7 @@ if (Gun?.SEA?.opt?.pack && !Gun.SEA.opt.pack.__chaosWrapped) {   // (hosted copi
 }
 // NOGUN: an inert chain (get/map return itself, put/on do nothing) so the Gun call sites below stay as they are.
 const nullGun = () => { const c = { get: () => c, map: () => c, on: () => c, once: () => c, off: () => c, put: () => c }; return c; };
-const gun = NOGUN ? nullGun() : Gun({
+const gun = NOGUN ? nullGun() : gunShared ? (await gunShared.ready).gun : Gun({
   web: gunHttp,
   peers: GUN_LINK_URLS,              // mesh with the other peers' relays (all, or GUN_LINKS of them)
   file: GUN_DIR,
@@ -713,13 +722,13 @@ const gun = NOGUN ? nullGun() : Gun({
   // the Gun module, plus os.loadavg() — nothing reads it, and on the phone it ran in every worker (2026-11-27).
   stats: false,
 });
-if (!NOGUN) netAttachGun(gun);
+if (!NOGUN && !gunShared) netAttachGun(gun);   // hosted: the host Gun's traffic is counted by the unit that made it
 // Gun's message dedup (gun.js Dup): every 9 s dup.drop copies ALL its ids and expires them 99 per job on setTimeout.turn
 // — one job queue for the whole gun module, i.e. for every unit of a team host. On the phone that queue ran ~20k jobs
 // behind (incoming member nodes), a drop never finished before the next began: 392 overlapping drops each held a copy of
 // up to 38,686 ids (59 MB in the phone's village host, 2026-12-03 heap snapshot), and the ids never expired. Same
 // expiry, one pass — Gun looks dup.drop up each time it schedules it.
-if (!NOGUN) try {
+if (!NOGUN && !gunShared) try {
   const dup = gun._.root.dup, s = dup?.s;
   if (s && typeof dup.drop === 'function') dup.drop = function (age) {
     dup.to = null; dup.now = +new Date;
@@ -727,7 +736,15 @@ if (!NOGUN) try {
   };
 } catch {}
 netStart({ label: PEER_LABEL });
-const wipeGunDir = () => { try { fsSync.rmSync(GUN_DIR, { recursive: true, force: true }); } catch {} };
+const wipeGunDir0 = () => { if (GUN_DIR) try { fsSync.rmSync(GUN_DIR, { recursive: true, force: true }); } catch {} };
+// Hosted with a host Gun: my hold on it (made or joined); the last unit to release it closes the relay and wipes the folder.
+gunMade?.set({ gun, dir: GUN_DIR, close: () => { try { gunHttp?.closeAllConnections?.(); gunHttp?.close(); } catch {} wipeGunDir0(); } });
+const hostGunEntry = gunShared || gunMade;
+const releaseHostGun = hostGunEntry ? holdHostGun(hostGunEntry) : null;
+const wipeGunDir = () => (releaseHostGun ? releaseHostGun() : wipeGunDir0());
+// `chain().map().on(cb)` — hosted with a host Gun: through its dispatcher (one Gun listener per host, mine dropped at stop)
+const gunUnsubs = [];
+const gunMapOn = (subKey, chain, cb) => { if (hostGunEntry) gunUnsubs.push(onHostChain(hostGunEntry, subKey, chain, cb)); else chain().map().on(cb); };
 if (!UNIT_HOST) process.on('exit', wipeGunDir);   // hosted: peerStop wipes it
 console.log(NOGUN ? `[${PEER_LABEL}] NOGUN=1 — Gun off: no relay, no client, no puts / reads` : `[${PEER_LABEL}] gun relay on ${myGunUrl}; peers = ${GUN_LINK_URLS.join(', ') || '(none yet)'}${GUN_LINK_URLS.length < PEER_GUN_URLS.length ? ` (GUN_LINKS ${GUN_LINKS} of ${PEER_GUN_URLS.length} known)` : ''}`);
 
@@ -2450,6 +2467,14 @@ let lastBusAt = 0;                 // last envelope / snapshot that went out on 
 const WORLD_LEAN = ENV.WORLD_LEAN !== '0';
 const directHeardAt = new Map();   // peer id → last libp2p message authored by it (waitingOnBusOnly; up here: the listener runs from boot)
 const BEHIND_CLOSE = ENV.BEHIND_CLOSE !== '0';   // enterPhase: a non-human unit behind the cohort closes its window at once
+// Glide instead of jump (user 2026-12-03, option A): the phone hero waited up to BUS_WAIT_MS on the desktop hero (bus
+// only, in its round) every action, fell 2 behind the phone's own far monsters, and catchUpClock jumped +2 — ~7 actions
+// forfeited in 13 min. A lead of 2..CATCHUP_GLIDE actions held only by units outside my strong region is not evidence
+// that anyone resolved without me: no jump; each planning window is cut by up to GLIDE_TRIM_MS (floor 1.5 s for a
+// player, 0.8 s for an NPC) until I am level. A strong member ahead, or a bigger lead, still jumps. 0 = off (A/B).
+const CATCHUP_GLIDE = Math.max(0, Number(ENV.CATCHUP_GLIDE ?? 3));
+const GLIDE_TRIM_MS = 1000;
+let glides = 0;
 const WORLD_CARRY = 6;
 let worldSigMemo = { e: null, l: null, sig: '' };
 function worldSigOf(e, l) {
@@ -2948,7 +2973,7 @@ function addMapBlock(b, via) {
 }
 // COMPAT (P2P rework M3): new builds no longer PUT map blocks into Gun; we still READ them so blocks
 // written by pre-M3 builds reach us. Remove this reader (and the MAP_SYNC_LEGACY puts below) in M6.
-gunMap.map().on((b) => { if (b && typeof b === 'object') { netStat('gun', 'in', 'map', String(b.id || '').length + 90); addMapBlock(b, 'gun'); } });
+gunMapOn(`map:${DIM_ID}`, () => gunMap, (b) => { if (b && typeof b === 'object') { netStat('gun', 'in', 'map', String(b.id || '').length + 90); addMapBlock(b, 'gun'); } });
 // -------- map sync: compare-then-pull (map-sync.mjs, P2P rework M3) --------
 // Every slim snapshot carries `map_root` (our digest root). When a peer's root differs from ours and
 // the difference has settled, we pull: send our 64-bucket summary, get back their ids in the buckets
@@ -2964,7 +2989,7 @@ function openConnTo(peerId) {
   const csvPids = String(peersPublic.get(peerId)?.multiaddrs_csv || '').split(',').map(a => a.split('/p2p/').at(-1)).filter(Boolean);
   const pids = new Set(csvPids);
   for (const [pid, v] of addrsOf) if (v.peerId === peerId) pids.add(pid);
-  return libp2p.getConnections().find(c => c.status === 'open' && pids.has(c.remotePeer.toString())) || null;
+  return withTarget(libp2p.getConnections().find(c => c.status === 'open' && pids.has(c.remotePeer.toString())) || null, peerId);   // its exact unit behind a shared node
 }
 async function mapRequestLibp2p(conn, msg) {
   const req = encodeFrame(msg);
@@ -3868,7 +3893,7 @@ setInterval(() => {
 // partial Gun echo (which sometimes drops fields) doesn't wipe tile/life.
 // Only the slim member fields are taken (pickGunMember), and an echo older than what a faster
 // transport already told us only fills gaps (gunMergeable).
-dimRoot.get('doors').get(DOOR_ID).get('members').map().on((m) => {
+gunMapOn(`members:${DIM_ID}:${DOOR_ID}`, () => dimRoot.get('doors').get(DOOR_ID).get('members'), (m) => {
   netStat('gun', 'in', 'members', m && typeof m === 'object' ? Object.keys(m).length * 24 : 0);   // ≈ bytes without a stringify
   const rec = pickGunMember(m);
   const p = rec && rec.peer_id !== PEER_ID_STRING ? gunMergeable(peersPublic.get(rec.peer_id), rec) : null;
@@ -4032,6 +4057,18 @@ function enterPhase(name) {
     // enters planning (cohortDeadline above). Pushing mine to now + ROUND_SEC each time that happened (nearly every
     // action, someone always resolves a few ms later) made every action 6 s + the handshake.
     if (laggingBehind) roundDeadline = Math.max(roundDeadline, Date.now() + 2000);
+    // Gliding (CATCHUP_GLIDE): far units ahead of me — a shorter window per action until I am level with them.
+    if (CATCHUP_GLIDE) {
+      let lead = 0;
+      for (const p of clockPeers()) if (p.peer_id !== PEER_ID_STRING && typeof p.action === 'number' && p.action - hg.action > lead) lead = p.action - hg.action;
+      const floor = Date.now() + (IS_HUMAN ? 1500 : 800);
+      if (lead >= 1 && lead <= CATCHUP_GLIDE && roundDeadline > floor) {
+        const was = roundDeadline;
+        roundDeadline = Math.max(floor, roundDeadline - GLIDE_TRIM_MS);
+        const n = ++glides;
+        if (n <= 5 || n % 50 === 0) console.log(`[${PEER_LABEL}] clock glide: ${lead} action(s) behind far units — planning T${hg.turn}.R${hg.round + 1} cut by ${was - roundDeadline}ms (#${n})`);
+      }
+    }
     phaseEndsAt = roundDeadline;
     ms = phaseEndsAt - Date.now();
   } else {
@@ -4194,7 +4231,11 @@ function waitingOnBusOnly(map, phase) {
     if (seen.has(id) || !isBusOnly(id)) continue;
     const p = peersPublic.get(id);
     if (!p || (p.life ?? 1) <= 0 || Date.parse(p.last_seen || 0) < Date.now() - 15_000) continue;
-    if (typeof p.action === 'number' && (p.action < hg.action - 1 || p.action > hg.action)) continue;
+    // At my action ± the bus: a member already one ahead has SENT its commit / reveal for my action — it is on the bus,
+    // ~1 s (phone test 0.137, 2026-12-03: the desktop villagers' frames said "next action", so the phone never waited,
+    // resolved them from their fallbacks and they mine — "still loosing 50% of my phone actions"). Two behind has not
+    // committed to my action yet: no wait for it (it catches up by itself).
+    if (typeof p.action === 'number' && (p.action < hg.action - 1 || p.action > hg.action + 1)) continue;
     if (waitingOnBusOnly.said !== `${hg.action}|${phase}`) {
       waitingOnBusOnly.said = `${hg.action}|${phase}`;
       const n = ++busWaits;
@@ -12344,6 +12385,11 @@ function catchUpClock() {
   }
   if (!ref) return false;
   const skipped = ref.action - hg.action;
+  // CATCHUP_GLIDE: a small lead held by far units only — enterPhase shortens my windows instead of a jump.
+  if (!CLOCK_SCHEDULE && CATCHUP_GLIDE && skipped >= 2 && skipped <= CATCHUP_GLIDE) {
+    const strong = new Set(expectedMembers());
+    if (!livePeers().some(p => p.peer_id !== PEER_ID_STRING && strong.has(p.peer_id) && typeof p.action === 'number' && p.action > hg.action)) return false;
+  }
   // Ratchet guard: if we're only one action behind and already mid-handshake
   // (reveal or resolution) for our current action, DON'T jump. The handshake
   // is seconds away from completing; letting it finish runs doResolution,
@@ -12696,7 +12742,8 @@ const wss = new WebSocketServer({ server: uiHttp });
 const peerStop = async () => {
   try { for (const c of wss.clients) c.terminate(); wss.close(); } catch {}
   try { uiHttp.closeAllConnections?.(); await new Promise(r => uiHttp.close(() => r())); } catch {}
-  try { gunHttp?.closeAllConnections?.(); gunHttp?.close(); } catch {}
+  for (const off of gunUnsubs.splice(0)) { try { off(); } catch {} }   // T1b: my callbacks out of the host Gun's dispatcher
+  if (!hostGunEntry) try { gunHttp?.closeAllConnections?.(); gunHttp?.close(); } catch {}   // a host Gun's relay: its last holder (wipeGunDir)
   try { bus?.close?.(); } catch {}
   try { await _autosave?.stop?.(); } catch {}
   try { await libp2p.stop(); } catch {}
