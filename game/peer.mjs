@@ -3270,6 +3270,31 @@ function memCensus() {
   console.log(`[${PEER_LABEL}] [mem] census T${hg.turn}.R${hg.round + 1}: heap ${mb(mu.heapUsed)}/${mb(mu.heapTotal)} MB ext ${mb(mu.external)} (${spaces}) · tape ${tapeState} with state, ${Math.round(tapeBytes / 1024)} KB · peer snapshots ${Math.round(peersBytes / 1024)} KB · ${big}${grew ? ` · grew: ${grew}` : ''}${res}`);
 }
 if (MEM_CENSUS_MS > 0) { setTimeout(memCensus, 60_000).unref?.(); setInterval(memCensus, MEM_CENSUS_MS).unref?.(); }
+// Heap snapshots on the phone (2026-12-03, leak hunt: the census showed no game collection growing, the hosts did):
+// each isolate (the hero's, every team host's — hosted units share one, the first unit to notice takes it) writes one
+// snapshot the first time its heap passes each MEM_SNAP_AT step (MB, default "200,350" on the phone, off elsewhere) into
+// MEM_SNAP_DIR (default the app's external files dir, readable with `adb pull`). Writing blocks this isolate for
+// seconds — the units in it miss an action or two; MEM_SNAP_AT=0 turns it off.
+const MEM_SNAP_AT = String(ENV.MEM_SNAP_AT ?? (IS_MOBILE ? '200,350' : '')).split(',').map(Number).filter(n => n > 0).sort((a, b) => a - b);
+const MEM_SNAP_DIR = ENV.MEM_SNAP_DIR || '/storage/emulated/0/Android/data/net.dimensions.radicle/files';
+if (MEM_SNAP_AT.length) setInterval(() => {
+  const g = (globalThis.__chaosMemSnap ||= { done: new Set(), busy: false });
+  if (g.busy) return;
+  const mb = Math.round(process.memoryUsage().heapUsed / 1048576);
+  const step = MEM_SNAP_AT.filter(s => mb >= s && !g.done.has(s)).pop();
+  if (!step) return;
+  for (const s of MEM_SNAP_AT) if (s <= step) g.done.add(s);
+  g.busy = true;
+  try {
+    const host = UNIT_HOST ? (UNIT_HOST.label || 'host') : PEER_LABEL;
+    const file = path.join(MEM_SNAP_DIR, `heap-${String(host).replace(/[^a-z0-9._-]+/gi, '_')}-${step}MB-${new Date().toISOString().replace(/[:.]/g, '-')}.heapsnapshot`);
+    try { memCensus(); } catch {}
+    const t0 = Date.now();
+    const out = v8.writeHeapSnapshot(file);
+    console.log(`[${PEER_LABEL}] [mem] heap snapshot at ${mb} MB (step ${step}) → ${out} (${Math.round((Date.now() - t0) / 100) / 10} s)`);
+  } catch (e) { console.warn(`[${PEER_LABEL}] [mem] heap snapshot failed: ${e.message}`); }
+  finally { g.busy = false; }
+}, 30_000).unref?.();
 function unitsFlat() {
   const out = [];
   for (const [label, e] of unitMem) {
@@ -4043,12 +4068,25 @@ function noteMembersAt(rm) { membersAt.set(rm.action, new Set(rm.ids)); for (con
 // inside our region (an attacker 9 hexes away hitting a monster 8 hexes away
 // is exactly how Swarm-0936 diverged). Waiting those extra ~100 ms costs
 // nothing; dropping their reveal costs a divergence.
+// …but only a committer near enough to touch my region this action (2026-12-03, phone test "Hollow-Wilds-4s": the
+// phone's villagers and monsters ~50 hexes away committed over the bus, the desktop hero held their commits, waited
+// REVEAL_GRACE_MS for their ~1 s-late reveals every action, fell behind its own cohort and jumped +2 actions 26 times
+// in ~15 min — its player lost those actions). COMMITTER_RADIUS: default 15 hexes (user 2026-12-03: "26 is
+// too much, make it 15"; the longest effect reaches 10 → 5 hexes of movement margin); a committer whose tile I don't
+// know still counts.
+const COMMITTER_RADIUS = Number(ENV.COMMITTER_RADIUS || 15);
+function committerNear(id) {
+  if (!(COMMITTER_RADIUS > 0)) return true;
+  const p = peersPublic.get(id);
+  if (!p || !Number.isInteger(p.tile_q) || !Number.isInteger(p.tile_r)) return true;
+  return hexDistance({ tile_q: entity.tile.q, tile_r: entity.tile.r }, p) <= COMMITTER_RADIUS;
+}
 function expectedMembers(phase = 'planning') {
   const base = roundMembers.action === hg.action ? roundMembers.ids : computeStrongMembers();
   if (phase !== 'reveal') return base;
   const committed = commitsSeen.get(hg.action);
   if (!committed || !committed.size) return base;
-  return [...new Set([...base, ...committed])].filter(id => id !== PEER_ID_STRING);
+  return [...new Set([...base, ...[...committed].filter(committerNear)])].filter(id => id !== PEER_ID_STRING);
 }
 // Reachable tier: anyone who could walk into our strong region within about a
 // minute — surfaced to the UI so the roster can show who is "near".
@@ -4141,7 +4179,7 @@ function noteLateReveal(env) {
   // A member of that action's round (membersAt) = a card I really missed — always logged, counted on its own; a unit
   // outside it never touched my resolver (2026-12-02: 205 of swarm-1621's 287 were one lone villager a phase behind).
   // (a committer counts too: the reveal step waits for every unit whose commit it holds — expectedMembers('reveal'))
-  const member = membersAt.has(k) ? membersAt.get(k).has(env.actor_peer_id) || !!commitsSeen.get(k)?.has(env.actor_peer_id) : null;
+  const member = membersAt.has(k) ? membersAt.get(k).has(env.actor_peer_id) || (!!commitsSeen.get(k)?.has(env.actor_peer_id) && committerNear(env.actor_peer_id)) : null;
   if (member) lateMemberReveals++;
   const tag = member ? ` — a member of my round (late member reveal #${lateMemberReveals})` : member === false ? ' — outside my round' : '';
   // Always the first one per action (triage needs to see a peer that is late action after action), else capped.

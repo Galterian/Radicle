@@ -84,6 +84,7 @@ function openHost(team, opts) {
     const { Worker } = opts.workerThreads;
     const w = new Worker(new URL('./mobile-entry.mjs', import.meta.url), { env, stdout: true, stderr: true, resourceLimits: opts.limits });
     (globalThis.__chaosWorkers ||= []).push(w);   // the phone's Dimension Out stops it with everything else (mobile-entry.mjs)
+    h.worker = w;   // …and finds it here as well (mobile-entry.mjs stopWs)
     w.once('exit', () => { const all = globalThis.__chaosWorkers || [], i = all.indexOf(w); if (i >= 0) all.splice(i, 1); });
     opts.pipe?.(w.stdout, w.stderr);
     w.on('message', (m) => ee.emit('msg', m));

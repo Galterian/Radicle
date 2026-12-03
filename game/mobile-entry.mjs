@@ -497,7 +497,11 @@ if (!isMainThread && process.env.UNIT_HOST_WORKER === '1') {
     console.log(`[mobile] ${info?.dimension || 'the dimension'}: ${info?.why || 'left'} — stopping the game, back to the start menu`);
     try { await globalThis.__chaosPeerStop?.(); } catch (e) { console.error(`[mobile] peer stop: ${e.message}`); }
     for (const h of mine) { nativeClearTimeout(h); nativeClearInterval(h); }
-    for (const w of globalThis.__chaosWorkers || []) { try { await w.terminate(); } catch {} }
+    // A COPY: each worker's 'exit' handler splices itself out of __chaosWorkers, so walking the live array skipped
+    // every other one (2026-12-03: of Frozen-Spire-4s's three team hosts the monsters' one survived the Dimension Out —
+    // its 5 monsters ran on in the next game, ~250 MB and their relay budget). The registry's hosts too, for safety.
+    const stopWs = new Set([...(globalThis.__chaosWorkers || []), ...((globalThis.__chaosTeamHosts?.hosts || []).map(h => h.worker).filter(Boolean))]);
+    for (const w of stopWs) { try { await w.terminate(); } catch {} }
     globalThis.__chaosWorkers = []; globalThis.__chaosUnitPorts = [];
     globalThis.__chaosTeamHosts = null;   // the team hosts were among the workers (team-hosts.mjs): the next game opens new ones
     copyProps(nativeSetTimeout, globalThis.setTimeout); copyProps(nativeSetInterval, globalThis.setInterval);   // keep what Gun added
