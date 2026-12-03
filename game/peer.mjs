@@ -363,9 +363,11 @@ const RADICLE_PUSH_FIRST_SEC = Number(ENV.RADICLE_PUSH_FIRST_SEC || 60); // init
 const ROUND_SEC         = Number(ENV.ROUND_SEC        || 4);
 const ROUNDS_PER_TURN   = Number(ENV.ROUNDS_PER_TURN  || 3);
 // Handshake caps (user 2026-12-02, were 800 / 1500): at 6 s, swarm 1037 (400 / 1200) vs 12020532 (800 / 1500) — 0 late
-// reveals, 0 divergences, nothing measurable lost; planning gains up to 0.7 s.
+// reveals, 0 divergences, nothing measurable lost; planning gains up to 0.7 s. Reveal back to 1500 (user 2026-12-03:
+// "make the reveal phase back to 1.5 sec (the round is still capped at 4s, and the commit still will be 0.4s)") — the
+// action stays 4 s (roundDeadline steps by ROUND_SEC), so planning gives up to 0.3 s when the reveal wait runs to its cap.
 const COMMIT_WAIT_MS    = Number(ENV.COMMIT_WAIT_MS   || 400);
-const REVEAL_WAIT_MS    = Number(ENV.REVEAL_WAIT_MS   || 1200);
+const REVEAL_WAIT_MS    = Number(ENV.REVEAL_WAIT_MS   || 1500);
 const GOSSIP_D          = Math.max(2, Number(ENV.GOSSIP_D) || 4);   // gossipsub mesh size (libp2p setup below); 4 since 2026-12-02 (A/B swarm-1609 vs 1621: stalls 62 → 4, late reveals 571 → 287)
 // Extra wait for a reveal whose commit we already hold (a phone over the Nostr bus is seconds slower).
 const REVEAL_GRACE_MS   = Number(ENV.REVEAL_GRACE_MS  || 4000);
