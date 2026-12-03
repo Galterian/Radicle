@@ -3198,6 +3198,13 @@ document.getElementById('telem')?.addEventListener('click', toggleTelemPop);
 
 function setPhase(name, seconds, heartbeat, m = {}) {
   state.phase = name; state.seconds = seconds; state.heartbeat = heartbeat;
+  // My hero's tile as my peer has it right now (phone test 2026-12-03, 10 units on the phone: the roster's entry for my
+  // hero still had the tile before the last step — the peer publishes its own state after entering planning — so the
+  // journey aimed its next Empty Move at the hex I already stood on and the hero walked only every third action).
+  if (m.me_tile && Number.isInteger(m.me_tile.q)) {
+    const me = state.entities.find(p => p.peer_id === state.myPeerId);
+    if (me) { me.tile_q = m.me_tile.q; me.tile_r = m.me_tile.r; }
+  }
   renderComboMarker();   // only lit during planning
   if (typeof m.turn === 'number') state.turn = m.turn;
   if (typeof m.round === 'number') state.round = m.round;

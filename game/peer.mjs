@@ -4086,7 +4086,7 @@ function enterPhase(name) {
   if (name === 'planning' && uiClients.size) { if (peersUiTimer) clearTimeout(peersUiTimer); for (const ws of uiClients) ws._peersDue = true; flushPeersUI(); }
   if (name === 'planning') { adoptCohortSelf(); adoptSelfMajority(); schedulePrePlan(); const act = hg.action; setTimeout(() => { if (hg.action === act) buildFallback(); }, Math.min(800, Math.max(0, ms * 0.2))); }
   if (name === 'planning' && AI_ROLE && llmRouter?.available() && !IS_HUMAN) llmKick();
-  broadcastUI({ kind: 'phase', name, seconds: Math.round(ms / 100) / 10, heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN });
+  broadcastUI({ kind: 'phase', name, seconds: Math.round(ms / 100) / 10, heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN, me_tile: { q: entity.tile.q, r: entity.tile.r } });
   if (name === 'planning') applyHeldPick();
 }
 
@@ -12322,7 +12322,7 @@ async function tick() {
       currentPhase = 'planning';
       phaseEndsAt = roundDeadline;
       adoptCohortSelf();
-      broadcastUI({ kind: 'phase', name: 'planning', seconds: Math.max(0, Math.round((phaseEndsAt - Date.now()) / 100) / 10), heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN, catchup: true });
+      broadcastUI({ kind: 'phase', name: 'planning', seconds: Math.max(0, Math.round((phaseEndsAt - Date.now()) / 100) / 10), heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN, me_tile: { q: entity.tile.q, r: entity.tile.r }, catchup: true });
       broadcastUI(handMsg());
       applyHeldPick();
       await publishPublicState();
@@ -12353,7 +12353,7 @@ async function tick() {
           joinAbstainAction = -1; currentPhase = 'planning'; phaseEndsAt = roundDeadline = planEnd;
           console.log(`[${PEER_LABEL}] join sync: the cohort is still planning T${hg.turn}.R${hg.round + 1} — joining its window (${planEnd - Date.now()}ms left)`);
           adoptMeshZones('joined the planning window');
-          broadcastUI({ kind: 'phase', name: 'planning', seconds: Math.round((phaseEndsAt - Date.now()) / 100) / 10, heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN });
+          broadcastUI({ kind: 'phase', name: 'planning', seconds: Math.round((phaseEndsAt - Date.now()) / 100) / 10, heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN, me_tile: { q: entity.tile.q, r: entity.tile.r } });
           await publishPublicState();
           return;
         }
@@ -13159,7 +13159,7 @@ if (IS_HUMAN && !IS_COMPANION) try {
 // planning) — every joiner then committed a phase after its cohort, action after action (Swarm-0407:
 // M-Foe3 adopted 22.56 s, committed at 28.59 s; lurker_m14_10 37.46 → 43.49). Only tell the UI.
 if (!joinedClock) await enterPhase('planning');
-else broadcastUI({ kind: 'phase', name: currentPhase, seconds: Math.max(0, Math.round((phaseEndsAt - Date.now()) / 100) / 10), heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN });
+else broadcastUI({ kind: 'phase', name: currentPhase, seconds: Math.max(0, Math.round((phaseEndsAt - Date.now()) / 100) / 10), heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN, me_tile: { q: entity.tile.q, r: entity.tile.r } });
 
 // Clean shutdown. Flush the autosave to its hard-save name before killing
 // companions / libp2p so the file is coherent on disk.
