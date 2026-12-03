@@ -32,7 +32,8 @@ const DIMS_FIXTURE = process.env.CHAOSD6_DIMS_FIXTURE || '';
 const radicleEnv = DIMS_FIXTURE ? { ...radicleEnvReal, enabled: true, reason: null } : radicleEnvReal;
 const listPublishedDimensions = async (opts) => DIMS_FIXTURE ? JSON.parse(await fs.readFile(DIMS_FIXTURE, 'utf8')) : listRadicleDimensions(opts);
 import { enrichDimensions, planDelete, removeLocalDirs, loadHidden, hideDimension, mineMapsOf, OLD_AFTER_MS, LOCAL_ONLY_NOTE } from './dims-local.mjs';
-import { createNostrBus, DEFAULT_RELAYS } from './nostr-bus.mjs';
+import { createNostrBus, DEFAULT_RELAYS, attachNostrHub } from './nostr-bus.mjs';
+import { WebSocketServer } from 'ws';
 import { fancyLabel } from './js/names.js';
 import { listSavedDimensions as listLocalTmjSaves, DIMENSIONS_DIR, readPrivateMark } from './tools/autosave.mjs';
 import { isTestMode, PRIVATE_TEST_ENV, privateDimId } from './join-plan.mjs';
@@ -282,8 +283,12 @@ function commonPeerEnv() {
     UI_PORT: String(process.env.UI_PORT || 7357),
     ...(process.env.DISCOVERY_URL ? { DISCOVERY_URL: process.env.DISCOVERY_URL } : {}),
     ...(process.env.NOSTR_RELAYS ? { NOSTR_RELAYS: process.env.NOSTR_RELAYS } : {}),
+    // The machine's Nostr hub (2026-12-03, nostr-bus.mjs): my peers' bus items go out bundled under one key — the
+    // relays limit events per IP, and every unit of this box shares the IP. NOSTR_HUB=0: each peer on its own.
+    ...(NOSTR_HUB ? { NOSTR_HUB_URL: `ws://127.0.0.1:${process.env.UI_PORT || 7357}/nostr-hub` } : {}),
   };
 }
+const NOSTR_HUB = process.env.NOSTR_HUB !== '0' && process.env.NOSTR_ENABLED !== '0';
 
 // Test-team allies stand this far from player-1 (user ruling 2026-11-13):
 // 'strong' inside STRONG_RADIUS, 'reachable' just past it, inside REACH_RADIUS.
@@ -1325,6 +1330,14 @@ const server = http.createServer(async (req, res) => {
 });
 const PORT = Number(process.env.UI_PORT || 7357);
 server.listen(PORT, '127.0.0.1', () => console.log(`[ui-server] http://127.0.0.1:${PORT}${LAUNCHER_MODE ? ' (launcher mode)' : ''}`));
+if (NOSTR_HUB) {   // /nostr-hub: the local peers' bus items, bundled for the machine (loopback only, like the server)
+  const hubWss = new WebSocketServer({ noServer: true });
+  attachNostrHub(hubWss);
+  server.on('upgrade', (req, socket, head) => {
+    if (new URL(req.url, 'http://x').pathname !== '/nostr-hub') return;
+    hubWss.handleUpgrade(req, socket, head, (ws) => hubWss.emit('connection', ws, req));
+  });
+}
 
 // Profile ⇄ chaosD6-Profiles on Radicle (teams/<Team> branch; profile-radicle.mjs). Keeps running while games
 // write deaths / kills into profile.json. PROFILE_SYNC=0 turns it off.

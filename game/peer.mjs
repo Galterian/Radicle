@@ -57,6 +57,7 @@ import { pickAltAction, pickManipTarget, applyManipSwap, isWildMonster, prophetP
 import * as CS from './class-state.mjs';   // class isolation phase 2: the generic class-state store (snapshot class_state_json)
 import fsSync from 'node:fs';
 import os from 'node:os';
+import v8 from 'node:v8';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
@@ -2434,6 +2435,7 @@ let lastBusAt = 0;                 // last envelope / snapshot that went out on 
 // world_sig asks that peer for its full state (worldSigCheck → `state_ask` on libp2p, targeted bus `who`).
 // WORLD_LEAN=0: the strings on every envelope again (A/B).
 const WORLD_LEAN = ENV.WORLD_LEAN !== '0';
+const directHeardAt = new Map();   // peer id → last libp2p message authored by it (waitingOnBusOnly; up here: the listener runs from boot)
 const BEHIND_CLOSE = ENV.BEHIND_CLOSE !== '0';   // enterPhase: a non-human unit behind the cohort closes its window at once
 const WORLD_CARRY = 6;
 let worldSigMemo = { e: null, l: null, sig: '' };
@@ -2552,6 +2554,7 @@ libp2p.services.pubsub.addEventListener('message', (ev) => {
   if (ev.detail.topic !== TOPIC_STRONG) return;
   try {
     const env = JSON.parse(new TextDecoder().decode(ev.detail.data)); netStat('libp2p', 'in', env?.type || env?.kind, ev.detail.data.length);
+    { const who = env?.actor_peer_id || env?.state?.peer_id; if (who) directHeardAt.set(who, Date.now()); }   // waitingOnBusOnly
     // Full public snapshot frame (not an envelope: no tape, no hash — older builds drop it on dimension_id).
     // `clock` (M6 step 1): the slim core record sent on every clock change (publishClock) — merged the same way.
     if ((env?.kind === 'state' || env?.kind === 'clock') && env.dim === DIM_ID) { if (mergePeerState(env.state)) peersToUI(); return; }
@@ -3210,6 +3213,63 @@ function memReport() {
     // hosted (unit host / team host): the heap is the host isolate's, shared by its units — the memory panel counts it once per host
     ...(UNIT_HOST ? { host: UNIT_HOST.uid || `${UNIT_HOST.label}@${process.pid}`, host_name: UNIT_HOST.name || UNIT_HOST.label, host_units: UNIT_HOST.count?.() ?? null } : {}) };
 }
+// Memory census (2026-12-03, phone leak hunt: the phone's monsters team host grew 150 → 813 MB in ~1 h and hit its
+// heap limit; desktop hosts stay flat). Every MEM_CENSUS_MS (default 5 min, 0 = off) a line with the entry count of
+// each long-lived collection of this unit that holds ≥ 100 entries, the gossipsub internals, the tape / peer
+// snapshot bytes and what grew since the last line — hosted units share one heap, so this says WHICH unit's state grows.
+const MEM_CENSUS_MS = Number(ENV.MEM_CENSUS_MS ?? 300_000);
+let memCensusLast = null;
+function memCensus() {
+  const sz = (x) => (x == null ? 0 : typeof x.size === 'number' ? x.size : Array.isArray(x) ? x.length : 0);
+  const c = {};
+  const put = (name, get) => { try { const n = sz(get()); if (n) c[name] = n; } catch {} };
+  const named = { hg_tape: () => hg.tape, peersPublic: () => peersPublic, envSeen: () => envSeen, envSeenOrder: () => envSeenOrder, membersAt: () => membersAt,
+    commitsSeen: () => commitsSeen, revealsSeen: () => revealsSeen, cohortSelf: () => cohortSelf, selfVotes: () => selfVotes, playedFor: () => playedFor,
+    lastStateHashes: () => lastStateHashes, knownTiles: () => knownTiles, wireHeard: () => wireHeard, snapPrior: () => snapPrior, parsedSketches: () => parsedSketches,
+    outPeers: () => outPeers, supersededBy: () => supersededBy, dialled: () => dialled, dialFailed: () => dialFailed, addrsOf: () => addrsOf, healedAt: () => healedAt,
+    rttOf: () => rttOf, linkPrunedAt: () => linkPrunedAt, directHeardAt: () => directHeardAt, worldSigHave: () => worldSigHave, worldAskAt: () => worldAskAt,
+    recentActs: () => recentActs, recentSeen: () => recentSeen, sightings: () => sightings, heroInfo: () => heroInfo, parleyAnswers: () => parleyAnswers,
+    parleyPending: () => parleyPending, parleyAsks: () => parleyAsks, heroTrade: () => heroTrade, tradesOut: () => tradesOut, tradesIn: () => tradesIn,
+    worldTraps: () => _worldTraps, rwCache: () => _rwCache, trapSiteMemo: () => _trapSiteMemo, ringPlanned: () => ringPlanned, ringSkip: () => ringSkip,
+    mapSyncOfferedAt: () => mapSyncOfferedAt, mapLagSince: () => mapLagSince, mapLegacyFirstSeen: () => mapLegacyFirstSeen, blockAddedAt: () => blockAddedAt,
+    seedBlocks: () => seedBlocks, doorMaps: () => doorMaps, mapSketch: () => mapSketch, deck: () => deck, hand: () => hand, discard: () => discard, heldCards: () => heldCards,
+    companions: () => companions, raidLogged: () => raidLogged, raidAsked: () => raidAsked, raidOnDen: () => raidOnDen, raidWhyLogged: () => raidWhyLogged,
+    villageLogged: () => villageLogged, villageAtWar: () => villageAtWar, villageInside: () => villageInside, tradeTried: () => tradeTried, tradeWaitLog: () => tradeWaitLog,
+    tradeMarkAt: () => tradeMarkAt, talkN: () => talkN, packMisses: () => packMisses, packInFlight: () => packInFlight, unitMem: () => unitMem, awakeLast: () => awakeLast,
+    giftsSeen: () => giftsSeen, gatesSeen: () => gatesSeen, releasedLogged: () => releasedLogged, hiredTried: () => hiredTried, selfQueryAnswered: () => selfQueryAnswered,
+    wizardSkip: () => wizardSkip, roarState: () => roarState, questBusy: () => questBusy, thankedQuests: () => thankedQuests, smithMenu: () => smithMenu,
+    lurkersChecked: () => lurkersChecked, replacedGhosts: () => replacedGhosts, summonStandins: () => summonStandins, shadowedHeroes: () => shadowedHeroes,
+    lurkerDiscsLater: () => lurkerDiscsLater, visionGrants: () => visionGrants, activeZones: () => activeZones, uiClients: () => uiClients };
+  for (const [k, g] of Object.entries(named)) put(k, g);
+  // gossipsub's own maps / sets (seen cache, message cache, peer scores, streams …), whatever this version calls them
+  try {
+    const gs = libp2p.services.pubsub;
+    for (const k of Object.keys(gs)) {
+      const v = gs[k];
+      if (v instanceof Map || v instanceof Set) put(`gs.${k}`, () => v);
+      else if (v && typeof v === 'object') for (const k2 of ['entries', 'msgs', 'history', 'peerStats']) if (v[k2] instanceof Map || v[k2] instanceof Set || Array.isArray(v[k2])) put(`gs.${k}.${k2}`, () => v[k2]);
+    }
+    c.connections = libp2p.getConnections().length;
+  } catch {}
+  // process-wide (shared by hosted units): live timers / handles by type, and V8 contexts (a detached one = a leaked realm)
+  let res = '';
+  try {
+    const by = {}; for (const t of process.getActiveResourcesInfo?.() || []) by[t] = (by[t] || 0) + 1;
+    const hs = v8.getHeapStatistics();
+    res = ` · resources ${Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} ${n}`).join(', ')} · contexts ${hs.number_of_native_contexts} (detached ${hs.number_of_detached_contexts})`;
+  } catch {}
+  let tapeState = 0, tapeBytes = 0, peersBytes = 0;
+  try { for (const e of hg.tape) { if (e.state) tapeState++; tapeBytes += JSON.stringify(e).length; } } catch {}
+  try { for (const s of peersPublic.values()) peersBytes += JSON.stringify(s).length; } catch {}
+  const mu = process.memoryUsage(), mb = (n) => Math.round(n / 1048576);
+  let spaces = '';
+  try { spaces = v8.getHeapSpaceStatistics().filter(s => s.space_used_size > 4 * 1048576).map(s => `${s.space_name.replace(/_space$/, '')} ${mb(s.space_used_size)}`).join(', '); } catch {}
+  const big = Object.entries(c).filter(([k, n]) => n >= 100 || k === 'hg_tape' || k === 'peersPublic').sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(' · ');
+  const grew = memCensusLast ? Object.entries(c).map(([k, n]) => [k, n - (memCensusLast[k] || 0)]).filter(([, d]) => d >= 50).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, d]) => `${k} +${d}`).join(', ') : '';
+  memCensusLast = c;
+  console.log(`[${PEER_LABEL}] [mem] census T${hg.turn}.R${hg.round + 1}: heap ${mb(mu.heapUsed)}/${mb(mu.heapTotal)} MB ext ${mb(mu.external)} (${spaces}) · tape ${tapeState} with state, ${Math.round(tapeBytes / 1024)} KB · peer snapshots ${Math.round(peersBytes / 1024)} KB · ${big}${grew ? ` · grew: ${grew}` : ''}${res}`);
+}
+if (MEM_CENSUS_MS > 0) { setTimeout(memCensus, 60_000).unref?.(); setInterval(memCensus, MEM_CENSUS_MS).unref?.(); }
 function unitsFlat() {
   const out = [];
   for (const [label, e] of unitMem) {
@@ -3736,7 +3796,7 @@ if (NOSTR_ENABLED) {
   });
   setInterval(() => {
     const s = bus.stats();
-    console.log(`[${PEER_LABEL}] bus: ${s.open}/${bus.relays.length} relays, sent ${s.sent}, received ${s.received}${s.dropped ? `, rejected ${s.dropped}` : ''}`);
+    console.log(`[${PEER_LABEL}] bus: ${s.open}/${bus.relays.length} relays, sent ${s.sent}, received ${s.received}${s.dropped ? `, rejected ${s.dropped}` : ''}${s.events ? ` · ${s.events} relay events from this ${process.env.NOSTR_HUB_URL ? 'machine' : 'process'}` : ''}${s.lat_ms !== null && s.lat_ms !== undefined ? ` · latency median ${s.lat_ms} ms (${s.lat_n})` : ''}`);
   }, 60_000);
 } else {
   console.log(`[${PEER_LABEL}] nostr bus disabled (NOSTR_ENABLED=0) — only direct links will carry traffic`);
@@ -4027,6 +4087,32 @@ function waitingOnBusyMember(map, phaseWanted) {
 // A member whose commit for this action we hold is alive, at our action and about to reveal — over the
 // public bus (phone ↔ desktop) that reveal can land seconds after ours. Closing the action without it
 // means its attack never touches us here while its own resolver applies it (rejoined hero "back to 4 HP").
+// Bus-only members (user 2026-12-03, phone test "4S - Ashfall Micro": no direct link phone ↔ desktop, the public
+// relays delivered each side's commits / reveals ~3.5 s late, past the 0.4 + 1.2 s window, both ways): a member I
+// have not heard over libp2p (any hop) for BUS_ONLY_MS but did hear lately (its snapshot is fresh) gets BUS_WAIT_MS
+// more past the cap — for its commit (reveal phase) and for its reveal (resolution). Stretches only the actions
+// such a member is in; BUS_WAIT_MS=0: off.
+const BUS_WAIT_MS = Math.max(0, Number(ENV.BUS_WAIT_MS ?? 3000));
+const BUS_ONLY_MS = 20_000;
+const isBusOnly = (id) => Date.now() - (directHeardAt.get(id) || 0) > BUS_ONLY_MS;
+let busWaits = 0;
+function waitingOnBusOnly(map, phase) {
+  if (!BUS_WAIT_MS || !bus || Date.now() > phaseEndsAt + BUS_WAIT_MS) return false;
+  const seen = map.get(hg.action) || new Set();
+  for (const id of expectedMembers(phase)) {
+    if (seen.has(id) || !isBusOnly(id)) continue;
+    const p = peersPublic.get(id);
+    if (!p || (p.life ?? 1) <= 0 || Date.parse(p.last_seen || 0) < Date.now() - 15_000) continue;
+    if (typeof p.action === 'number' && (p.action < hg.action - 1 || p.action > hg.action)) continue;
+    if (waitingOnBusOnly.said !== `${hg.action}|${phase}`) {
+      waitingOnBusOnly.said = `${hg.action}|${phase}`;
+      const n = ++busWaits;
+      if (n <= 5 || n % 50 === 0) console.log(`[${PEER_LABEL}] bus wait: ${p.name || id} is reachable over the bus only — giving its ${phase === 'reveal' ? 'reveal' : 'commit'} for T${hg.turn}.R${hg.round + 1} up to ${BUS_WAIT_MS} ms more (#${n})`);
+    }
+    return true;
+  }
+  return false;
+}
 function waitingOnCommitter() {
   if (Date.now() > phaseEndsAt + REVEAL_GRACE_MS) return false;
   const committed = commitsSeen.get(hg.action), seen = revealsSeen.get(hg.action) || new Set();
@@ -12080,7 +12166,7 @@ async function tick() {
       // Reveal once everyone has committed (so nobody adapts to an early
       // reveal), or when the cap expires and stragglers are treated as EP.
       if (!allIn(commitsSeen)) await pullFromDiscovery('commits', commitsSeen);
-      if (!allIn(commitsSeen) && (!expired || (!CLOCK_SCHEDULE && waitingOnBusyMember(commitsSeen, 'planning')))) return;
+      if (!allIn(commitsSeen) && (!expired || (!CLOCK_SCHEDULE && (waitingOnBusyMember(commitsSeen, 'planning') || waitingOnBusOnly(commitsSeen, 'planning'))))) return;
       await doReveal();
       enterPhase('resolution');
     } else if (currentPhase === 'resolution') {
@@ -12112,7 +12198,7 @@ async function tick() {
         return;
       }
       if (!allIn(revealsSeen)) await pullFromDiscovery('reveals', revealsSeen);
-      if (!allIn(revealsSeen) && (!expired || (!CLOCK_SCHEDULE && (waitingOnBusyMember(revealsSeen, 'reveal') || waitingOnCommitter())))) return;
+      if (!allIn(revealsSeen) && (!expired || (!CLOCK_SCHEDULE && (waitingOnBusyMember(revealsSeen, 'reveal') || waitingOnCommitter() || waitingOnBusOnly(revealsSeen, 'reveal'))))) return;
       if (bootRevealPending()) return;   // my first actions: every committed unit's reveal too (bounded by HANDSHAKE_HARD_CAP_MS)
       await doResolution();
       await endRound();
