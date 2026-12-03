@@ -4228,18 +4228,40 @@ const BUS_WAIT_MS = Math.max(0, Number(ENV.BUS_WAIT_MS ?? 3000));
 const BUS_ONLY_MS = 20_000;
 const isBusOnly = (id) => Date.now() - (directHeardAt.get(id) || 0) > BUS_ONLY_MS;
 let busWaits = 0;
+// A bus-only member whose wait ran out unanswered → the action it happened in. It is not waited for again for
+// BUS_MISS_ACTIONS actions (phone test 2026-12-03 14:53, Hollow-Deep-4ss: the phone hero and the desktop hero, bus-only
+// to each other, each waited the full window for the other's frame of an action the other had already skipped by a
+// catch-up; neither resolved an action again — +2 catch-up every 8 s on both sides, every pick lost).
+const busMissed = new Map();
+const BUS_MISS_ACTIONS = 3;
 function waitingOnBusOnly(map, phase) {
-  if (!BUS_WAIT_MS || !bus || Date.now() > phaseEndsAt + BUS_WAIT_MS) return false;
+  if (!BUS_WAIT_MS || !bus) return false;
   const seen = map.get(hg.action) || new Set();
+  const old = waitingOnBusOnly.waited;
+  if (old && Number(old.key.split('|')[0]) !== hg.action) {   // left that action mid-wait (a catch-up): unanswered
+    const a = Number(old.key.split('|')[0]), got = (old.key.endsWith('|reveal') ? revealsSeen : commitsSeen).get(a) || new Set();
+    for (const id of old.ids) if (!got.has(id)) busMissed.set(id, a);
+    waitingOnBusOnly.waited = null;
+  }
+  if (Date.now() > phaseEndsAt + BUS_WAIT_MS) {
+    if (waitingOnBusOnly.waited?.key === `${hg.action}|${phase}`) {
+      for (const id of waitingOnBusOnly.waited.ids) if (!seen.has(id)) busMissed.set(id, hg.action);
+      waitingOnBusOnly.waited = null;
+    }
+    return false;
+  }
   for (const id of expectedMembers(phase)) {
     if (seen.has(id) || !isBusOnly(id)) continue;
+    if (busMissed.has(id) && hg.action - busMissed.get(id) <= BUS_MISS_ACTIONS) continue;
     const p = peersPublic.get(id);
     if (!p || (p.life ?? 1) <= 0 || Date.parse(p.last_seen || 0) < Date.now() - 15_000) continue;
-    // At my action ± the bus: a member already one ahead has SENT its commit / reveal for my action — it is on the bus,
-    // ~1 s (phone test 0.137, 2026-12-03: the desktop villagers' frames said "next action", so the phone never waited,
-    // resolved them from their fallbacks and they mine — "still loosing 50% of my phone actions"). Two behind has not
-    // committed to my action yet: no wait for it (it catches up by itself).
-    if (typeof p.action === 'number' && (p.action < hg.action - 1 || p.action > hg.action + 1)) continue;
+    // At my action, or one ahead (it has SENT its commit / reveal for my action — it is on the bus, ~1 s; phone test
+    // 0.137, 2026-12-03: the desktop villagers' frames said "next action", so the phone never waited, resolved them from
+    // their fallbacks and they mine — "still loosing 50% of my phone actions"). Behind: it has not committed to my
+    // action yet and may never (it is waiting itself, or skips it by a catch-up) — no wait for it.
+    if (typeof p.action === 'number' && (p.action < hg.action || p.action > hg.action + 1)) continue;
+    const w = waitingOnBusOnly.waited;
+    if (w?.key === `${hg.action}|${phase}`) w.ids.add(id); else waitingOnBusOnly.waited = { key: `${hg.action}|${phase}`, ids: new Set([id]) };
     if (waitingOnBusOnly.said !== `${hg.action}|${phase}`) {
       waitingOnBusOnly.said = `${hg.action}|${phase}`;
       const n = ++busWaits;

@@ -1426,16 +1426,26 @@ function wireArchive() {
 // World-generated features (user spec general_ux_token_generated, 2026-10-30): terrain regions, Shrines, Schools,
 // Crystals … derived from the dimension seed for every known hex (map.js featureAt), corrected by what players
 // did to them (every peer's world_edits_json: gone / moved). Cached per map version + edits.
+// The merged edits are rebuilt only when some peer's world_edits_json changed (phone test 2026-12-03: parsing every
+// peer's edits and concatenating them into the cache key on EVERY frame took 56 % of the phone web view's CPU — 415
+// long tasks a minute — so a journey's next step went out seconds late, after the planning window had closed).
 let worldCache = { key: '', list: [] };
-function worldFeatures() {
+let worldEditsMemo = { srcs: [], edits: new Map(), ver: 0 };
+let tileTokensMemo = { world: null, srcs: [], ids: [], alls: [], out: [] };
+function worldEdits() {
+  const m = worldEditsMemo, ents = state.entities;
+  if (ents.length === m.srcs.length && ents.every((p, i) => (p.world_edits_json || '') === m.srcs[i])) return m;
   const edits = new Map();
-  let editsKey = '';
-  for (const p of state.entities) {
+  for (const p of ents) {
     let list = []; try { list = JSON.parse(p.world_edits_json || '[]'); } catch {}
     for (const e of list) { const cur = edits.get(e.id); if (!cur || e.gone || (!cur.gone && (e.at ?? 0) >= (cur.at ?? 0))) edits.set(e.id, e); }
-    editsKey += p.world_edits_json || '';
   }
-  const key = `${state.map.seed}|${state.mapVersion}|${editsKey}`;
+  worldEditsMemo = { srcs: ents.map(p => p.world_edits_json || ''), edits, ver: m.ver + 1 };
+  return worldEditsMemo;
+}
+function worldFeatures() {
+  const { edits, ver } = worldEdits();
+  const key = `${state.map.seed}|${state.mapVersion}|${ver}`;
   if (key === worldCache.key) return worldCache.list;
   const list = [];
   for (const t of state.map.tiles()) {
@@ -4521,10 +4531,13 @@ function wireInput() {
     ui: state.ui,
     get brokenBuildings() { return brokenBuildings(); },
     dungeonIsExplored,
-    get tileTokens() {
+    get tileTokens() {   // read several times a frame: rebuilt only when a peer's tokens or the world features changed
+      const world = worldFeatures(), ents = state.entities, m = tileTokensMemo;
+      if (m.world === world && ents.length === m.srcs.length && ents.every((p, i) => (p.tile_tokens_json || '') === m.srcs[i] && p.peer_id === m.ids[i] && p.alliance === m.alls[i])) return m.out;
       const out = [];
-      for (const p of state.entities) { try { for (const t of JSON.parse(p.tile_tokens_json || '[]')) out.push({ ...t, owner: p.peer_id, alliance: p.alliance }); } catch {} }
-      out.push(...worldFeatures());
+      for (const p of ents) { try { for (const t of JSON.parse(p.tile_tokens_json || '[]')) out.push({ ...t, owner: p.peer_id, alliance: p.alliance }); } catch {} }
+      out.push(...world);
+      tileTokensMemo = { world, srcs: ents.map(p => p.tile_tokens_json || ''), ids: ents.map(p => p.peer_id), alls: ents.map(p => p.alliance), out };
       return out;
     },
     // Obstacles (Creation walls) from everyone's snapshot; traps only as I may know them:

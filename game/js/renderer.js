@@ -913,10 +913,12 @@ export function createRenderer(canvas, state) {
       worldDrawn.add(t);
     }
     // Tile tokens (dice left on hexes by effects), bottom-right of the hex.
+    const tokensBefore = new Map();   // "q,r" → tokens of that hex earlier in the list (was a filter per token: O(n²) a frame)
     for (const t of (state.tileTokens || [])) {
+      const hk = `${t.q},${t.r}`, i = tokensBefore.get(hk) || 0;
+      tokensBefore.set(hk, i + 1);
       if (worldDrawn.has(t) || tokenDrawn.has(t)) continue;   // the die only while its building sprite is not loaded
       const { x, y } = tilePx(t.q, t.r);
-      const i = (state.tileTokens || []).filter(o => o.q === t.q && o.r === t.r).indexOf(t);
       // 2026-11-17 (Fossilization request): a bigger die with the element's letter on top so an Earth / Vitality
       // bonus (filled) or shield (hollow, 🛡 corner) token reads at a glance next to the unit standing on it.
       const tx = x + HEX_SIZE * 0.45 - i * 15, ty = y + HEX_SIZE * H_SQUASH * 0.55;
