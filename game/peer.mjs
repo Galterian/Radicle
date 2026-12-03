@@ -5671,7 +5671,10 @@ async function doResolution() {
     if (why) {
       r.action = 'EP'; effAction.set(r.actor, 'EP'); r.moveAs = null; r.chargeBan = why;
       if (r.effect && !r.effect.is_instant) { r.effect = null; r.noEmit = true; }
-      log(`[${PEER_LABEL}] charges: ${chName(r.actor)} may not play ${code} — ${why}; the action is lost`);
+      // which enemies made it "near" / "chasing" (swarm-1639 T18.R3: only the 2 dead players' nodes banned den_2_10_1's EM)
+      const me = view.get(r.actor), mt = me && Number.isInteger(me.tile_q) ? { q: me.tile_q, r: me.tile_r } : null;
+      const who = mt ? [...view.keys()].filter(o => o !== r.actor && lifeOf(o) > 0 && enemyOf(r.actor, o)).map(o => { const ov = view.get(o); const d = distBetween(r.actor, o); const ch = Number.isInteger(ov?.tile_q) && isChasing(parseMoveFrom(ov.mv_from), { q: ov.tile_q, r: ov.tile_r }, mt, hg.action, chHexDist); return d <= 1 || ch ? `${o.replace(/^peer:/, '')} hp${lifeOf(o)} d${d}${ch ? ` chasing(mv ${ov.mv_from})` : ''} snap a${ov?.resolved_action ?? '?'}` : null; }).filter(Boolean) : [];
+      log(`[${PEER_LABEL}] charges: ${chName(r.actor)} may not play ${code} — ${why}; the action is lost [${who.join('; ') || 'nobody'}]`);
       continue;
     }
     const it = usedItem(st, code);
