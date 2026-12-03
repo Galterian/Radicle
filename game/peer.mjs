@@ -58,6 +58,7 @@ import * as CS from './class-state.mjs';   // class isolation phase 2: the gener
 import fsSync from 'node:fs';
 import os from 'node:os';
 import v8 from 'node:v8';
+import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
@@ -713,6 +714,18 @@ const gun = NOGUN ? nullGun() : Gun({
   stats: false,
 });
 if (!NOGUN) netAttachGun(gun);
+// Gun's message dedup (gun.js Dup): every 9 s dup.drop copies ALL its ids and expires them 99 per job on setTimeout.turn
+// — one job queue for the whole gun module, i.e. for every unit of a team host. On the phone that queue ran ~20k jobs
+// behind (incoming member nodes), a drop never finished before the next began: 392 overlapping drops each held a copy of
+// up to 38,686 ids (59 MB in the phone's village host, 2026-12-03 heap snapshot), and the ids never expired. Same
+// expiry, one pass — Gun looks dup.drop up each time it schedules it.
+if (!NOGUN) try {
+  const dup = gun._.root.dup, s = dup?.s;
+  if (s && typeof dup.drop === 'function') dup.drop = function (age) {
+    dup.to = null; dup.now = +new Date;
+    for (const id in s) { const it = s[id]; if (it && (age || 9000) > (dup.now - it.was)) continue; delete s[id]; }
+  };
+} catch {}
 netStart({ label: PEER_LABEL });
 const wipeGunDir = () => { try { fsSync.rmSync(GUN_DIR, { recursive: true, force: true }); } catch {} };
 if (!UNIT_HOST) process.on('exit', wipeGunDir);   // hosted: peerStop wipes it
@@ -3218,6 +3231,11 @@ function memReport() {
 // each long-lived collection of this unit that holds ≥ 100 entries, the gossipsub internals, the tape / peer
 // snapshot bytes and what grew since the last line — hosted units share one heap, so this says WHICH unit's state grows.
 const MEM_CENSUS_MS = Number(ENV.MEM_CENSUS_MS ?? 300_000);
+// …and how long this isolate stood still since the last line (user 2026-12-03: "the memory starvation might be the
+// cause of missing round actions"): event-loop delay p99 / max, and the GC time inside it (count, total, longest).
+const loopDelay = (() => { try { const h = monitorEventLoopDelay({ resolution: 20 }); h.enable(); return h; } catch { return null; } })();
+const gcStat = { n: 0, ms: 0, max: 0 };
+try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { gcStat.n++; gcStat.ms += e.duration; if (e.duration > gcStat.max) gcStat.max = e.duration; } }).observe({ entryTypes: ['gc'] }); } catch {}
 let memCensusLast = null;
 function memCensus() {
   const sz = (x) => (x == null ? 0 : typeof x.size === 'number' ? x.size : Array.isArray(x) ? x.length : 0);
@@ -3241,6 +3259,8 @@ function memCensus() {
     lurkersChecked: () => lurkersChecked, replacedGhosts: () => replacedGhosts, summonStandins: () => summonStandins, shadowedHeroes: () => shadowedHeroes,
     lurkerDiscsLater: () => lurkerDiscsLater, visionGrants: () => visionGrants, activeZones: () => activeZones, uiClients: () => uiClients };
   for (const [k, g] of Object.entries(named)) put(k, g);
+  // Gun: its job queue (shared by the host's units — a backlog here is Gun ingest falling behind), dedup ids, live souls
+  try { c.gun_queue = setTimeout.turn?.s?.length || 0; const r = gun._?.root; c.gun_dup = Object.keys(r?.dup?.s || {}).length; c.gun_souls = Object.keys(r?.next || {}).length; } catch {}
   // gossipsub's own maps / sets (seen cache, message cache, peer scores, streams …), whatever this version calls them
   try {
     const gs = libp2p.services.pubsub;
@@ -3267,15 +3287,17 @@ function memCensus() {
   const big = Object.entries(c).filter(([k, n]) => n >= 100 || k === 'hg_tape' || k === 'peersPublic').sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(' · ');
   const grew = memCensusLast ? Object.entries(c).map(([k, n]) => [k, n - (memCensusLast[k] || 0)]).filter(([, d]) => d >= 50).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, d]) => `${k} +${d}`).join(', ') : '';
   memCensusLast = c;
-  console.log(`[${PEER_LABEL}] [mem] census T${hg.turn}.R${hg.round + 1}: heap ${mb(mu.heapUsed)}/${mb(mu.heapTotal)} MB ext ${mb(mu.external)} (${spaces}) · tape ${tapeState} with state, ${Math.round(tapeBytes / 1024)} KB · peer snapshots ${Math.round(peersBytes / 1024)} KB · ${big}${grew ? ` · grew: ${grew}` : ''}${res}`);
+  let stall = '';
+  if (loopDelay) { stall = ` · loop delay p99 ${Math.round(loopDelay.percentile(99) / 1e6)} ms, max ${Math.round(loopDelay.max / 1e6)} ms · gc ${gcStat.n}× ${Math.round(gcStat.ms)} ms (longest ${Math.round(gcStat.max)} ms)`; loopDelay.reset(); gcStat.n = gcStat.ms = gcStat.max = 0; }
+  console.log(`[${PEER_LABEL}] [mem] census T${hg.turn}.R${hg.round + 1}: heap ${mb(mu.heapUsed)}/${mb(mu.heapTotal)} MB ext ${mb(mu.external)} (${spaces})${stall} · tape ${tapeState} with state, ${Math.round(tapeBytes / 1024)} KB · peer snapshots ${Math.round(peersBytes / 1024)} KB · ${big}${grew ? ` · grew: ${grew}` : ''}${res}`);
 }
 if (MEM_CENSUS_MS > 0) { setTimeout(memCensus, 60_000).unref?.(); setInterval(memCensus, MEM_CENSUS_MS).unref?.(); }
 // Heap snapshots on the phone (2026-12-03, leak hunt: the census showed no game collection growing, the hosts did):
 // each isolate (the hero's, every team host's — hosted units share one, the first unit to notice takes it) writes one
-// snapshot the first time its heap passes each MEM_SNAP_AT step (MB, default "200,350" on the phone, off elsewhere) into
+// snapshot the first time its heap passes each MEM_SNAP_AT step (MB, e.g. "200,350"; off by default — the 2026-12-03 leak hunt is done, a 350 MB snapshot froze its host ~6.5 min) into
 // MEM_SNAP_DIR (default the app's external files dir, readable with `adb pull`). Writing blocks this isolate for
 // seconds — the units in it miss an action or two; MEM_SNAP_AT=0 turns it off.
-const MEM_SNAP_AT = String(ENV.MEM_SNAP_AT ?? (IS_MOBILE ? '200,350' : '')).split(',').map(Number).filter(n => n > 0).sort((a, b) => a - b);
+const MEM_SNAP_AT = String(ENV.MEM_SNAP_AT ?? '').split(',').map(Number).filter(n => n > 0).sort((a, b) => a - b);
 const MEM_SNAP_DIR = ENV.MEM_SNAP_DIR || '/storage/emulated/0/Android/data/net.dimensions.radicle/files';
 if (MEM_SNAP_AT.length) setInterval(() => {
   const g = (globalThis.__chaosMemSnap ||= { done: new Set(), busy: false });
@@ -3291,6 +3313,7 @@ if (MEM_SNAP_AT.length) setInterval(() => {
     try { memCensus(); } catch {}
     const t0 = Date.now();
     const out = v8.writeHeapSnapshot(file);
+    try { fsSync.chmodSync(out, 0o664); } catch {}   // V8 writes 0600: adb's shell (group ext_data_rw) could not pull it
     console.log(`[${PEER_LABEL}] [mem] heap snapshot at ${mb} MB (step ${step}) → ${out} (${Math.round((Date.now() - t0) / 100) / 10} s)`);
   } catch (e) { console.warn(`[${PEER_LABEL}] [mem] heap snapshot failed: ${e.message}`); }
   finally { g.busy = false; }
@@ -4025,6 +4048,36 @@ function enterPhase(name) {
   if (name === 'planning') { adoptCohortSelf(); adoptSelfMajority(); schedulePrePlan(); const act = hg.action; setTimeout(() => { if (hg.action === act) buildFallback(); }, Math.min(800, Math.max(0, ms * 0.2))); }
   if (name === 'planning' && AI_ROLE && llmRouter?.available() && !IS_HUMAN) llmKick();
   broadcastUI({ kind: 'phase', name, seconds: Math.round(ms / 100) / 10, heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN });
+  if (name === 'planning') applyHeldPick();
+}
+
+// A pick that comes in after my planning window closed (reveal / resolution: my commit is out) used to be stored, never
+// played and wiped by endRound — the UI un-highlighted the card and I played my fallback. User 2026-12-03 (phone,
+// 4 s actions, bus waits): "the phone starts loosing its round action … 50% of them" — the handshake there is as long
+// as the planning window, so every other tap landed in it. It is held and played in the next action instead, its
+// hand indices re-aimed by card id (endRound changes the hand); a card no longer in hand drops what rode on it.
+let heldPick = null;   // { ws, queue, target, action }
+function holdPick(m, ws) {
+  if (!heldPick || heldPick.action !== hg.action) heldPick = { ws, ids: hand.map(c => c.card_id), action: hg.action, queue: null, target: null };
+  heldPick.ws = ws;
+  if (m.kind === 'queue') {
+    heldPick.ids = hand.map(c => c.card_id); heldPick.queue = m;
+    console.log(`[${PEER_LABEL}] pick held: it came in my ${currentPhase} phase of T${hg.turn}.R${hg.round + 1} — it plays in the next action`);
+  } else heldPick.target = m;
+}
+function applyHeldPick() {
+  const h = heldPick;
+  if (!h || hg.action === h.action) return;
+  heldPick = null;
+  if (hg.action - h.action > 2 || entity.life <= 0 || h.ws.readyState !== 1) return;
+  const at = (i) => { if (typeof i !== 'number') return i; const id = h.ids[i]; const j = id == null ? -1 : hand.findIndex(c => c.card_id === id); return j >= 0 ? j : null; };
+  const replay = (m) => h.ws.emit('message', Buffer.from(JSON.stringify({ ...m, held: true })));   // through the same handler
+  if (h.target) replay(h.target);
+  if (!h.queue) return;
+  const q = h.queue, slots = (q.slots || []).map(at);
+  if (slots.some(s => s === null)) { console.log(`[${PEER_LABEL}] held pick dropped: its card left my hand`); return; }
+  const chain = []; for (const i of (q.chain || []).map(at)) { if (i === null) break; chain.push(i); }
+  replay({ ...q, slots, skills: (q.skills || []).map(at).filter(i => i !== null), extra: at(q.extra), effect: at(q.effect), effect2: at(q.effect2), chain });
 }
 
 // Handshake bookkeeping: which strong-region members have committed / revealed
@@ -12192,6 +12245,7 @@ async function tick() {
       adoptCohortSelf();
       broadcastUI({ kind: 'phase', name: 'planning', seconds: Math.max(0, Math.round((phaseEndsAt - Date.now()) / 100) / 10), heartbeat: anyAdjacentOpponents(), turn: hg.turn, round: hg.round, rounds_per_turn: ROUNDS_PER_TURN, catchup: true });
       broadcastUI(handMsg());
+      applyHeldPick();
       await publishPublicState();
       return;
     }
@@ -12665,6 +12719,7 @@ wss.on('connection', (ws) => {
   ws.on('message', (buf) => {
     try {
       const m = JSON.parse(buf.toString());
+      if ((m.kind === 'queue' || m.kind === 'target') && currentPhase !== 'planning' && !m.held && IS_HUMAN) { holdPick(m, ws); return; }
       if (m.kind === 'queue') {
         if (locked) return;
         // Rule 1 + Rule 7: one action card per turn. Accept at most one slot;
