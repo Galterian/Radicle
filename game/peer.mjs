@@ -4171,6 +4171,10 @@ function committerNear(id) {
   if (!p || !Number.isInteger(p.tile_q) || !Number.isInteger(p.tile_r)) return true;
   return hexDistance({ tile_q: entity.tile.q, tile_r: entity.tile.r }, p) <= COMMITTER_RADIUS;
 }
+// The state hash covers only revealers within VOUCH_RADIUS of me: everyone who can touch them (a contesting mover inside
+// STRONG_RADIUS, a caster inside REVEAL_RADIUS) is then within COMMITTER_RADIUS, i.e. waited for. -1 = no limit.
+const VOUCH_RADIUS = ENV.VOUCH_RADIUS != null && ENV.VOUCH_RADIUS !== '' ? Number(ENV.VOUCH_RADIUS)
+  : COMMITTER_RADIUS > 0 ? Math.max(0, COMMITTER_RADIUS - Math.max(STRONG_RADIUS, Number(ENV.REVEAL_RADIUS || DEFAULT_REVEAL_RADIUS))) : -1;
 function expectedMembers(phase = 'planning') {
   const base = roundMembers.action === hg.action ? roundMembers.ids : computeStrongMembers();
   if (phase !== 'reveal') return base;
@@ -8246,9 +8250,16 @@ async function doResolution() {
   // taken off. Every peer that saw the same reveals computes the same bytes,
   // so a mismatch between two peers' hashes for the same action means their
   // inputs differed — and `region` lets the receiver say for which entity.
+  // Only units I can vouch for (swarm-1302, all 100 divergences): I wait for committers within COMMITTER_RADIUS of me,
+  // so a revealer whose rivals (a mover contesting its tile, a caster up to REVEAL_RADIUS away) may stand beyond that
+  // was resolved on partial input — vil_0_0_w0, 22 hexes from P-Agent5, missed the mover that contested (1,1) and let
+  // P-Agent5 through where 11 near peers vetoed it. Such units stay out of my hash and region (their near peers vouch).
+  const meAt = view.get(PEER_ID_STRING) || { tile_q: entity.tile.q, tile_r: entity.tile.r };
+  const vouched = (p) => !(VOUCH_RADIUS >= 0) || p.peer_id === PEER_ID_STRING || !Number.isInteger(p.tile_q) || hexDistance(meAt, p) <= VOUCH_RADIUS;
   const regionState = revealsThisTurn
     .map(r => view.get(r.actor))
     .filter(Boolean)
+    .filter(vouched)
     .map(p => {
       const t = nextTiles.get(p.peer_id) || { q: p.tile_q, r: p.tile_r };
       return { id: p.peer_id, tile: [t.q, t.r], life: Math.max(0, (p.life ?? 0) - sumDmg(damage.get(p.peer_id))), ...(fxRes?.tags.get(p.peer_id) ? { fx: fxRes.tags.get(p.peer_id) } : {}), ...(skRes?.tags.get(p.peer_id) ? { sk: skRes.tags.get(p.peer_id) } : {}), ...(clRes?.tags.get(p.peer_id) ? { cl: clRes.tags.get(p.peer_id) } : {}) };   /* S4: foreign skills only; CH: foreign classes only */   // E4: foreign casts only
