@@ -1475,7 +1475,7 @@ export function createRenderer(canvas, state) {
         ctx.font = 'bold 13px "Segoe UI Emoji", "Apple Color Emoji", ui-sans-serif, system-ui';
         ctx.lineWidth = 3.5;
         ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-        if (!strip) { ctx.strokeText(f.ok ? '✔' : '✖', x, y - 16); ctx.fillStyle = col; ctx.fillText(f.ok ? '✔' : '✖', x, y - 16); }
+        if (!strip) { const g = f.glyph || (f.ok ? '✔' : '✖'); ctx.strokeText(g, x, y - 16); ctx.fillStyle = col; ctx.fillText(g, x, y - 16); }
         ctx.font = 'bold 12px ui-sans-serif, system-ui, sans-serif';
         ctx.strokeText(f.text, x, y);
         ctx.fillStyle = col;

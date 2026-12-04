@@ -34,6 +34,12 @@
 //   - the other buses of the same transport (sibling units, hub clients) get each item at once, as they used to
 //     through the relays under their own keys.
 // Receivers read both the bundle and the old one-item event; NOSTR_BATCH=0 sends the old form (older builds).
+//
+// Fast lane (2026-12-04, user: "Try with relay over OCI if it will be faster and fallback to as it is"): our own relay
+// (tools/oci/bus-relay.mjs behind Caddy on the OCI seed, NOSTR_FAST_RELAYS) is listed first. It allows far more than
+// the public 60/min, so it gets its own queue flushed every BATCH_MS with its own generous bucket (NOSTR_FAST_MAX_PER_MIN)
+// — the public relays keep their 50/min bucket and still carry every item (fallback, and the path older builds read).
+// Each item carries `iid` (sender key + counter); a receiver delivers an item once, from whichever copy came first.
 
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -45,7 +51,10 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 // identities. Every publish there used to spit a "Policy violated and pubkey
 // is not in our web of trust" line into the log. The remaining three relays
 // accept us without a trust graph.
-export const DEFAULT_RELAYS = (process.env.NOSTR_RELAYS || 'wss://relay.primal.net,wss://relay.snort.social,wss://relay.nostr.net').split(',').map(s => s.trim()).filter(Boolean);
+const splitList = (s) => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
+export const FAST_RELAYS = splitList(process.env.NOSTR_FAST_RELAYS ?? 'wss://92-5-138-121.sslip.io/nostr');
+export const DEFAULT_RELAYS = process.env.NOSTR_RELAYS ? splitList(process.env.NOSTR_RELAYS)
+  : [...new Set([...FAST_RELAYS, 'wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net'])];
 export const CHAOS_KIND = 29517;            // ephemeral range 20000–29999
 const TAG_PREFIX = 'chaosd6:';
 const LOOKBACK_SEC = 30;                    // how far back a fresh subscription asks for
@@ -54,6 +63,8 @@ const BATCH = process.env.NOSTR_BATCH !== '0';
 const BATCH_MS = Math.max(0, Number(process.env.NOSTR_BATCH_MS ?? 80));
 const MAX_PER_MIN = Math.max(6, Number(process.env.NOSTR_MAX_PER_MIN || 50));   // relay.nostr.net: 60/60s per key
 const BURST = 6;
+const FAST_MAX_PER_MIN = Math.max(60, Number(process.env.NOSTR_FAST_MAX_PER_MIN || 1200));   // bus-relay.mjs: 3000/min per IP
+const FAST_BURST = 20;
 const MAX_EVENT_BYTES = 48_000;             // content of one bundle (relays cap events at ~64–128 KB)
 const ZIP_FROM = 1024;                      // deflate a bundle from this many JSON bytes on
 const IDLE_CLOSE_MS = 60_000;               // a transport with no bus left closes its sockets after this
@@ -97,11 +108,17 @@ function createTransport(relays) {
   const buses = new Set();                 // registered bus instances { dTag, deliver(item, meta), opened(url), note(...) }
   const seen = new Set(), seenOrder = [];  // event ids already delivered (dedupe across relays)
   const sockets = new Map();               // url -> { ws, open, backoff, timer }
-  const queue = new Map();                 // dTag -> items
+  const queue = new Map();                 // dTag -> items (public relays)
+  const fastQueue = new Map();             // dTag -> items (our own relays, FAST_RELAYS)
+  const fastUrls = new Set(relays.filter(u => FAST_RELAYS.includes(u)));
+  const seenItems = new Set(), seenItemOrder = [];   // item iids already delivered (one item reaches us on both lanes)
+  let iidSeq = 0;
+  const wins = {};                         // relay url -> items it delivered first (which lane is faster, in the stats)
   const stats = { open: 0, events: 0, dropped: 0, relays: {} };
   const lat = [];                          // ms from sent_at to delivery, last 200
   let flushTimer = null, idleTimer = null, closed = false;
   let tokens = BURST, tokenAt = Date.now();
+  let fastTokens = FAST_BURST, fastTokenAt = Date.now(), fastTimer = null;
   const log = (...a) => { for (const b of buses) return b.log(...a); };
   const warn = (...a) => { for (const b of buses) return b.warn(...a); };
 
@@ -109,6 +126,12 @@ function createTransport(relays) {
     if (seen.has(id)) return false;
     seen.add(id); seenOrder.push(id);
     if (seenOrder.length > 4000) for (const old of seenOrder.splice(0, 2000)) seen.delete(old);
+    return true;
+  }
+  function rememberItem(iid) {
+    if (seenItems.has(iid)) return false;
+    seenItems.add(iid); seenItemOrder.push(iid);
+    if (seenItemOrder.length > 20000) for (const old of seenItemOrder.splice(0, 10000)) seenItems.delete(old);
     return true;
   }
   const req = (slot, dTag) => {
@@ -129,6 +152,8 @@ function createTransport(relays) {
       let items; try { items = decodeItems(ev.content); } catch { return; }
       const share = Math.round(raw.length / Math.max(1, items.length));
       for (const it of items) {
+        if (typeof it.iid === 'string' && !rememberItem(it.iid)) { for (const b of buses) if (b.dTag === dTag) b.meter?.('in', 'dup', null, share); continue; }
+        wins[url] = (wins[url] || 0) + 1;
         if (typeof it.sent_at === 'number') { lat.push(Date.now() - it.sent_at); if (lat.length > 200) lat.shift(); }
         const meta = { from: it.from, pubkey: ev.pubkey, relay: url, created_at: ev.created_at, sent_at: it.sent_at };
         for (const b of buses) if (b.dTag === dTag) b.deliver(it, meta, share);
@@ -172,30 +197,44 @@ function createTransport(relays) {
     slot.backoff = Math.min(slot.backoff * 2, 30_000);
   }
   const openSlots = () => [...sockets.values()].filter(s => s.open && s.ws?.readyState === 1);
+  const openOf = (fast) => [...sockets.entries()].filter(([u, s]) => fastUrls.has(u) === fast && s.open && s.ws?.readyState === 1).map(([, s]) => s);
+  function sendEvent(slots, dTag, kindTag, content) {
+    const now = Math.floor(Date.now() / 1000);
+    const ev = signEvent(sk, pk, { kind: CHAOS_KIND, created_at: now, tags: [['d', dTag], ['t', kindTag], ['expiration', String(now + 300)]], content });
+    remember(ev.id);   // never echo our own event back through another relay
+    const frame = JSON.stringify(['EVENT', ev]);
+    for (const s of slots) { try { s.ws.send(frame); } catch {} }
+    stats.events++;
+  }
 
   function refill() {
     const now = Date.now();
     tokens = Math.min(BURST, tokens + (now - tokenAt) * MAX_PER_MIN / 60_000); tokenAt = now;
   }
   function schedule(ms) { if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; flush(); }, ms); }
+  function flushFast() {
+    if (!fastQueue.size) return;
+    const slots = openOf(true);
+    if (!slots.length) { fastQueue.clear(); return; }
+    const now = Date.now();
+    fastTokens = Math.min(FAST_BURST, fastTokens + (now - fastTokenAt) * FAST_MAX_PER_MIN / 60_000); fastTokenAt = now;
+    for (const [dTag, items] of fastQueue) {
+      if (fastTokens < 1) { scheduleFast(Math.ceil((1 - fastTokens) * 60_000 / FAST_MAX_PER_MIN)); return; }
+      fastQueue.delete(dTag);
+      for (const content of encodeItems(items)) { fastTokens -= 1; sendEvent(slots, dTag, 'batch', content); }
+    }
+  }
+  function scheduleFast(ms) { if (!fastTimer) fastTimer = setTimeout(() => { fastTimer = null; flushFast(); }, ms); }
   function flush() {
     if (!queue.size) return;
-    const slots = openSlots();
+    const slots = openOf(false);
     if (!slots.length) { queue.clear(); return; }   // no relay open: dropped, as an unbundled publish was
     for (const [dTag, items] of queue) {
       const contents = encodeItems(items);
       refill();
       if (tokens < contents.length && tokens < 1) { schedule(Math.ceil((1 - tokens) * 60_000 / MAX_PER_MIN)); return; }   // wait for a token; the bundle only grows
       queue.delete(dTag);
-      for (const content of contents) {
-        tokens -= 1;
-        const now = Math.floor(Date.now() / 1000);
-        const ev = signEvent(sk, pk, { kind: CHAOS_KIND, created_at: now, tags: [['d', dTag], ['t', BATCH ? 'batch' : (items[0]?.type || 'env')], ['expiration', String(now + 300)]], content });
-        remember(ev.id);   // never echo our own event back through another relay
-        const frame = JSON.stringify(['EVENT', ev]);
-        for (const s of slots) { try { s.ws.send(frame); } catch {} }
-        stats.events++;
-      }
+      for (const content of contents) { tokens -= 1; sendEvent(slots, dTag, BATCH ? 'batch' : (items[0]?.type || 'env'), content); }
     }
     if (queue.size) schedule(BATCH_MS);
   }
@@ -220,12 +259,13 @@ function createTransport(relays) {
       for (const b of buses) if (b !== from && b.dTag === dTag && b.local !== false) b.deliver(item, { from: item.from, pubkey: pk, relay: 'local', created_at: Math.floor(Date.now() / 1000), sent_at: item.sent_at }, 0);
       const n = openSlots().length;
       if (!n) return 0;
-      const q = queue.get(dTag) || []; q.push(item); queue.set(dTag, q);
-      if (!BATCH_MS) flush(); else schedule(BATCH_MS);
+      if (BATCH && typeof item.iid !== 'string') item.iid = `${pk.slice(0, 10)}:${(++iidSeq).toString(36)}`;
+      if (BATCH && openOf(true).length) { const f = fastQueue.get(dTag) || []; f.push(item); fastQueue.set(dTag, f); if (!BATCH_MS) flushFast(); else scheduleFast(BATCH_MS); }
+      if (openOf(false).length) { const q = queue.get(dTag) || []; q.push(item); queue.set(dTag, q); if (!BATCH_MS) flush(); else schedule(BATCH_MS); }
       return n;
     },
     openCount() { return openSlots().length; },
-    stats() { return { open: stats.open, events: stats.events, dropped: stats.dropped, relays: { ...stats.relays }, lat_ms: median(lat), lat_n: lat.length }; },
+    stats() { return { open: stats.open, events: stats.events, dropped: stats.dropped, relays: { ...stats.relays }, lat_ms: median(lat), lat_n: lat.length, first: { ...wins } }; },
   };
   return t;
 }
@@ -259,7 +299,7 @@ function hubTransport(url, relays) {
       let m; try { m = JSON.parse(typeof e.data === 'string' ? e.data : e.data.toString()); } catch { return; }
       if (m.op === 'hello') hubPk = m.pubkey;
       else if (m.op === 'open') { opened.push(m.url); for (const b of buses) if (b.dTag === m.dTag) b.opened(m.url); }
-      else if (m.op === 'ev') for (const b of buses) if (b.dTag === m.dTag) b.deliver(m.item, m.meta, m.bytes || 0);
+      else if (m.op === 'ev') { for (const b of buses) if (b.dTag === m.dTag) b.deliver(m.item, m.meta, m.bytes || 0); }   // braces: a bare `else` here bound to the inner if (stats never landed)
       else if (m.op === 'stats') t._stats = m.stats;
     };
     ws.onclose = () => { clearTimeout(timer); const was = up; up = false; if (!failed) toFallback(was ? 'closed' : 'refused'); };

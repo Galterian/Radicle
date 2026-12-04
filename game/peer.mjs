@@ -970,6 +970,12 @@ const profileChar = (() => {
     return c;
   } catch (e) { console.warn(`[${PEER_LABEL}] profile: ${PROFILE_FILE} unreadable (${e.message}) — playing ${CHARACTER_ID} as is`); return null; }
 })();
+// A test game (Test my character / team / Random — private, DIM_PRIVATE) plays the profile character as it is but
+// keeps nothing (user 2026-12-04: "just a test that will not affect your archives — if you kill a creature or die you
+// don't win and lose anything"): no card won into the archive, no deck card lost on death, no quest card spent.
+const TEST_GAME = DIM_PRIVATE || !!ENV.TEST_MODE;
+const PROFILE_KEEPS = !!profileChar && !TEST_GAME;
+const TEST_NOTE = ' — 🧪 a test game: you get and lose nothing, your archive and deck stay as they were';
 if (CHARACTER_ID) {
   const d = data.characters[CHARACTER_ID].data;
   const st = profileChar?.stats || d.stats;
@@ -3871,7 +3877,7 @@ if (NOSTR_ENABLED) {
   });
   setInterval(() => {
     const s = bus.stats();
-    console.log(`[${PEER_LABEL}] bus: ${s.open}/${bus.relays.length} relays, sent ${s.sent}, received ${s.received}${s.dropped ? `, rejected ${s.dropped}` : ''}${s.events ? ` · ${s.events} relay events from this ${process.env.NOSTR_HUB_URL ? 'machine' : 'process'}` : ''}${s.lat_ms !== null && s.lat_ms !== undefined ? ` · latency median ${s.lat_ms} ms (${s.lat_n})` : ''}`);
+    console.log(`[${PEER_LABEL}] bus: ${s.open}/${bus.relays.length} relays, sent ${s.sent}, received ${s.received}${s.dropped ? `, rejected ${s.dropped}` : ''}${s.events ? ` · ${s.events} relay events from this ${process.env.NOSTR_HUB_URL ? 'machine' : 'process'}` : ''}${s.lat_ms !== null && s.lat_ms !== undefined ? ` · latency median ${s.lat_ms} ms (${s.lat_n})` : ''}${s.first && Object.keys(s.first).length ? ` · first from ${Object.entries(s.first).map(([u, n]) => `${u.replace(/^wss?:\/\//, '').replace(/\/$/, '')} ${n}`).join(', ')}` : ''}${s.relays ? ` · ${Object.entries(s.relays).map(([u, st]) => `${u.replace(/^wss?:\/\//, '').replace(/\/$/, '')}:${st}`).join(' ')}` : ''}`);
   }, 60_000);
 } else {
   console.log(`[${PEER_LABEL}] nostr bus disabled (NOSTR_ENABLED=0) — only direct links will carry traffic`);
@@ -4949,6 +4955,14 @@ function fallbackSetup() {
   const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
   const foes = livePeers().filter(p => p && p.peer_id !== PEER_ID_STRING && (p.life ?? 0) > 0 && sideOf(p.alliance) !== MY_SIDE && villageFoe(p)
     && Number.isInteger(p.tile_q) && hexDistance(here, p) <= 1).sort((a, b) => (a.life - b.life) || a.peer_id.localeCompare(b.peer_id));
+  // Dimension Out channelling (rule_dimension_out; user 2026-12-04 — the start menu runs it in the background, nobody
+  // at the screen): only what keeps the channel going — a Block against an adjacent enemy, else an Empty Posture.
+  // Never a move, an attack or a cast (each would end it), nor the journey's walk.
+  if (dimOut) {
+    const bi = foes.length ? idxOf('B') : -1;
+    queued = [bi >= 0 ? bi : 'EMPTY']; target = null;
+    return `Dimension Out channel: ${bi >= 0 ? `Block vs ${foes[0].name || foes[0].peer_id.slice(0, 14)}` : 'Empty Posture'}`;
+  }
   if (foes.length) {
     let pick = null, why = '';
     const seq = Array.isArray(entity.combo) ? entity.combo : [], cs = entity.comboState;
@@ -7277,7 +7291,10 @@ async function doResolution() {
         const mc = manipClassOf(m), mcfg = classHook('config', mc, CL_BASE);
         const probe = runRound(structuredClone(revealsThisTurn), true);
         if (!classHook('combat_in', mc, CL_BASE, { list: probe.damage.get(m) })) continue;   // C1 combat_in
+        // EP / EM are dummy actions every hero always has (user ruling 2026-12-04): an enemy who played one is no target —
+        // nothing to swap and nothing to return to a hand; with no other target the ability does not trigger (not spent).
         const cands = revealsThisTurn.filter(r => r.manipAlt && r.actor !== m && !r.manipulated && !r.proxy && !proxied.has(r.actor)
+          && (r.trance || !['EP', 'EM'].includes(r.action))
           && sideId(r.actor) !== null && sideId(m) !== null && sideId(r.actor) !== sideId(m) && distId(m, r.actor) <= mcfg.range).map(r => r.actor);
         const mSalt = revealsThisTurn.find(r => r.actor === m)?.salt || '';
         const on = classHook('pick_target', mc, CL_BASE, { seed: `${mSalt}:${clShort(mc)}:${hg.turn}.${hg.round}`, cands });   // C1 pick_target
@@ -7305,7 +7322,7 @@ async function doResolution() {
   // Manipulator bookkeeping on the two peers concerned: mine is spent for the turn; a swapped action of mine
   // goes back to my hand (with its riding skills) and the alt card is the one played.
   for (const ms of manipSwaps) {
-    if (ms.by === PEER_ID_STRING && hasHook(entity.classId, 'combat_in')) { entity.classUsedTurn = hg.turn; broadcastUI({ kind: 'peek', what: 'forced', text: `${clName(entity.classId)}: ${view.get(ms.on)?.name || ms.on.slice(0, 12)} had to swap ${ms.old} for ${ms.new} (used for this turn).` }); }
+    if (ms.by === PEER_ID_STRING && hasHook(entity.classId, 'combat_in')) { entity.classUsedTurn = hg.turn; broadcastUI({ kind: 'peek', what: 'forced', short: `${clName(entity.classId)}: ${view.get(ms.on)?.name || ms.on.slice(0, 12)} ${ms.old} → ${ms.new}`, ok: true, text: `${clName(entity.classId)}: ${view.get(ms.on)?.name || ms.on.slice(0, 12)} had to swap ${ms.old} for ${ms.new} (used for this turn).` }); }
     if (ms.on === PEER_ID_STRING && myLastReveal) {
       const alt = myLastReveal.manipAlt || { code: 'EP', cardId: null };
       myLastReveal.manipulated = { by: ms.by, old: ms.old, new: ms.new, oldCardId: myLastReveal.cardId };
@@ -7314,7 +7331,7 @@ async function doResolution() {
       const mine = revealsThisTurn.find(r => r.actor === PEER_ID_STRING);
       if (myLastReveal.effectCardId && !mine?.effect) { myLastReveal.effectId = null; myLastReveal.effectCardId = null; myLastReveal.effectCardId2 = null; myLastReveal.chain = null; }
       if (!mine?.destroy) myLastReveal.destroy = null;
-      broadcastUI({ kind: 'peek', what: 'forced', text: `Manipulator: your ${ms.old} returns to your hand — you play ${ms.new} from your hand instead.` });
+      broadcastUI({ kind: 'peek', what: 'forced', short: `Manipulator: ${ms.old} → ${ms.new}`, ok: false, text: `Manipulator: your ${ms.old} returns to your hand — you play ${ms.new} from your hand instead.` });
     }
   }
   const { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, bonusRuns, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, villageTrapFx, chargeOut } = real;
@@ -11586,7 +11603,7 @@ function completeQuest(q, qid, giver, v) {
       const [card] = archive.splice(i, 1);
       gave = card.name || card.effect_id || card.skill_id || card.creature_id || 'a card';
       const ref = card.kind === 'effect' ? { kind: 'effect', id: card.effect_id } : card.kind === 'skill' ? { kind: 'skill', id: card.skill_id } : card.kind === 'creature' ? { kind: 'creature', id: card.creature_id } : null;
-      if (profileChar && ref) { try { removeArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, ref); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive remove failed: ${e.message}`); } }
+      if (PROFILE_KEEPS && ref) { try { removeArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, ref); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive remove failed: ${e.message}`); } }
     }
   }
   const got = gave ? [`gave ${gave}`] : [];
@@ -11596,14 +11613,14 @@ function completeQuest(q, qid, giver, v) {
       if (!c) { console.warn(`[${PEER_LABEL}] quest ${qid}: unknown ${r.kind} ${r.id}`); continue; }
       c.from = String(giver.name || '').slice(0, 60);
       archive.push(c); got.push(`${c.name || r.id} (archive)`);
-      if (profileChar) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, { kind: r.kind, id: r.id }, `quest: ${q.name}`); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
+      if (PROFILE_KEEPS) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, { kind: r.kind, id: r.id }, `quest: ${q.name}`); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
     } else if (r.kind === 'allies') got.push(...recruitFollowers(v, r, qid, giver, n));
   }
   if (d) got.unshift(`+${d}% relationship with ${v.team}`);
   if (q.rewards.some(r => r.kind === 'sabotage')) got.push(`${giver.name || 'the diplomat'} will spy for you — lead it to the village you want harmed`);
   if (!q.consume) alignDeed(`quest:${qid}`, ALIGN_STEP, `you helped ${giver.name || 'a villager'}`);
   console.log(`[${PEER_LABEL}] quest done: ${q.name} for ${giver.name} (${v.team}) — ${got.join(', ')}`);
-  broadcastUI(handMsg({ notice: `${q.consume ? '🤝 Traded' : '📜 Quest done'} — ${q.name} for ${giver.name || 'the village'}: ${got.join(', ')}` }));
+  broadcastUI(handMsg({ notice: `${q.consume ? '🤝 Traded' : '📜 Quest done'} — ${q.name} for ${giver.name || 'the village'}: ${got.join(', ')}${TEST_GAME && (gave || q.rewards.some(r => r.kind === 'effect' || r.kind === 'skill')) ? TEST_NOTE : ''}` }));
   _autosave?.markDirty?.();
   publishPublicState().catch(() => {});
   return gave;
@@ -12018,7 +12035,7 @@ function dropDeathCard(myDamage) {
     return;
   }
   let card = null;
-  if (profileChar) card = dropRandomDeckCard(PROFILE_FILE, PROFILE_CHAR_ID);
+  if (PROFILE_KEEPS) card = dropRandomDeckCard(PROFILE_FILE, PROFILE_CHAR_ID);
   else {
     const pool = [...deck.map(c => [deck, c]), ...discard.map(c => [discard, c]), ...hand.map(c => [hand, c])].filter(([, c]) => c.kind === 'skill' || c.kind === 'effect');
     if (pool.length) {
@@ -12041,7 +12058,7 @@ function dropDeathCard(myDamage) {
   console.log(`[${PEER_LABEL}] death cause: ${cause || 'unknown'}`);
   console.log(`[${PEER_LABEL}] death card: ${card ? `${card.kind} ${card.id} leaves my ${profileChar ? 'profile ' : ''}deck` : 'no non-action card to drop'}${killer ? ` — killer ${killerName} (${killer})` : ' — no killer'}`);
   const byTxt = cause ? ` (${cause})` : '';
-  broadcastUI(handMsg({ notice: card ? (killer ? `☠ You died${byTxt} — ${nm} leaves your deck for ${killerName}'s archive` : `☠ You died${byTxt} — ${nm} leaves your deck`) : `☠ You died${byTxt}` }));
+  broadcastUI(handMsg({ notice: (card ? (killer ? `☠ You died${byTxt} — ${nm} leaves your deck for ${killerName}'s archive` : `☠ You died${byTxt} — ${nm} leaves your deck`) : `☠ You died${byTxt}`) + (TEST_GAME ? TEST_NOTE : '') }));
   if (!card || !killer) return;
   const gift = { gift_id: `${PEER_ID_STRING}:${hg.turn}:${hg.action}`, for_peer: killer, card, from_name: entity.name, ...(card.ref ? { from_peer: PEER_ID_STRING } : {}) };   // FXG: from_peer = who holds the foreign def (fetch source)
   // Twice, a few seconds apart: the bus may drop one; the receiver dedupes on gift_id.
@@ -12077,16 +12094,16 @@ function receiveCardGift(g, sender = null) {
     cc.from = String(g.from_name || '').slice(0, 60); cc.killed = true;
     archive.push(cc);
     console.log(`[${PEER_LABEL}] kill card: creature ${g.card.id} (${cc.name}) from ${g.from_name} → my archive (${archive.filter(x => x.kind === 'creature').length} creature(s))`);
-    broadcastUI(handMsg({ notice: `🏆 You killed ${g.from_name || cc.name} — its creature card ${cc.name} is in your archive while you stay in this dimension (Possess can play it)` }));
+    broadcastUI(handMsg({ notice: `🏆 You killed ${g.from_name || cc.name} — its creature card ${cc.name} is in your archive while you stay in this dimension (Resurrect, Spirit Link or Possess can play it)${TEST_GAME ? TEST_NOTE : ''}` }));
     return;
   }
   const c = cardFromRef(g.card);
   if (!c) { console.warn(`[${PEER_LABEL}] card gift: unknown ${g.card?.kind} ${g.card?.id} from ${g.from_name}`); return; }
   c.from = String(g.from_name || '').slice(0, 60);
   archive.push(c);
-  if (profileChar) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, g.card, g.from_name || ''); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
-  console.log(`[${PEER_LABEL}] card gift: ${g.card.kind} ${g.card.id} from ${g.from_name} → my archive${profileChar ? ' (profile too)' : ''}`);
-  broadcastUI(handMsg({ notice: `🏆 You took ${c.name} from ${g.from_name || 'your victim'} — it is in your archive` }));
+  if (PROFILE_KEEPS) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, g.card, g.from_name || ''); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
+  console.log(`[${PEER_LABEL}] card gift: ${g.card.kind} ${g.card.id} from ${g.from_name} → my archive${PROFILE_KEEPS ? ' (profile too)' : TEST_GAME ? ' (test game: not kept)' : ''}`);
+  broadcastUI(handMsg({ notice: `🏆 You took ${c.name} from ${g.from_name || 'your victim'} — ${TEST_GAME ? `it is in your archive for this game${TEST_NOTE}` : 'it is in your archive'}` }));
 }
 // FXG: a foreign gift {kind, id, ref}: held → at once; else cache, then the giver (from_peer, else the envelope's
 // sender), announced holders, git / httpd; validator gate. Refused / not obtained → log + `missing` notice, the card
@@ -12103,9 +12120,9 @@ async function receiveForeignGift(g, sender) {
   c.from = String(g.from_name || '').slice(0, 60);
   archive.push(c);
   const kept = cardRefOf(c);   // the ref I verified (my verdict) — what the profile keeps
-  if (profileChar) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, kept, g.from_name || ''); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
-  console.log(`[${PEER_LABEL}] card gift: foreign ${g.card.id} learned from ${fr.src}${fr.held ? ' (already held)' : ''} — ${g.card.kind} from ${g.from_name} → my archive${profileChar ? ' (profile too)' : ''}`);
-  broadcastUI(handMsg({ notice: `🏆 You took ${c.name} from ${g.from_name || 'your victim'} — it is in your archive` }));
+  if (PROFILE_KEEPS) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, kept, g.from_name || ''); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
+  console.log(`[${PEER_LABEL}] card gift: foreign ${g.card.id} learned from ${fr.src}${fr.held ? ' (already held)' : ''} — ${g.card.kind} from ${g.from_name} → my archive${PROFILE_KEEPS ? ' (profile too)' : TEST_GAME ? ' (test game: not kept)' : ''}`);
+  broadcastUI(handMsg({ notice: `🏆 You took ${c.name} from ${g.from_name || 'your victim'} — ${TEST_GAME ? `it is in your archive for this game${TEST_NOTE}` : 'it is in your archive'}` }));
 }
 
 // -------- Seeker vision (user ruling 2026-11-14) --------
@@ -12656,6 +12673,8 @@ const uiHttp = http.createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
       peer_id: PEER_ID_STRING, dimension: DIM_NAME, phase: currentPhase, phaseEndsIn: Math.max(0, phaseEndsAt - Date.now()),
+      // Dimension Out (the start menu's background leave, dim-out-bg.mjs reads it): the channel and whether I am out.
+      dim_out: dimOut ? { start_turn: dimOut.start_turn, until_turn: dimOut.until_turn, turn: hg.turn } : null, out: !!outNow,
       entity, permanents_csv: permanentsCsv(), hand, archive, deck_count: deck.length, discard_count: discard.length, queued, queued_skills: queuedSkills, queued_extra: queuedExtra, queued_effect: queuedEffect, queued_effect2: queuedEffect2, queued_chain: queuedChain, aura: queuedAura, target, locked, turn: hg.turn, round: hg.round, action: hg.action, head: hg.head,
       peers: peersForUI(),
       alliance: entity.alliance,

@@ -400,6 +400,16 @@ function onEffectResults(m) {
   if (state._fxResultKeys.size > 500) state._fxResultKeys = new Set([...state._fxResultKeys].slice(-150));
   rendererRef?.render?.();
 }
+// A short line that rises over my hero and fades (renderer effectToasts; `glyph` instead of ✔ / ✖); the full text
+// goes to the log, and the phone also shows it as a toast.
+function floatOverMe(text, ok, glyph = '', full = '') {
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  logUI(`${glyph ? `${glyph} ` : ''}${full || text}`, 'phase');
+  if (IS_MOBILE_UI) mobileToast(`${glyph ? `${glyph} ` : ''}${text}`, ok ? 'heal' : 'hurt');
+  if (!me || !Number.isInteger(me.tile_q)) return;
+  (state.ui.effectToasts ||= []).push({ effect_id: null, text, glyph, ok, q: me.tile_q, r: me.tile_r, dy: 0, startAt: performance.now(), duration: 3600 });
+  rendererRef?.render?.();
+}
 // Bonus TILE tokens under a unit (Fossilization's Earth / Vitality token, Ice Blast, Artifice on a tile, world
 // features …): the resolver's statOf adds them to the stat of their element while the unit stands there.
 function tileBonusTokensAt(q, r) {
@@ -1616,16 +1626,25 @@ function unattendedTagsHtml(e) {
     else if (e.diplomat_to) out.push('<span class="ros-follow" title="an envoy on its way: led into the other village both think better of each other (+5 %)">🕊 envoy</span>');
     if (e.homeward_to) out.push('<span class="ros-follow" title="walked home to its village: +5 % with it">🏠 homeward</span>');
   }
-  // alignment (2026-11-25): heroes and NPCs carry one (percent of good); monsters none
-  if (Number.isFinite(e?.alignment_pct)) {
-    const me = state.entities.find(p => p.peer_id === state.myPeerId);
-    const gap = e.peer_id !== state.myPeerId && Number.isFinite(me?.alignment_pct) ? Math.abs(me.alignment_pct - e.alignment_pct) : null;
-    out.push(`<span class="ros-builder" title="${escHtml(`alignment ${e.alignment_pct}% good (${alignmentWords(e.alignment_pct)})${gap != null ? ` — ${gap}% from yours${gap > ALIGN_HOSTILE_GAP && villageCatalog()?.npcs?.[e.npc_id]?.role === 'wanderer' ? ': this wanderer is hostile to you' : ''}` : ''}`)}">☯ ${e.alignment_pct}%</span>`);
-  }
   if (Number(e?.leader) > 0) out.push(`<span class="ros-leader" title="leads ${e.leader} unattended character${e.leader === 1 ? '' : 's'}">⚑ leader ${e.leader}</span>`);
   if (e?.shadow_of) out.push(e.led_by ? `<span class="ros-follow" title="unattended — its player closed the game; it follows its master">follow ${escHtml(followLeaderName(e))}</span>`
     : '<span class="ros-follow" title="unattended — its player closed the game; the computer holds its ground">unattended</span>');
   return out.join('');
+}
+// The roster's tag line under the unit name (user 2026-12-04: a long name hid them): alignment, combo, team name, side
+// badge, then the role tags. Monsters carry no alignment, so theirs is the combo + the "Monster" badge.
+function alignmentTagHtml(e) {
+  // alignment (2026-11-25): heroes and NPCs carry one (percent of good); monsters none
+  if (!Number.isFinite(e?.alignment_pct)) return '';
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const gap = e.peer_id !== state.myPeerId && Number.isFinite(me?.alignment_pct) ? Math.abs(me.alignment_pct - e.alignment_pct) : null;
+  return `<span class="ros-builder" title="${escHtml(`alignment ${e.alignment_pct}% good (${alignmentWords(e.alignment_pct)})${gap != null ? ` — ${gap}% from yours${gap > ALIGN_HOSTILE_GAP && villageCatalog()?.npcs?.[e.npc_id]?.role === 'wanderer' ? ': this wanderer is hostile to you' : ''}` : ''}`)}">☯ ${e.alignment_pct}%</span>`;
+}
+function comboTagHtml(e) {
+  const seq = String(e?.combo_seq_csv || '').split(',').filter(Boolean).map(s => s.toUpperCase());
+  if (!seq.length) return '';
+  const slot = e.combo_active ? (e.combo_slot | 0) : -1;
+  return `<span class="ros-combo${slot >= 0 ? ' armed' : ''}" title="${escHtml(`combo ${seq.join(' → ')}${slot >= 0 ? ` — armed, slot ${slot + 1} of ${seq.length}` : ''}`)}">✦ ${seq.map((s, i) => i === slot ? `<b>${escHtml(s)}</b>` : escHtml(s)).join('·')}</span>`;
 }
 let _rosterSig = '';
 function renderRoster() {
@@ -1756,7 +1775,7 @@ function renderRoster() {
     })();
     const team = teamLabel(e);
     const teamClass = /Team|You/.test(team) ? 'team-own' : team === 'Monster' || team === 'Enemy' ? 'team-foe' : 'team-ally';
-    row.innerHTML = `<button type="button" class="ros-filter" title="filter the event log on this peer${activeFilter === e.peer_id ? ' (currently active)' : ''}" data-filter="1">⛬</button>${thumb}<span class="txt"><span class="nm">${escHtml(e.name)}${e.team_name ? `<span class="team-name" title="profile team">${escHtml(e.team_name)} team</span>` : ''}${unattendedTagsHtml(e)}<span class="team" title="ally"></span></span>
+    row.innerHTML = `<button type="button" class="ros-filter" title="filter the event log on this peer${activeFilter === e.peer_id ? ' (currently active)' : ''}" data-filter="1">⛬</button>${thumb}<span class="txt"><span class="nm">${escHtml(e.name)}</span><span class="ros-tags">${alignmentTagHtml(e)}${comboTagHtml(e)}${e.team_name ? `<span class="team-name" title="profile team">${escHtml(e.team_name)} team</span>` : ''}<span class="team" title="ally"></span>${unattendedTagsHtml(e)}</span>
       <span class="st">${escHtml(srcTag)} · hp ${e.life}/${e.life_max || e.lifeMax} · ${headQR}${escHtml(tier)}</span>
       <span class="stats">
         ${pill('v', 'vitality', 'Vitality', 'stat_vitality')}
@@ -3395,7 +3414,9 @@ function connect() {
       if ((m.kind === 'effect_source' || m.kind === 'skill_source' || m.kind === 'class_source') && m.event !== 'missing') pvSeen(m.ref);   // PV: received for testing → vote control
       if (m.kind === 'proposal_votes' || m.kind === 'proposal_vote_saved') pvOnMessage(m);   // PV: my votes / save result
       if (m.kind === 'effect_result') onEffectResults(m);
-      if (m.kind === 'peek') showPeek(m.text || (m.what === 'hand' ? `${m.of_name}: ${(m.cards || []).map(c => c.name).join(', ')}` : `tile (${m.q},${m.r})`), m.cards || null);
+      // A Manipulator swap (user 2026-12-04: "diminishing text, not a window"): a line rising and fading over my hero.
+      if (m.kind === 'peek' && m.what === 'forced') floatOverMe(m.short || m.text, !!m.ok, '🎭', m.text);
+      else if (m.kind === 'peek') showPeek(m.text || (m.what === 'hand' ? `${m.of_name}: ${(m.cards || []).map(c => c.name).join(', ')}` : `tile (${m.q},${m.r})`), m.cards || null);
       // Merge peer updates so a transient broadcast missing an entity doesn't
       // flicker it off the map / roster. The server never *removes* a peer
       // from its view, so we don't need an opposing delete path here.

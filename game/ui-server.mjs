@@ -58,8 +58,9 @@ import { seedMathRandom } from './seeded-random.mjs';
 if (seedMathRandom(process.env.SWARM_RANDOM_SEED, 'launcher')) console.log(`[launcher] SWARM_RANDOM_SEED ${process.env.SWARM_RANDOM_SEED}: random picks are repeatable`);
 import { definitionsCollectionText, readCollection } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { handleEditorRequest } from './editor-api.mjs';   // rules editor /rules/* (+ its node API), launcher only
-import { handleProfileApi, attachProfileSync, profilePath, loadProfile, characterOf, topCharacter, teamCharacters, profileEnv } from './profile.mjs';
-import { testPriorityEnv } from './test-priority.mjs';   // Test Random character: my drafts, then my team's published defs first (user 2026-11-23)
+import { handleProfileApi, attachProfileSync, profilePath, loadProfile, characterOf, topCharacter, teamCharacters, chosenCharacters, profileEnv } from './profile.mjs';
+import { testPriorityEnv } from './test-priority.mjs';
+import { registerDimOut, markExited, listDimOuts, stopDimOut, dimOutRunning } from './dim-out-bg.mjs';   // start-menu Dimension Out in the background (user 2026-12-04)   // Test Random character: my drafts, then my team's published defs first (user 2026-11-23)
 
 const pexec = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1020,6 +1021,12 @@ async function handleApi(req, res, p) {
     try { return json(200, { ok: true, dimension_id: liveMatch[1], ...(await probeLive(liveMatch[1])) }); }
     catch (e) { return json(200, { ok: false, error: e.message }); }
   }
+  // Background Dimension Outs (dim-out-bg.mjs): the start menu's countdown list, and its ✕ stop.
+  if (req.method === 'GET' && p === '/api/dim-out') return json(200, { ok: true, items: await listDimOuts() });
+  if (req.method === 'POST' && p === '/api/dim-out/stop') {
+    let b = {}; try { b = JSON.parse(await readBody(req) || '{}'); } catch {}
+    return json(stopDimOut(b.id) ? 200 : 404, { ok: true });
+  }
   if (req.method === 'POST' && p === '/api/launch') {
     if (launching) return json(409, { ok: false, error: 'another launch is in progress' });
     launching = true;
@@ -1027,7 +1034,11 @@ async function handleApi(req, res, p) {
       const body = JSON.parse(await readBody(req));
       let out;
       // Create Dimension (profile panel): the top profile character is the hero (random without one).
-      if (body.mode === 'host' && body.characterId === 'profile:top') out = await startDimension(body, { hero: topCharacter(loadProfile(profilePath())), allies: null });
+      // With `ids` (the menu's chosen team, 2026-12-04) the first is the hero and the rest come along as its allies.
+      if (body.mode === 'host' && body.characterId === 'profile:top') {
+        const prof = loadProfile(profilePath()), team = chosenCharacters(prof, body.ids);
+        out = await startDimension(body, team ? { hero: team[0], allies: team.slice(1), tier: body.tier === 'reachable' ? 'reachable' : 'strong' } : { hero: topCharacter(prof), allies: null });
+      }
       else if (body.mode === 'host' || body.mode === 'start' || body.mode === 'test-random') out = await startDimension(body);
       else if (body.mode === 'test-character' || body.mode === 'test-team' || body.mode === 'join-team') out = await launchProfile(body);
       else if (body.mode === 'join') out = await joinFromList(body);
@@ -1059,13 +1070,14 @@ async function launchProfile(body) {
     return startDimension(body, { hero: c, allies: null });
   }
   if (body.mode === 'test-team') {
-    const count = Number(body.count);
-    const team = teamCharacters(prof);
+    const picked = chosenCharacters(prof, body.ids);
+    const count = picked ? picked.length : Number(body.count);
+    const team = picked || teamCharacters(prof);
     if (body.tier != null && !['strong', 'reachable'].includes(body.tier)) throw badRequest('tier must be "reachable" or "strong"');
     if (!Number.isInteger(count) || count < 2 || count > team.length) {
       throw badRequest(team.length < 2
-        ? `Test my team needs at least 2 characters (the profile has ${team.length})`
-        : `count must be a whole number from 2 to ${team.length} (your characters)`);
+        ? `Test my team needs at least 2 characters (the profile has ${team.length} not benched)`
+        : `count must be a whole number from 2 to ${team.length} (your characters not benched)`);
     }
     return startDimension(body, { hero: team[0], allies: team.slice(1, count), tier: body.tier === 'strong' ? 'strong' : 'reachable' });
   }
@@ -1073,9 +1085,11 @@ async function launchProfile(body) {
   // characters of the team order join beside it as npc_a ally bots on the tier ring (like Test my team).
   if (!body.dimensionName) throw badRequest('dimensionName is required');
   if (!body.doorId) throw badRequest('doorId is required');
-  const team = teamCharacters(prof);
+  const picked = chosenCharacters(prof, body.ids);
+  const count = picked ? picked.length : body.count == null ? 1 : Number(body.count);
+  // "Join my team" (count > 1) skips the benched characters; "Join top character" is the order's top as it is.
+  const team = picked || (count > 1 ? teamCharacters(prof) : [topCharacter(prof)].filter(Boolean));
   const c = team[0] || topCharacter(prof);
-  const count = body.count == null ? 1 : Number(body.count);
   if (!Number.isInteger(count) || count < 1 || count > Math.max(1, team.length)) throw badRequest(`count must be a whole number from 1 to ${Math.max(1, team.length)} (your characters)`);
   if (body.tier != null && !['strong', 'reachable'].includes(body.tier)) throw badRequest('tier must be "reachable" or "strong"');
   if (!radicleEnv.enabled) throw new Error(`radicle disabled: ${radicleEnv.reason}`);
@@ -1156,6 +1170,7 @@ async function restoreHere(body, { dimOut = false } = {}) {
   if (!dim?.doors?.length) throw Object.assign(new Error(`${name} is not published on Radicle with Doors — use "Load old Dimension"`), { status: 404 });
   const t = restoreHereTarget(dim, c);
   if (!t) throw Object.assign(new Error(`${c.name} is not alive in ${name} (dead there, or never there)`), { status: 409 });
+  if (dimOut && dimOutRunning(c.name)) throw Object.assign(new Error(`${c.name} is already leaving a dimension`), { status: 409 });
   await refuseAliveHere(null, [c], { except: name });
   const running = localPeerProcs(name, t.label);
   if (running.length) { console.log(`[launcher] ${name}: ${t.label} still runs here (pid ${running.map(r => r.pid).join(',')}) — replacing it`); await stopPeerProcs(running); }
@@ -1170,9 +1185,16 @@ async function restoreHere(body, { dimOut = false } = {}) {
     extraEnv: { ...profileEnv(profilePath(), c), ...(t.life > 0 ? { START_LIFE: String(t.life) } : {}), ...(t.replaces ? { REPLACES_PEER_ID: t.replaces } : {}),
       RADICLE_PUSH_FIRST_SEC: process.env.RESTORE_PUSH_FIRST_SEC || '1', ALLY_OF: '', DIM_OUT_ON_START: dimOut ? '1' : '' },
   });
-  if (out.regen?.length) out.monsters = await startRegenMonsters({ dim, hero: out, monsters: out.regen });
-  if (dimOut) console.log(`[launcher] ${name}: ${c.name} starts its Dimension Out at once`);
-  return { ...out, status: dimOut ? 'dim-out' : 'restored-here', character: c.name, took_over: t.replaces || null, dim_out: dimOut };
+  // In the background (dim-out-bg.mjs): the dimension's sleeping monsters are not woken just to see me leave.
+  if (out.regen?.length && !dimOut) out.monsters = await startRegenMonsters({ dim, hero: out, monsters: out.regen });
+  if (dimOut) {
+    const child = children.find(k => k._http === out.peerPort && k.exitCode === null);
+    const e = registerDimOut({ character: c.name, dimension: name, port: out.peerPort, stop: () => { try { child?.kill('SIGTERM'); } catch {} } });
+    child?.once('exit', (code) => markExited(e, code));
+    out.dim_out_id = e.id;
+    console.log(`[launcher] ${name}: ${c.name} starts its Dimension Out at once, in the background (no game view; peer :${out.peerPort})`);
+  }
+  return { ...out, status: dimOut ? 'dim-out' : 'restored-here', character: c.name, took_over: t.replaces || null, dim_out: dimOut, background: dimOut };
 }
 
 // Ally tiles for "Join my team": a walkable hex of the tier ring around the hero's start tile per ally

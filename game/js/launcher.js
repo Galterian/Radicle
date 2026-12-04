@@ -184,7 +184,9 @@ function renderDimensionsExplorer(items, ago) {
   }
 }
 
-// Phone menu (?mobile=1&menu=1, served by the phone's menu server): only the profile panel — it carries
+// Phone menu (?mobile=1&menu=1, served by the phone's menu server) — and since 2026-12-04 the desktop launcher too (user:
+// "use this template for the desktop as well; the top stuff is redundant and obsolete"; ?classic=1 brings the old
+// radio-mode form back): only the profile panel — it carries
 // the phone's Create / Load Dimension row and its own Dimensions list (the menu server's /api/dimensions
 // reads radicle-httpd); the server has no /api/network, so none of the radio-mode setup below runs.
 async function renderMenu() {
@@ -196,7 +198,7 @@ async function renderMenu() {
 }
 
 async function renderLauncher() {
-  if (IS_MENU) return renderMenu();
+  if (IS_MENU || !new URLSearchParams(location.search).has('classic')) return renderMenu();
   document.getElementById('launcher').hidden = false;
   // The profile panel loads on its own; a missing profile API only disables it.
   initProfilePanel(document.getElementById('profile-panel')).catch(() => {});

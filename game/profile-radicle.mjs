@@ -61,6 +61,8 @@ export function mergeProfiles(local, remote) {
   }
   const orderAt = first.order_at || second.order_at;
   if (orderAt) out.order_at = orderAt;
+  // the benched list (profile.mjs team_out) travels with the order: the newer order's side wins
+  out.team_out = (first.team_out ?? second.team_out ?? []).filter(id => by.has(id));
   for (const c of out.characters) c.team = out.team_name;
   return out;
 }

@@ -47,7 +47,13 @@ export const STAT_SUM = 40, STAT_MIN = 1, STAT_MAX = 30;
 export const DECK_MIN = 15, ACTION_MAX = 30;
 export const ACTION_CODES = ['A', 'B', 'M', 'P'];
 export const SKILL_COUNT = 4, EFFECT_COUNT = 10;
-export const LIMITS = { STAT_KEYS, STAT_SUM, STAT_MIN, STAT_MAX, DECK_MIN, ACTION_MAX, ACTION_CODES, SKILL_COUNT, EFFECT_COUNT };
+// At most 6 characters, one delete per 3 days (user 2026-12-04: so a team cannot keep making fresh characters once its
+// own die too often or are stripped of their usable skills / effects).
+export const CHARACTER_MAX = 6, DELETE_EVERY_MS = 3 * 24 * 3600 * 1000;
+export const LIMITS = { STAT_KEYS, STAT_SUM, STAT_MIN, STAT_MAX, DECK_MIN, ACTION_MAX, ACTION_CODES, SKILL_COUNT, EFFECT_COUNT, CHARACTER_MAX, DELETE_EVERY_MS };
+// The last delete = the newest tombstone (they sync over Radicle, so another device's delete counts too).
+export const lastDeleteAt = (p) => Object.values(p?.deleted || {}).reduce((a, t) => (String(t) > a ? String(t) : a), '');
+export function nextDeleteAt(p) { const t = Date.parse(lastDeleteAt(p)); return Number.isFinite(t) ? t + DELETE_EVERY_MS : 0; }
 
 // ---------------------------------------------------------------------------------------------
 // Storage
@@ -67,6 +73,8 @@ export function loadProfile(file = profilePath()) {
   const ids = new Set(p.characters.map(c => c.id));
   p.team_order = p.team_order.filter((id, i, a) => ids.has(id) && a.indexOf(id) === i);
   for (const c of p.characters) if (!p.team_order.includes(c.id)) p.team_order.push(c.id);
+  // Benched (user 2026-12-04): kept in the order, left out of "Test my team" / "Join my team".
+  p.team_out = (Array.isArray(p.team_out) ? p.team_out : []).filter((id, i, a) => ids.has(id) && a.indexOf(id) === i);
   for (const c of p.characters) {
     c.team = p.team_name;
     // Taken before the "new" mark existed: still unseen.
@@ -98,8 +106,12 @@ export function updateProfile(fn, file = profilePath()) {
 }
 export const characterOf = (p, id) => p.characters.find(c => c.id === id) || null;
 export const topCharacter = (p) => characterOf(p, p.team_order[0]) || p.characters[0] || null;
-// The team in priority order (top first), `n` of them.
-export const teamCharacters = (p, n = Infinity) => p.team_order.map(id => characterOf(p, id)).filter(Boolean).slice(0, n);
+// The team in priority order (top first), `n` of them — without the benched ones (p.team_out).
+export const teamCharacters = (p, n = Infinity) => p.team_order.filter(id => !(p.team_out || []).includes(id)).map(id => characterOf(p, id)).filter(Boolean).slice(0, n);
+// The team the start menu chose (user 2026-12-04: the order without the greyed ones — benched, or in another
+// dimension): launch bodies carry its ids, top first. null when the body has none (older menus: teamCharacters).
+export const chosenCharacters = (p, ids) => Array.isArray(ids) && ids.length
+  ? ids.map(String).filter((id, i, a) => a.indexOf(id) === i).map(id => characterOf(p, id)).filter(Boolean) : null;
 
 // ---------------------------------------------------------------------------------------------
 // Catalogue (what a character may be made of) — from data/*.json, active versions only.
@@ -228,6 +240,7 @@ export function validateCharacter(c, cat) {
 // Profile edits (each returns the changed profile or throws Error with a player-readable message)
 const fail = (msg) => { const e = new Error(msg); e.status = 400; throw e; };
 export function createCharacter(p, draft, cat, { file = '' } = {}) {
+  if (p.characters.length >= CHARACTER_MAX) fail(`a team has at most ${CHARACTER_MAX} characters — delete one first (one delete per 3 days)`);
   const c = structuredClone(draft);
   c.id = c.id && !characterOf(p, c.id) ? c.id : `pc_${randomBytes(4).toString('hex')}`;
   c.name = String(c.name || '').trim().slice(0, 40);
@@ -272,8 +285,13 @@ export function editDeck(p, id, { actions, cards, seen }, cat) {
   Object.assign(c, { actions: next.actions, cards: next.cards });
   return p;
 }
-export function setTeam(p, { team_name, order }) {
+export function setTeam(p, { team_name, order, out }) {
   if (team_name !== undefined) p.team_name = String(team_name).trim().slice(0, 30);
+  if (Array.isArray(out)) {
+    const ids = new Set(p.characters.map(c => c.id));
+    p.team_out = out.filter((id, i, a) => ids.has(id) && a.indexOf(id) === i);
+    p.order_at = new Date().toISOString();
+  }
   if (Array.isArray(order)) {
     const ids = new Set(p.characters.map(c => c.id));
     const o = order.filter((id, i, a) => ids.has(id) && a.indexOf(id) === i);
@@ -284,9 +302,13 @@ export function setTeam(p, { team_name, order }) {
   for (const c of p.characters) c.team = p.team_name;
   return p;
 }
-export function deleteCharacter(p, id) {
+export function deleteCharacter(p, id, now = Date.now()) {
+  if (!characterOf(p, id)) fail('no such character');
+  const next = nextDeleteAt(p);
+  if (next > now) fail(`one character delete per 3 days — the next one is possible ${new Date(next).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
   p.characters = p.characters.filter(c => c.id !== id);
   p.team_order = p.team_order.filter(x => x !== id);
+  p.team_out = (p.team_out || []).filter(x => x !== id);
   (p.deleted ||= {})[id] = new Date().toISOString();   // tombstone: other devices drop it on sync
   return p;
 }

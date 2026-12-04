@@ -7,6 +7,22 @@ html, body { height: 100%; margin: 0; background: #0b0d12; color: #e8ecf1; font-
    user can't double-click Launch or interact with half-booted UI. */
 #entering-overlay { position: fixed; inset: 0; z-index: 999; background: rgba(8, 10, 15, 0.72); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; }
 #entering-overlay[hidden] { display: none; }
+/* The launch confirmation (profile-ui.js confirmLaunch, user 2026-12-04): above everything, Cancel / Confirm. */
+.pp-confirm { position: fixed; inset: 0; z-index: 1000; background: rgba(8, 10, 15, 0.72); display: flex; align-items: center; justify-content: center; padding: 10px; }
+.pp-confirm-card { max-width: min(560px, 100%); max-height: 100%; overflow: auto; background: #0f131b; border: 1px solid #ffd34d; border-radius: 10px; padding: 14px 18px; box-shadow: 0 20px 60px rgba(0,0,0,0.6); }
+.pp-confirm-title { font-weight: 700; font-size: 15px; color: #ffd34d; margin-bottom: 6px; }
+.pp-confirm-line { margin: 4px 0; font-size: 13px; line-height: 1.35; color: #c8d4e3; }
+.pp-confirm-btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+.pp-confirm .pp-btn { min-height: 34px; padding: 4px 16px; font-size: 14px; border-radius: 6px; border: 1px solid #3c4a63; background: #1d2636; color: #e8ecf1; cursor: pointer; }
+.pp-confirm .pp-btn.pp-confirm-ok { background: #2f5d3a; border-color: #4f9a62; font-weight: 700; }
+.pp-confirm.is-danger .pp-confirm-card { border-color: #a04040; }
+.pp-confirm.is-danger .pp-confirm-title { color: #f0a0a0; }
+.pp-confirm .pp-btn.pp-confirm-ok.is-danger { background: #5c2020; border-color: #a04040; color: #ffe0e0; }
+.pp-confirm .pp-del-picks { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.pp-confirm .pp-btn.pp-del-pick { text-align: left; }
+.pp-confirm .pp-btn[disabled] { opacity: .45; cursor: default; }
+.profile-panel .pp-order-limit { font-size: 12px; color: #ffd34d; }
+.profile-panel .pp-order-del { margin-left: 6px; }
 .entering-card { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 32px 44px; background: #0f131b; border: 1px solid #2a3447; border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,0.6); min-width: 280px; }
 .door-ring { width: 72px; height: 72px; border-radius: 50%; border: 3px solid #2a3447; border-top-color: #a08eff; border-right-color: #6ad9ff; animation: door-spin 1.2s linear infinite; display: flex; align-items: center; justify-content: center; }
 .door-face { font-size: 28px; animation: door-tick 2.4s linear infinite; }
@@ -89,6 +105,12 @@ main {
 .ros .ros-filter:hover { color: #a08eff; border-color: #a08eff55; background: #1b1a2e; }
 .ros.filter-active .ros-filter { color: #a08eff; border-color: #a08eff; }
 .ros .nm { color: #e0e6ef; display: flex; align-items: center; gap: 6px; padding-right: 44px; }
+/* the line under the name (2026-12-04): alignment · combo · team name · side badge · role tags — never cut by a long name */
+.ros .ros-tags { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.ros .ros-tags > span { margin-left: 0; }
+.ros-combo { padding: 0 5px; border-radius: 4px; font-size: 10px; background: #1f1c33; color: #c9bfff; border: 1px solid #4a3f8a; white-space: nowrap; }
+.ros-combo.armed { border-color: #a08eff; }
+.ros-combo b { color: #fff; }
 /* "Ally" column (user spec): whose team a unit fights for. */
 .ros-head { display: flex; justify-content: space-between; padding: 0 8px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #6a7a92; }
 .ros .team { font: 600 9px/1 ui-monospace, Menlo, Consolas, monospace; padding: 2px 5px; border-radius: 3px; background: #0f131b; color: #c8d4e3; border: 1px solid #26303f; text-transform: none; letter-spacing: 0; }
@@ -901,6 +923,8 @@ html.mobile .ros .thumb { width: 26px; height: 26px; border-radius: 50%; border-
 html.mobile .ros .txt { flex-wrap: wrap; gap: 2px 4px; align-items: center; }
 html.mobile .ros .nm { padding-right: 0; gap: 4px; font-weight: 600; min-width: 0; flex: 1 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; }
 html.mobile .ros .nm .team { margin-left: 4px; font-size: 8px; padding: 1px 4px; vertical-align: 1px; }
+html.mobile .ros .ros-tags { order: 2; gap: 3px; }   /* under the name + hp bar, above the expanded stats */
+html.mobile .ros .ros-tags > span { font-size: 8px; padding: 1px 4px; margin-left: 0; }
 html.mobile .ros:not(.expanded) .stats, html.mobile .ros:not(.expanded) .perm-cards { display: none; }
 html.mobile .ros.expanded .stats { order: 3; gap: 3px; }
 html.mobile .ros.expanded .perm-cards { order: 4; flex: 1 0 100%; }
@@ -1264,6 +1288,25 @@ html.in-launcher main, html.in-launcher #hud, html.in-launcher footer#deck-bar {
 .profile-panel .pp-side { display: flex; align-items: center; gap: 4px; padding-left: 6px; border-left: 1px solid #2a3c5c; min-width: 0; }
 .profile-panel .pp-pair { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .profile-panel .pp-pair .pp-select { min-width: 0; max-width: 11em; flex: 1 1 auto; }
+/* team order under "Test my team" (2026-12-04): chips, top first; a benched one is dimmed + struck through. */
+.profile-panel .pp-order-row { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; margin: 0 0 3px; }
+.profile-panel .pp-order { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.profile-panel .pp-order-item { display: flex; align-items: center; gap: 3px; background: #141a24; border: 1px solid #2a3447; border-radius: 4px; padding: 2px 4px; }
+.profile-panel .pp-order-item.is-top { border-color: #2f5c3a; background: #13201a; }
+.profile-panel .pp-order-item.is-out { opacity: .55; }
+.profile-panel .pp-order-item.is-out .pp-order-name { text-decoration: line-through; }
+.profile-panel .pp-order-item.dragging { opacity: .4; }
+.profile-panel .pp-order-grip { cursor: grab; color: #6a7a92; padding: 0 2px; touch-action: none; user-select: none; }
+.profile-panel .pp-order-rank { color: #6a7a92; font-variant-numeric: tabular-nums; }
+.profile-panel .pp-order-name { background: none; border: 0; color: #e8ecf1; font: inherit; cursor: pointer; padding: 0 2px; }
+.profile-panel .pp-order-top { color: #8ddc9f; }
+.profile-panel .pp-order-out { font-size: 11px; color: #e2b86b; }
+.profile-panel .pp-order-step { background: #1c2433; color: #cfd8e6; border: 1px solid #2a3447; border-radius: 3px; font: inherit; padding: 0 5px; cursor: pointer; }
+.profile-panel .pp-order-step[disabled] { opacity: .35; cursor: default; }
+.profile-panel .pp-ctl > .pp-as { color: #8ddc9f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 14em; }
+html.mobile .profile-panel .pp-order-step { min-width: 34px; min-height: 34px; font-size: 16px; }
+html.mobile .profile-panel .pp-order-grip { font-size: 20px; padding: 0 6px; }
+html.mobile .profile-panel .pp-order-name { min-height: 34px; }
 /* rules editor row: New skill / effect / class as one segmented group that wraps on the phone; status text wraps. */
 .profile-panel .pp-ctl > .pp-seg { display: flex; flex-wrap: wrap; flex: 1 1 auto; }
 .profile-panel .pp-seg > .pp-btn { border-radius: 0; margin-left: -1px; }
@@ -1273,11 +1316,11 @@ html.in-launcher main, html.in-launcher #hud, html.in-launcher footer#deck-bar {
 .profile-panel .pp-ed-side { flex-wrap: wrap; gap: 2px 6px; }
 .profile-panel .pp-input { width: 100%; box-sizing: border-box; background: #141a24; color: #e8ecf1; border: 1px solid #1a2130; border-radius: 4px; padding: 3px 6px; font: inherit; font-size: 12px; }
 .launcher-card .profile-panel input.pp-input { min-width: 0; flex: 1 1 6em; padding: 3px 6px; }
-.profile-panel .pp-btn { background: #1b2a44; color: #e8ecf1; border: 1px solid #2a3c5c; border-radius: 4px; padding: 3px 9px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; white-space: nowrap; }
-.profile-panel .pp-btn.pp-alt { background: #1a2333; }
+.profile-panel .pp-btn, .pp-titlebar .pp-btn { background: #1b2a44; color: #e8ecf1; border: 1px solid #2a3c5c; border-radius: 4px; padding: 3px 9px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; white-space: nowrap; }
+.profile-panel .pp-btn.pp-alt, .pp-titlebar .pp-btn.pp-alt { background: #1a2333; }
 .profile-panel .pp-check { font-size: 12px; margin-left: 8px; opacity: 0.85; white-space: nowrap; }
-.profile-panel .pp-btn:hover:not([disabled]) { border-color: #2a6ddf; background: #20335a; }
-.profile-panel .pp-btn[disabled] { background: #141a24; color: #5a6a82; border-color: #1a2130; cursor: not-allowed; }
+.profile-panel .pp-btn:hover:not([disabled]), .pp-titlebar .pp-btn:hover:not([disabled]) { border-color: #2a6ddf; background: #20335a; }
+.profile-panel .pp-btn[disabled], .pp-titlebar .pp-btn[disabled] { background: #141a24; color: #5a6a82; border-color: #1a2130; cursor: not-allowed; }
 .profile-panel .pp-btn.join-team-main { background: #1e3a26; border-color: #2f5c3a; }
 .profile-panel .pp-btn.join-team-main[disabled] { background: #141a24; border-color: #1a2130; }
 .profile-panel .pp-select { background: #141a24; color: #e8ecf1; border: 1px solid #1a2130; border-radius: 4px; padding: 3px 6px; font: inherit; font-size: 12px; min-width: 0; }
@@ -1366,14 +1409,16 @@ html.in-launcher main, html.in-launcher #hud, html.in-launcher footer#deck-bar {
 .join-team-btn[hidden] { display: none; }
 .launcher-card .mode-panel #pick-door-team { margin: 2px 0 6px; padding: 4px 12px; font-size: 12px; }
 
-/* Phone menu (?mobile=1&menu=1): only the profile panel, big buttons. */
-html.menu-mode .launcher-card > :not(h1):not(#profile-panel) { display: none !important; }
-html.menu-mode #launcher { padding: 12px; }
-html.menu-mode .launcher-card { max-width: 980px; }
-/* Compact, but every tap target stays ≥ 32 px tall on the phone. */
-html.menu-mode .profile-panel .pp-body { gap: 6px; font-size: 14px; }
-html.menu-mode .profile-panel .pp-btn { min-height: 34px; font-size: 14px; padding: 4px 10px; }
-html.menu-mode .profile-panel .pp-select, html.menu-mode .profile-panel .pp-input { min-height: 34px; font-size: 14px; }
+/* Start menu (phone ?mobile=1&menu=1, and the desktop launcher since 2026-12-04): only the title bar + the profile panel. */
+html.menu-mode .launcher-card > :not(h1):not(#profile-panel):not(#pp-titlebar) { display: none !important; }
+html.menu-mode #launcher { padding: 6px; }
+html.menu-mode .launcher-card { max-width: 980px; padding: 8px 10px; }
+html.menu-mode .launcher-card .profile-panel { margin: 4px 0 0; padding: 4px 6px; }
+/* Compact (user 2026-12-04: the team order visible on the phone without scrolling); tap targets stay ≥ 30 px. */
+html.menu-mode .profile-panel .pp-body { gap: 4px; font-size: 13px; }
+html.menu-mode .profile-panel .pp-grid { gap: 3px 5px; }
+html.menu-mode .profile-panel .pp-btn { min-height: 30px; font-size: 13px; padding: 2px 8px; }
+html.menu-mode .profile-panel .pp-select, html.menu-mode .profile-panel .pp-input { min-height: 30px; font-size: 13px; }
 html.menu-mode .profile-panel .pp-btn.pp-join-top, html.menu-mode .profile-panel .pp-btn.pp-join-team { font-size: 13px; }
 html.menu-mode .profile-panel .pp-door { font-size: 12px; padding: 2px 3px 2px 8px; border-radius: 16px; }
 html.menu-mode .profile-panel .pp-join { min-height: 32px; min-width: 44px; font-size: 12px; border-radius: 14px; }
@@ -1381,7 +1426,59 @@ html.menu-mode .profile-panel .pp-dim-stats { font-size: 12px; white-space: norm
 html.menu-mode .profile-panel .pp-unit { min-height: 32px; font-size: 12px; padding: 2px 10px; border-radius: 16px; }
 html.menu-mode .profile-panel .pp-share, html.menu-mode .profile-panel .pp-door-share { font-size: 12px; }
 html.menu-mode .profile-panel .pp-dim-del { min-height: 32px; min-width: 32px; font-size: 13px; border-radius: 14px; }
-html.menu-mode .profile-panel .pp-hint, html.menu-mode .profile-panel .pp-status, html.menu-mode .profile-panel .pp-msg { font-size: 13px; }
+html.menu-mode .profile-panel .pp-hint, html.menu-mode .profile-panel .pp-status, html.menu-mode .profile-panel .pp-msg { font-size: 12px; }
+/* "ChaosD6" · team identity · author chip · Radicle sync — one row (wraps on a narrow phone) */
+.pp-titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; margin: 0 0 4px; }
+.pp-titlebar h1 { margin: 0 !important; font-size: 17px; }
+/* "ChaosD6" is a link to the web app: link blue, underlined, a ↗ after it */
+.pp-titlebar .pp-title-link { cursor: pointer; color: #8fb8ff; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.pp-titlebar .pp-title-link::after { content: ' ↗'; font-size: .7em; vertical-align: super; text-decoration: none; display: inline-block; margin-left: 2px; }
+.pp-titlebar .pp-title-link:hover { color: #b9d3ff; }
+/* the web app over the start screen */
+.pp-webapp { position: fixed; inset: 0; z-index: 1001; display: flex; flex-direction: column; background: #0b0d12; }
+.pp-webapp-bar { display: flex; align-items: center; gap: 10px; padding: 4px 8px; background: #141a24; border-bottom: 1px solid #2a3447; }
+.pp-webapp .pp-btn { min-height: 32px; padding: 3px 14px; font-size: 14px; border-radius: 6px; border: 1px solid #3c4a63; background: #1d2636; color: #e8ecf1; cursor: pointer; }
+.pp-webapp .pp-btn.pp-webapp-back { background: #2f5d3a; border-color: #4f9a62; font-weight: 700; }
+.pp-webapp-url { font-size: 12px; color: #8aa0bf; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-webapp-frame { flex: 1 1 auto; width: 100%; border: 0; background: #fff; }
+.pp-titlebar > .pp-btn { min-height: 26px; padding: 1px 8px; font-size: 12px; }
+.pp-titlebar .pp-tb-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.pp-titlebar .pp-ident { font: inherit; font-size: 12px; color: #8ddc9f; white-space: nowrap; background: none; border: 0; padding: 0; cursor: pointer; }
+.pp-titlebar .pp-rating { font: inherit; font-size: 11px; color: #ffd77b; background: none; border: 1px solid #5a4a20; border-radius: 9px; padding: 0 6px; white-space: nowrap; cursor: pointer; }
+.pp-titlebar .pp-explain { flex: 1 0 100%; font-size: 12px; color: #c8d4e3; background: #141a24; border: 1px solid #2a3447; border-radius: 4px; padding: 3px 6px; }
+.pp-titlebar .pp-explain[hidden] { display: none; }
+.pp-titlebar .pp-rating[hidden] { display: none; }
+.pp-titlebar .pp-sync { flex: 1 0 100%; margin: 0; padding: 1px 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: 11px; flex: 0 1 auto; min-width: 0; }
+.pp-titlebar .pp-sync-line { font-weight: 600; }
+.pp-titlebar .pp-sync-meta, .pp-titlebar .pp-sync-req, .pp-titlebar .pp-sync-team { margin: 0; }
+.pp-titlebar .pp-sync .pp-btn { min-height: 22px; padding: 0 6px; font-size: 11px; }
+html.menu-mode .pp-titlebar > .pp-btn { min-height: 30px; font-size: 13px; }
+/* the chosen team "as A, B, C" (not editable), the wider dimension name, the yellow warnings */
+/* the chosen team label takes the width it needs (never cut); the dimension name box gives way (2026-12-04) */
+.profile-panel .pp-ctl:has(> .pp-as) { flex-wrap: wrap; }
+.profile-panel .pp-ctl > .pp-as { flex: 0 0 auto; max-width: 100%; color: #8ddc9f; font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.profile-panel .pp-as-top { color: #d6ffe4; font-weight: 700; }
+.profile-panel .pp-ctl > .pp-dim-name-in { flex: 1 1 6em; min-width: 6em; max-width: 14em; }
+.profile-panel .pp-ctl > #pp-team-tier { flex: 0 0 auto; }
+.profile-panel .pp-order-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.profile-panel .pp-order-edit { margin-right: 6px; }
+.profile-panel .pp-warn { color: #ffd25a; background: #2e2610; border: 1px solid #6a5426; border-radius: 4px; padding: 2px 6px; font-size: 12px; }
+.profile-panel .pp-warn[hidden] { display: none; }
+.profile-panel .pp-grid-wide { grid-column: 1 / -1; }
+.profile-panel .pp-order-item.is-away { border-style: dashed; }
+.profile-panel .pp-order-edit, .profile-panel .pp-order-new { background: #1c2433; color: #cfd8e6; border: 1px solid #2a3447; border-radius: 3px; font: inherit; padding: 0 5px; cursor: pointer; }
+.profile-panel .pp-order-new { color: #ffd34d; background: none; border: 0; padding: 0 2px; font-size: 12px; }   /* like the dropdown's "✨3 new" */
+.profile-panel .pp-order-add { display: flex; align-items: center; }
+.profile-panel .pp-order-addbtn { min-height: 26px; padding: 0 8px; font-size: 12px; }
+.profile-panel .pp-new { gap: 4px; }
+html.mobile .profile-panel .pp-order-edit { min-width: 30px; min-height: 30px; font-size: 15px; }
+@media (max-width: 620px) {
+  .profile-panel .pp-side:empty { display: none; }
+  /* narrow: the dimension name gets the line, the "as …" label wraps under it (never cut) */
+  .profile-panel .pp-ctl { flex-wrap: wrap; }
+  .profile-panel .pp-ctl > .pp-dim-name-in { flex: 1 1 100%; max-width: none; }
+  .profile-panel .pp-ctl > .pp-as { white-space: normal; flex: 1 1 100%; }
+}
 html.mobile .join-team-btn { min-height: 34px; font-size: 13px; padding: 4px 12px; }
 
 /* Editor overlay */

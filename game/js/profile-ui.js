@@ -3,7 +3,7 @@
 // The launcher shows a "Your profile" panel under the Launch button, four rows (user ruling 2026-11-13):
 //   Test my character <character> | Test Random character
 //   Edit a character profile <character> | Create New character
-//   Test my team <count> <tier> | Edit order
+//   Test my team <count> <tier> | ✎ team name, then the team order (drag / ↑↓, tap a name to bench it)
 //   Create Dimension <name> | Load old Dimension <saved>
 //   Open rules editor [New skill | New effect | New class] | sign-in status (GET /rules/api/editor/session)
 // then a Dimensions list (user ruling 2026-11-15): per dimension "⚑ New Door · Join top character" / "⚑ Join my
@@ -30,6 +30,7 @@ import { createWbc3Picker } from './wbc3-picker.js';
 export const DEFAULT_LIMITS = {
   STAT_KEYS: ['vitality', 'world', 'matter', 'will'], STAT_SUM: 40, STAT_MIN: 1, STAT_MAX: 30,
   DECK_MIN: 15, ACTION_MAX: 30, ACTION_CODES: ['A', 'B', 'M', 'P'], SKILL_COUNT: 4, EFFECT_COUNT: 10,
+  CHARACTER_MAX: 6, DELETE_EVERY_MS: 3 * 24 * 3600 * 1000,
 };
 const _params = typeof location !== 'undefined' ? new URL(location.href).searchParams : new URLSearchParams();
 // ?menu=1 — the phone's menu server (only /api/profile/* + the test launch modes exist there).
@@ -79,6 +80,8 @@ export function orderedCharacters(profile) {
   for (const c of chars) if (!out.includes(c)) out.push(c);
   return out;
 }
+// The characters "Test my team" / "Join my team" take (top first): the order without the benched ones (profile.mjs team_out).
+export const teamUnits = (profile) => orderedCharacters(profile).filter(c => !(profile?.team_out || []).includes(c.id));
 export const teamMemberLabel = (name, team) => `${name} — ${team ? `${team} team member` : 'team member (no team name yet)'}`;
 export const joinTeamLabel = (team) => team ? `Join my ${team} team` : 'Join my team';
 export const teamCountOptions = (n) => n >= 2 ? Array.from({ length: n - 1 }, (_, i) => i + 2) : [];
@@ -87,14 +90,18 @@ export const peerSearch = (port, mobile = IS_MOBILE) => `?peer=${port}${mobile ?
 export const launchBody = {
   testCharacter: (profileCharId) => ({ mode: 'test-character', profileCharId }),
   testRandom: (proposals = false) => ({ mode: 'test-random', ...(proposals ? { proposals: true } : {}) }),
-  testTeam: (count, tier) => ({ mode: 'test-team', count: Number(count), tier: tier === 'strong' ? 'strong' : 'reachable' }),
-  // count > 1: the top character opens the gate, the next count−1 arrive beside it on the tier ring.
-  joinTeam: (dimensionName, doorId, count = null, tier = null) => ({
+  // `ids` (2026-12-04): the chosen team, top first (the team order without the greyed ones) — exactly who plays.
+  // (a number instead of ids: the top N of the order without the benched, as before)
+  testTeam: (ids, tier) => ({ mode: 'test-team', ...(Array.isArray(ids) ? { ids: [...ids], count: ids.length } : { count: Number(ids) }), tier: tier === 'strong' ? 'strong' : 'reachable' }),
+  // count > 1: the top character opens the gate, the next count−1 arrive beside it on the tier ring (`ids`: those ones).
+  joinTeam: (dimensionName, doorId, count = null, tier = null, ids = null) => ({
     mode: 'join-team', dimensionName, doorId,
     ...(Number(count) > 1 ? { count: Number(count), tier: tier === 'strong' ? 'strong' : 'reachable' } : {}),
+    ...(Array.isArray(ids) && ids.length ? { ids: [...ids] } : {}),
   }),
-  // Create Dimension: the top profile character is the hero when there is one (the server falls back to random).
-  host: (dimensionName) => ({ mode: 'host', dimensionName: String(dimensionName || '').trim().slice(0, 40) || 'Ashfall-Micro', characterId: 'profile:top' }),
+  // Create Dimension: the chosen team (first = hero, the rest its allies on the tier ring); none → the server's random.
+  host: (dimensionName, ids = null, tier = 'strong') => ({ mode: 'host', dimensionName: String(dimensionName || '').trim().slice(0, 40) || 'Ashfall-Micro', characterId: 'profile:top',
+    ...(Array.isArray(ids) && ids.length ? { ids: [...ids], tier: tier === 'reachable' ? 'reachable' : 'strong' } : {}) }),
   restore: (tmjPath) => ({ mode: 'restore', tmjPath }),
   // "↻ Restore <name> here": that profile character comes back where its alive record stands (servers: restoreHere).
   restoreHere: (dimensionName, profileCharId) => ({ mode: 'restore-here', dimensionName, profileCharId }),
@@ -209,10 +216,81 @@ export function myAliveRecords(d, chars) {
 }
 // "⇱ Dimension Out" (rule_dimension_out, user 2026-11-16): for my character alive in a dimension (live or unattended
 // record, any age, life > 0) — takes it over there and starts the Dimension Out; the dimension is in the tooltip.
-export const dimOutTitle = (dimName, c, m) => `Dimension Out of ${dimName}: ${c.name} comes back there${m?.shadow_of ? ' (taking over its unattended copy)' : ''} and channels 10 rounds — you watch the countdown in the game, then you are back here, free to join another dimension. Moving, attacking or casting interrupts it; you can still be hit.`;
+// Since 2026-12-04 (user: "not to enter the game just to get out of that dimension") it runs in the background: the
+// game does not open, the countdown shows in this menu (GET /api/dim-out, dim-out-bg.mjs), and nobody plays it — it
+// Blocks an adjacent enemy, else stands in Empty Posture (peer.mjs fallbackSetup), so the channel is never broken.
+export const dimOutTitle = (dimName, c, m) => `Dimension Out of ${dimName}: ${c.name} comes back there${m?.shadow_of ? ' (taking over its unattended copy)' : ''} and channels 10 rounds in the background — the game does not open, the countdown shows here, then it is free to join another dimension. It can still be hit meanwhile; next to an enemy it blocks.`;
 function dimOutButton(dimName, c, m, block = '') {
-  return h('button', { type: 'button', class: 'pp-btn pp-dimout', text: '⇱ Dimension Out', disabled: !!block || !!S.busy, title: block || dimOutTitle(dimName, c, m),
-    onclick: () => launchProfile(launchBody.dimOut(dimName, c.id), `${dimName}: ${c.name} leaves the dimension (Dimension Out)`) });
+  const leaving = (S.dimOuts || []).some(x => x.character === c.name && ['starting', 'leaving'].includes(x.state));
+  return h('button', { type: 'button', class: 'pp-btn pp-dimout', text: leaving ? '⇱ leaving…' : '⇱ Dimension Out', disabled: !!block || !!S.busy || leaving,
+    title: block || (leaving ? `${c.name} is leaving — see the countdown above` : dimOutTitle(dimName, c, m)),
+    onclick: () => startDimOut(dimName, c) });
+}
+// The start menu's background Dimension Out: no game view. An older server (no `background` in its answer) opened the
+// game for it — then do what launchProfile does.
+async function startDimOut(dimName, c, ask = true) {
+  if (S.busy) return;
+  if (ask && !(await confirmLaunch(`Dimension Out of ${dimName}?`, [`${c.name} comes back into ${dimName} and leaves it.`, ...DIM_OUT_LINES], '⇱ Dimension Out'))) return;
+  if (S.busy) return;
+  setBusy(true);
+  setMsg(`${c.name} starts leaving ${dimName}…`);
+  try {
+    const out = await api('POST', '/api/launch', launchBody.dimOut(dimName, c.id));
+    if (!out.background) {
+      const port = out.peerPort || (IS_MENU ? 7401 : null);
+      if (IS_MENU) { await waitForPeer(port, (sub) => showEntering(sub)); location.href = `/?peer=${port}&mobile=1`; return; }
+      location.search = peerSearch(port); return;
+    }
+    setMsg(`${c.name} is leaving ${dimName} in the background — 10 rounds, the countdown is above`);
+    setBusy(false);
+    loadDimOuts();
+  } catch (e) { setMsg(`failed: ${e.message}`, true); setBusy(false); }
+}
+// "⇱ Dimension Out all": one dimension at a time — a character channels out of one dimension, its next one starts when
+// that leave is over (the servers refuse a second while the first is live); different characters leave together.
+async function pumpDimOuts() {
+  const q = S.dimOutQueue || [];
+  const busyChar = (name) => (S.dimOuts || []).some(d => d.character === name && ['starting', 'leaving'].includes(d.state));
+  for (const it of [...q]) {
+    if (busyChar(it.character.name)) continue;
+    q.splice(q.indexOf(it), 1);
+    await startDimOut(it.dim, it.character, false);   // confirmed once by "Dimension Out all"
+    try { S.dimOuts = (await api('GET', '/api/dim-out')).items || S.dimOuts; } catch {}
+  }
+  renderDimOuts();
+}
+// The "Leaving" list: one row per background Dimension Out, polled every 3 s while one runs.
+const DIM_OUT_STATE = { starting: 'starting…', leaving: 'leaving', left: 'left ✓ — free for another dimension', fell: 'fell while leaving ☠', stopped: 'stopped — still there, unattended', interrupted: 'interrupted — still there' };
+let dimOutTimer = null;
+async function loadDimOuts() {
+  clearTimeout(dimOutTimer); dimOutTimer = null;
+  let items = [];
+  try { items = (await api('GET', '/api/dim-out')).items || []; } catch { /* an older server: no background Dimension Out */ }
+  const was = new Map((S.dimOuts || []).map(x => [x.id, x.state]));
+  S.dimOuts = items;
+  renderDimOuts();
+  // A leave just finished: the presence list (who is where) changes — refresh the dimensions.
+  if (items.some(x => was.has(x.id) && was.get(x.id) !== x.state && ['left', 'fell'].includes(x.state))) { renderDims(); loadDims(true); }
+  if (S.dimOutQueue?.length) pumpDimOuts();
+  if (items.some(x => ['starting', 'leaving'].includes(x.state)) || S.dimOutQueue?.length) dimOutTimer = setTimeout(loadDimOuts, 3000);
+}
+function renderDimOuts() {
+  const box = document.getElementById('pp-dimouts');
+  if (!box) return;
+  const items = S.dimOuts || [];
+  box.innerHTML = '';
+  box.hidden = !items.length && !S.dimOutQueue?.length;
+  if (box.hidden) return;
+  box.append(h('b', { class: 'pp-here-head', text: 'Leaving dimensions (Dimension Out, in the background)' }));
+  for (const it of S.dimOutQueue || []) box.append(h('div', { class: 'pp-here-row' }, h('span', { class: 'pp-here-line', text: `${it.character.name} in ${it.dim} — waiting (one dimension at a time)` })));
+  for (const x of items) {
+    const running = ['starting', 'leaving'].includes(x.state);
+    const what = x.state === 'leaving' ? `⇱ ${x.rounds_left ?? '?'} round${x.rounds_left === 1 ? '' : 's'} left${x.life != null ? ` · hp ${x.life}` : ''}` : (DIM_OUT_STATE[x.state] || x.state);
+    box.append(h('div', { class: 'pp-here-row' },
+      h('span', { class: 'pp-here-line', text: `${x.character} in ${x.dimension} — ${what}` }),
+      running ? h('button', { type: 'button', class: 'pp-btn pp-small', text: '✕ stop', title: `stop it: ${x.character} stays in ${x.dimension}, unattended, where it stands (as if the app were closed there)`,
+        onclick: async () => { try { await api('POST', '/api/dim-out/stop', { id: x.id }); } catch (e) { setMsg(e.message, true); } loadDimOuts(); } }) : null));
+  }
 }
 // Every dimension my characters are in (the start screen's "⇱ Dimension Out" list): [{ character, dimension_name, rec }].
 export function myPresence(items, chars) {
@@ -223,10 +301,11 @@ export function myPresence(items, chars) {
 export const hereAgeSec = (m, now = Date.now()) => m?.seen_at ? Math.max(0, Math.round((now - _seenMs(m)) / 1000)) : (m?.age_sec ?? null);
 export const hereLineText = (c, m, now = Date.now()) => `${c.name} alive here${m.shadow_of ? ' (as its shadow)' : ''} · hp ${m.life ?? '?'}${m.life_max ? `/${m.life_max}` : ''}`
   + ` · last seen ${agoText(hereAgeSec(m, now))}${m.tile ? ` at (${m.tile.q},${m.tile.r})` : ''}`;
-// The dimensions where I am alive first (stable: the usual order inside each group).
+// Live dimensions on top (user 2026-12-04), then the ones where I am alive (stable: the usual order inside each group).
 export const sortDimsMineFirst = (items, chars) => {
   const mine = new Set((items || []).filter(d => myAliveRecords(d, chars).length).map(d => d.dimension_name));
-  return [...(items || [])].sort((a, b) => (mine.has(b.dimension_name) ? 1 : 0) - (mine.has(a.dimension_name) ? 1 : 0));
+  const rank = (d) => (d.live_doors > 0 ? 2 : 0) + (mine.has(d.dimension_name) ? 1 : 0);
+  return [...(items || [])].sort((a, b) => rank(b) - rank(a));
 };
 // Map shares (exact, from the Doors' blocks): "⬡ 62%" = that Door holds 62 % of the dimension's known hexes;
 // "mine 40%" = it holds 40 % of my saved copy. The dimension summary shows the MEDIAN Door (user ruling 2026-11-15).
@@ -363,8 +442,10 @@ function renderRating(el) {
   const r = ratingSummary(S.rating);
   if (!r) { el.hidden = true; return; }
   el.hidden = false;
-  el.append(h('span', { text: r.text, style: 'color:#ffd77b' }), ' ', h('span', { text: r.why, style: 'opacity:.8' }));
-  el.title = 'score 0..100: −6 votes → 0, 0 → 50, +6 → 100; a few votes move it a little, many votes a lot (10 neutral votes are added to every author)';
+  // a chip (user 2026-12-04: compact): the score and the vote count; the full sentence in the tooltip
+  const n = S.rating?.n | 0;
+  el.textContent = `★${Number.isFinite(S.rating?.score) ? S.rating.score : 50}${S.rating?.verified === false ? '?' : ''} author${n ? ` · ${_plural(n, 'vote')}` : ''}`;
+  el.title = `${r.text}\n${r.why}\nscore 0..100: −6 votes → 0, 0 → 50, +6 → 100; a few votes move it a little, many votes a lot (10 neutral votes are added to every author)`;
 }
 async function getCatalog() {
   if (!S.catalog) S.catalog = await api('GET', '/api/profile/catalog');
@@ -415,8 +496,58 @@ async function waitForPeer(port, onTick, limitMs = 180_000) {
   return false;
 }
 
+// A confirmation before anything that opens a dimension (user 2026-12-04: "inform the user and evade the non intentional
+// clicks"). An overlay of its own — the phone WebView may not show window.confirm. Resolves true on Confirm.
+// build(done) → [content nodes, the confirm button or null]; resolves what done() got (null on Cancel / Escape / outside).
+function popup(title, build, { danger = false } = {}) {
+  document.getElementById('pp-confirm')?.remove();
+  return new Promise((resolve) => {
+    const done = (v) => { ov.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+    const onKey = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); done(null); } else if (ev.key === 'Enter' && ok) { ev.preventDefault(); ok.click(); } };
+    const [kids, ok] = build((v) => done(v));
+    const ov = h('div', { id: 'pp-confirm', class: `pp-confirm${danger ? ' is-danger' : ''}`, onclick: (ev) => { if (ev.target === ov) done(null); } },
+      h('div', { class: 'pp-confirm-card', role: 'dialog', 'aria-modal': 'true' },
+        h('div', { class: 'pp-confirm-title', text: title }), ...kids,
+        h('div', { class: 'pp-confirm-btns' },
+          h('button', { type: 'button', class: 'pp-btn pp-alt', text: 'Cancel', onclick: () => done(null) }), ok)));
+    document.body.append(ov);
+    document.addEventListener('keydown', onKey, true);
+    (ok || ov.querySelector('.pp-confirm-card button:not([disabled])'))?.focus();
+  });
+}
+const confirmLaunch = (title, lines, okText = 'Confirm', opts = {}) => popup(title, (done) => [
+  lines.filter(Boolean).map(t => h('p', { class: 'pp-confirm-line', text: t })),
+  h('button', { type: 'button', class: `pp-btn pp-confirm-ok${opts.danger ? ' is-danger' : ''}`, text: okText, onclick: () => done(true) })], opts).then(v => v === true);
+const TEST_LINES = [
+  'This is only a test: no new dimension is published — it is private, nobody else can find or join it.',
+  'Your archives are not affected: kill a creature and you win nothing, die and you lose nothing (no card won, no deck card lost, no quest card spent).',
+];
+// What a launch body is about to do, in the user's words (title, lines).
+function launchConfirmText(body, what) {
+  const m = body?.mode;
+  if (m === 'test-character' || m === 'test-team' || m === 'test-random') return [`Start a test game ${what.replace(/^test game /, '')}?`, TEST_LINES];
+  if (m === 'host') return [`Create the dimension ${body.dimensionName}?`, [
+    `A new public dimension "${body.dimensionName}" is published: other players can find it and join it.`,
+    `You enter it — ${what.replace(/^new dimension S+ /, '')}. It is a real game: cards you win go to your archive, a character that dies loses a deck card.`,
+    'One dimension at a time: these characters cannot enter another dimension until they Dimension Out (or die).']];
+  if (m === 'join-team' || m === 'join') return [`Join ${body.dimensionName}?`, [
+    `You enter the live dimension "${body.dimensionName}" — ${what}.`,
+    'It is a real game: cards you win go to your archive, a character that dies loses a deck card.',
+    'One dimension at a time: these characters cannot enter another dimension until they Dimension Out (or die).']];
+  if (m === 'restore') return [`Load the saved dimension?`, [`${what[0].toUpperCase()}${what.slice(1)} — it opens again as a real game, published like a new one.`, 'One dimension at a time for its characters.']];
+  if (m === 'restore-here') return [`Go back into ${body.dimensionName}?`, [`${what} — a real game: cards you win go to your archive, death loses a deck card.`]];
+  return [`Open a dimension — ${what}?`, ['It is a real game: cards you win go to your archive, death loses a deck card.']];
+}
+const DIM_OUT_LINES = [
+  'It channels 10 rounds in the background — the game does not open, the countdown shows in this menu.',
+  'It can still be hit meanwhile (next to an enemy it blocks); if it dies there, it dies for real.',
+];
+
 // POST /api/launch, then the usual reload to ?peer=<port> (menu mode: wait for the peer, then /?peer=…&mobile=1).
 export async function launchProfile(body, what) {
+  if (S.busy) return;
+  const [title, lines] = launchConfirmText(body, what);
+  if (!(await confirmLaunch(title, lines, body?.mode?.startsWith('test') ? 'Start the test' : 'Enter'))) return;
   if (S.busy) return;
   setBusy(true);
   setMsg(`launching — ${what}…`);
@@ -439,8 +570,8 @@ export async function launchProfile(body, what) {
     setBusy(false);
   }
 }
-export const launchJoinTeam = (dimensionName, doorId, count = null, tier = null) =>
-  launchProfile(launchBody.joinTeam(dimensionName, doorId, count, tier), Number(count) > 1
+export const launchJoinTeam = (dimensionName, doorId, count = null, tier = null, ids = null) =>
+  launchProfile(launchBody.joinTeam(dimensionName, doorId, count, tier, ids), Number(count) > 1
     ? `${joinTeamLabel(S.profile?.team_name)} — ${count} characters arriving 30–50 hexes from the Door`
     : `${orderedCharacters(S.profile)[0]?.name || 'my top character'} — arriving 30–50 hexes from the Door`);
 
@@ -476,8 +607,9 @@ export function refreshOneDim() {
   };
   // Test games are local and private (user 2026-11-16): they never count for one dimension at a time — no greying.
   set(o.test, !chars.length, '');
-  set(o.team, o.countSel?.disabled, '');
-  set(o.create, false, oneDimWhy(items, chars, [chars[0]]));
+  set(o.team, (o.chosen || []).length < 2, '');
+  // the chosen team leaves out whoever is in another dimension (its yellow line says so); nobody left → greyed
+  set(o.create, chars.length > 0 && !(o.chosen || []).length, oneDimWhy(items, chars, o.chosen || []));
   const it = local.find(x => x.path === o.loadSel?.value);
   set(o.load, !local.length, it && !it.private ? oneDimWhy(items, chars, [savedHeroChar(it, chars)], it.dim_name) : '');
 }
@@ -513,6 +645,90 @@ export function cardFlags(kind, info) {
   return f;
 }
 
+// Where my characters are alive right now (one dimension at a time): id → dimension (live presence in the listed
+// dimensions; one this menu just saw leave — dim-out "left" — is free already).
+function awayMap() {
+  const chars = orderedCharacters(S.profile);
+  if (!chars.length) return new Map();
+  const away = aliveWhere(sortDims(mergeDims(S.dims || [], S.local || [])), chars);
+  for (const x of S.dimOuts || []) if (x.state === 'left') for (const c of chars) if (c.name === x.character && away.get(c.id) === x.dimension) away.delete(c.id);
+  return away;
+}
+const awaySigOf = (away) => [...away].map(([k, v]) => `${k}@${v}`).sort().join(',');
+// The team the start menu plays (user 2026-12-04): the order without the greyed ones — benched, or in another dimension.
+export const chosenTeam = (profile, away = new Map()) => teamUnits(profile).filter(c => !away.has(c.id));
+export const asTeamText = (list) => `as ${list.map(c => c.name).join(', ')}`;
+// The same as a label: the top one brighter (user 2026-12-04), the whole list always readable (it wraps, never cut).
+const asTeamEl = (list, props = {}) => h('span', { class: 'pp-as', ...props }, 'as ', h('b', { class: 'pp-as-top', text: list[0].name }),
+  list.length > 1 ? `, ${list.slice(1).map(c => c.name).join(', ')}` : '');
+export const awayWarnText = (list, away) => list.length
+  ? `⚠ ${list.map(c => `${c.name} is in ${away.get(c.id)}`).join(', ')} — left out (⇱ Dimension Out first)` : '';
+
+// The title bar (user 2026-12-04, desktop + phone): "ChaosD6" (opens the web app) · Open rules · ✦ Drafts · + New …
+// (always the editor's "Generate from a description" form) on the left; the team identity and the author rating on the
+// right — a tap shows what they mean in a line below; the Radicle sync under them.
+export const WEBAPP_URL = 'https://dimensions-4e9ae.web.app';
+// The web app opens over the start screen (user 2026-12-04: "an option to go back to the startup game screen"): a
+// full-screen frame under a "← Back to ChaosD6" bar — the menu stays as it was behind it. The browser's / Android's
+// Back closes it too (one history entry). "Open in a browser ↗" leaves the game for a real tab (desktop).
+function openWebApp() {
+  if (document.getElementById('pp-webapp')) return;
+  const close = () => { if (history.state?.ppWebapp) history.back(); else ov.remove(); };
+  const ov = h('div', { id: 'pp-webapp', class: 'pp-webapp' },
+    h('div', { class: 'pp-webapp-bar' },
+      h('button', { type: 'button', class: 'pp-btn pp-webapp-back', text: '← Back to ChaosD6', title: 'back to the start screen', onclick: close }),
+      h('span', { class: 'pp-webapp-url', text: WEBAPP_URL.replace(/^https:\/\//, '') }),
+      IS_MENU || IS_MOBILE ? null : h('button', { type: 'button', class: 'pp-btn pp-alt', text: 'Open in a browser ↗', title: 'open the web app in a new browser tab',
+        onclick: () => { if (window.open(WEBAPP_URL, '_blank')) close(); } })),
+    h('iframe', { class: 'pp-webapp-frame', src: WEBAPP_URL, title: 'chaosD6 web app', referrerPolicy: 'no-referrer' }));
+  document.body.append(ov);
+  try { history.pushState({ ppWebapp: 1 }, ''); } catch { /* sandboxed */ }
+}
+if (typeof window !== 'undefined') window.addEventListener('popstate', () => document.getElementById('pp-webapp')?.remove());
+function identExplain(chars, team) {
+  const slug = teamSlugUI(team);
+  const owners = S.sync?.owners?.length;
+  return team
+    ? `Your team identity: the ${team} team — ${chars.length} character${chars.length === 1 ? '' : 's'}, kept on the team branch teams/${slug} of chaosD6-Profiles.`
+      + ` Its owner device${owners === 1 ? '' : 's'}${owners ? ` (${owners})` : ''} sign what you publish (skills, effects, classes, proposals); other players see the team name next to your work.`
+    : 'No team name yet: name your team (below) — the first device that syncs it owns the team branch, and your work is signed with it.';
+}
+function renderTitleBar(chars, team) {
+  const h1 = document.querySelector('#launcher h1');
+  let bar = document.getElementById('pp-titlebar');
+  if (!bar) {
+    bar = h('div', { id: 'pp-titlebar', class: 'pp-titlebar' });
+    if (h1) { h1.before(bar); bar.append(h1); } else S.body.before(bar);
+  }
+  if (h1 && !h1.dataset.webapp) {
+    h1.dataset.webapp = '1';
+    h1.classList.add('pp-title-link');
+    h1.title = `open the chaosD6 web app (${WEBAPP_URL}) — “← Back to ChaosD6” returns here`;
+    h1.setAttribute('role', 'link');
+    h1.addEventListener('click', openWebApp);
+  }
+  for (const x of [...bar.children]) if (x !== h1) x.remove();
+  const tb = (text, onclick, title, cls = '') => h('button', { type: 'button', class: `pp-btn pp-small ${cls}`.trim(), text, title, onclick });
+  const explain = h('div', { id: 'pp-explain', class: 'pp-explain', hidden: true });
+  const show = (key, text) => {
+    const same = !explain.hidden && explain.dataset.key === key;
+    explain.dataset.key = key; explain.textContent = text; explain.hidden = same;
+  };
+  const ident = h('button', { type: 'button', class: 'pp-ident', text: chars.length ? `${team ? `${team} team` : 'no team name yet'} · ${chars.length} character${chars.length === 1 ? '' : 's'}` : 'no characters yet',
+    title: 'your team identity — tap for what it means', onclick: () => show('ident', identExplain(chars, team)) });
+  const ratingEl = h('button', { type: 'button', id: 'pp-rating', class: 'pp-rating', title: 'your author rating — tap for what it means',
+    onclick: () => { const r = ratingSummary(S.rating); if (r) show('rating', `${r.text}. ${r.why} Score 0..100: −6 votes → 0, 0 → 50, +6 → 100; a few votes move it a little, many votes a lot (10 neutral votes are added to every author).`); } });
+  bar.append(
+    tb('Open rules', () => openRulesEditor(), 'browse the rules, skills, effects and classes; editable with your team identity', 'pp-tb-rules'),
+    tb('✦ Drafts', () => openRulesEditorAt('#/gen/'), 'your generated drafts (preview → test → publish)'),
+    tb('+ New …', () => openRulesEditorAt('#/gen/effect'), 'generate a new effect, skill, class, NPC, building or monster from a description'),
+    h('span', { class: 'pp-tb-right' }, ident, ratingEl),
+    explain,
+    h('div', { id: 'pp-sync', class: 'pp-sync' }));
+  renderRating(ratingEl);
+  renderSync();
+}
+
 function renderPanel() {
   const root = S.body;
   if (!root) return;
@@ -523,36 +739,26 @@ function renderPanel() {
   const chars = orderedCharacters(S.profile);
   const has = chars.length > 0;
   const team = S.profile?.team_name || '';
-  const top = chars[0];
+  const away = awayMap(); S.awaySig = awaySigOf(away);
+  const chosen = chosenTeam(S.profile, away);
+  const skipped = teamUnits(S.profile).filter(c => away.has(c.id));
+  renderTitleBar(chars, team);
   if (!S.error) {
-    root.append(h('div', { class: 'pp-status', text: has
-      ? `${team ? `${team} team` : 'No team name yet'} · ${chars.length} character${chars.length === 1 ? '' : 's'} · top: ${top.name} (joins on links)`
-      : 'No characters yet — create one to play as yourself.' }));
-    const ratingEl = h('div', { id: 'pp-rating', class: 'pp-status pp-rating' });
-    root.append(ratingEl);
-    renderRating(ratingEl);
-    // Cards won from kills, until the player opens them in the editor.
-    const fresh = chars.filter(c => newCards(c));
-    // The team's own published custom card (rules editor → Generate, gen-api.mjs): one glowing line per new type.
+    // The team's own published custom card (rules editor → Generate, gen-api.mjs): one short line per new type.
+    // (Cards won from kills: a ✨ badge on the character in the team order.)
     const customNew = [...new Map(chars.flatMap(c => (c.cards || []).filter(x => x.new && x.custom)).map(x => [`${x.kind}:${x.id}`, x])).values()];
-    for (const x of customNew) root.append(h('div', { class: 'pp-new pp-custom-new' },
-      `✨ New ${x.kind} type is added: ${x.ref?.name || prettyId(x.id)} `, h('span', { class: 'pe-card-custom', text: 'custom' }),
-      ` — in the archive of every ${team || 'team'} character (tap it in a character's cards to put it in the deck)`));
-    if (fresh.length) root.append(h('div', { class: 'pp-new' },
-      `✨ new cards in the archive: ${fresh.map(c => `${c.name} ${newCards(c)}`).join(' · ')} — `,
-      ...fresh.map(c => h('button', { type: 'button', class: 'pp-new-open', text: `open ${c.name}`, onclick: () => openCharacterEditor('edit', c.id) }))));
+    for (const x of customNew) root.append(h('div', { class: 'pp-new pp-custom-new', title: `in the archive of every ${team || 'team'} character — tap it in a character's cards to put it in the deck` },
+      `✨ new ${x.kind}: ${x.ref?.name || prettyId(x.id)} `, h('span', { class: 'pe-card-custom', text: 'custom' })));
   }
-  root.append(h('div', { id: 'pp-sync', class: 'pp-sync' }));
-  renderSync();
   const charOpts = chars.map(c => ({ value: c.id, text: charOptionText(c) }));
-  // Four rows (user ruling 2026-11-13): primary button + its pickers | secondary button. One grid, so the
+  // Rows (user rulings 2026-11-13, 2026-12-04): primary button + its pickers | secondary button. One grid, so the
   // columns line up across rows.
   const grid = h('div', { class: 'pp-grid' });
   const row = (main, ctl, side) => grid.append(h('div', { class: 'pp-row' }, main, h('div', { class: 'pp-ctl' }, ...ctl), h('div', { class: 'pp-side' }, side)));
   const btn = (text, onclick, props = {}) => h('button', { type: 'button', class: 'pp-btn', text, onclick, ...props });
 
   // 1. Test my character <character> | Test Random character
-  const testSel = sel(charOpts.length ? charOpts : [{ value: '', text: 'no characters yet' }], top?.id, { class: 'pp-select', disabled: !has, title: 'which character to test' });
+  const testSel = sel(charOpts.length ? charOpts : [{ value: '', text: 'no characters yet' }], chars[0]?.id, { class: 'pp-select', disabled: !has, title: 'which character to test' });
   // Test Random with other teams' GameModels proposals (2026-11-25): remembered on this device
   const propBox = h('input', { type: 'checkbox', checked: (() => { try { return localStorage.getItem('chaosd6.testProposals') === '1'; } catch { return false; } })(),
     onchange: (ev) => { try { localStorage.setItem('chaosd6.testProposals', ev.target.checked ? '1' : '0'); } catch {} } });
@@ -561,44 +767,41 @@ function renderPanel() {
     [testSel],
     h('span', null, btn('Test Random character', () => launchProfile(launchBody.testRandom(propBox.checked), `test game with a random character${propBox.checked ? ' and other teams\' proposals' : ''}`), { class: 'pp-btn pp-alt' }),
       h('label', { class: 'pp-check', title: 'Up to 3 NPCs / buildings / monsters other teams proposed to chaosD6-GameModels join the game; meet them and vote (+6..−6)' }, propBox, ' with other teams\' proposals')));
-  // 2. Edit a character profile <character> | Create New character
-  const editSel = sel(charOpts.length ? charOpts : [{ value: '', text: 'no characters yet' }], top?.id, { class: 'pp-select', disabled: !has, title: 'which character to edit' });
-  row(btn('Edit a character profile', () => openCharacterEditor('edit', editSel.value), { disabled: !has }),
-    [editSel],
-    btn('Create New character', () => openCharacterEditor('create'), { disabled: !!S.error, class: 'pp-btn pp-alt' }));
-  // 3. Test my team <count> <tier> | Edit order. The count + tier also drive "⚑ Join my team" in the Dimensions list.
-  const counts = teamCountOptions(chars.length);
-  if (!counts.includes(Number(S.teamCount))) S.teamCount = counts.length ? counts[counts.length - 1] : null;
-  const countSel = sel(counts.length ? counts.map(n => ({ value: n, text: `${n} characters` })) : [{ value: '', text: 'needs 2+ characters' }],
-    S.teamCount ?? '', { id: 'pp-team-count', class: 'pp-select pp-small', disabled: !counts.length, title: 'how many of my characters (top first) — also used by "Join my team" below',
-      onchange: (ev) => { S.teamCount = Number(ev.target.value) || null; } });
+  // 2. Test my team "as <the chosen team>" <tier> (user 2026-12-04: no count — the team order below decides who
+  // plays; the tier also drives "⚑ Join my team" in the Dimensions list and the allies of Create Dimension).
   const tierSel = sel([
     { value: 'strong', text: 'Strong (2–6 hexes)' },
     { value: 'reachable', text: 'Reachable (9–10 hexes)' },
   ], S.teamTier, { id: 'pp-team-tier', class: 'pp-select pp-small', title: 'how close the allies start: Strong contact (2–6 hexes) or Reachable (9–10)',
     onchange: (ev) => { S.teamTier = ev.target.value; } });
-  od.countSel = countSel;
-  row(od.team = btn('Test my team', () => launchProfile(launchBody.testTeam(countSel.value, tierSel.value), `test game with ${countSel.value} of my team`), { disabled: !counts.length }),
-    [countSel, tierSel],
-    btn('Edit order', openTeamEditor, { disabled: !has, class: 'pp-btn pp-alt', title: 'team name + priority order (the top character joins on links)' }));
-  // 4. Create Dimension <name> | Load old Dimension <saved>
+  const teamAsTitle = 'the team order below, without the greyed ones (tap a name there to leave it out)';
+  const teamAs = chosen.length >= 2 ? asTeamEl(chosen, { title: teamAsTitle }) : h('span', { class: 'pp-as', text: 'needs 2+ characters in the team order', title: teamAsTitle });
+  row(od.team = btn('Test my team', () => launchProfile(launchBody.testTeam(chosen.map(c => c.id), tierSel.value), `test game ${asTeamText(chosen)}`), { disabled: chosen.length < 2 }),
+    [teamAs, tierSel], null);
+  grid.append(teamOrderStrip(chars, away));
+  // 3. Create Dimension <name> "as <the chosen team>" | Load old Dimension <saved>
   if (S.dimName == null) S.dimName = fancyDimName();
-  const nameIn = h('input', { type: 'text', class: 'pp-input', maxLength: 40, value: S.dimName, placeholder: 'dimension name', title: 'name of the new dimension (max 40)',
+  const nameIn = h('input', { type: 'text', class: 'pp-input pp-dim-name-in', maxLength: 40, value: S.dimName, placeholder: 'dimension name', title: 'name of the new dimension (max 40)',
     oninput: () => { S.dimName = nameIn.value; } });
   const create = () => {
     const name = nameIn.value.trim();
     if (!name) { setMsg('the new dimension needs a name', true); return; }
-    launchProfile(launchBody.host(name), `new dimension ${name}${has ? ` as ${top.name}` : ' with a random character'}`);
+    if (has && !chosen.length) { setMsg('nobody in the team order can go — every one is greyed', true); return; }
+    launchProfile(launchBody.host(name, chosen.map(c => c.id), tierSel.value), `new dimension ${name} ${has ? asTeamText(chosen) : 'with a random character'}`);
   };
   nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
   const saved = S.local || [];
   const loadSel = sel(saved.length
     ? saved.map(it => ({ value: it.path, text: `${it.dim_name || it.dim_id}${it.private ? ' [test]' : ''} (${it.kind}, ${agoText(it.saved_at ? Math.max(0, Math.round((Date.now() - Date.parse(it.saved_at)) / 1000)) : null)})` }))
     : [{ value: '', text: 'no saved dimensions' }], saved[0]?.path ?? '', { class: 'pp-select pp-load', disabled: !saved.length, title: 'a dimension saved on this device (autosave / hard save)' });
-  od.loadSel = loadSel;
-  for (const s of [testSel, countSel, loadSel]) s.addEventListener('change', refreshOneDim);
-  row(od.create = btn('Create Dimension', create, { title: has ? `open a new dimension as ${top.name}` : 'open a new dimension (random character)' }),
-    [nameIn],
+  od.loadSel = loadSel; od.chosen = chosen;
+  for (const s of [testSel, loadSel]) s.addEventListener('change', refreshOneDim);
+  // who opens it: the chosen team (not editable here — the team order decides); in another dimension → left out + warned
+  const createAsTitle = 'the team order above, without the greyed ones';
+  const createAs = has && chosen.length ? asTeamEl(chosen, { id: 'pp-create-top', title: createAsTitle })
+    : h('span', { id: 'pp-create-top', class: 'pp-as', text: has ? 'nobody free' : 'as a random character', title: createAsTitle });
+  row(od.create = btn('Create Dimension', create, { title: has ? `open a new dimension ${asTeamText(chosen)}` : 'open a new dimension (random character)' }),
+    [nameIn, createAs],
     h('span', { class: 'pp-pair' },
       od.load = btn('Load old Dimension', () => {
         const it = saved.find(x => x.path === loadSel.value);
@@ -606,10 +809,9 @@ function renderPanel() {
         launchProfile(launchBody.restore(it.path), `loading ${it.dim_name || it.dim_id}`);
       }, { disabled: !saved.length, class: 'pp-btn pp-alt', title: saved.length ? 'continue a dimension saved on this device' : 'no saved dimensions on this device yet' }),
       loadSel));
-  // 5. Open rules editor [New skill | effect | class] | sign-in status — the node's own /rules/ (EDITOR_SPEC ruling 1).
-  row(btn('Open rules editor', () => openRulesEditor(), { title: 'browse the rules, skills, effects and classes; editable with your team identity' }),
-    [h('div', { id: 'pp-ed-ctl', class: 'pp-seg' })],
-    h('span', { id: 'pp-ed-side', class: 'pp-ed-side' }));
+  // in another dimension: not just a greyed button — a yellow line saying who and where (user 2026-12-04)
+  const warn = has && !chosen.length && !skipped.length ? 'every character is left out of the team order — tap a greyed name to bring it back' : awayWarnText(skipped, away);
+  if (warn) grid.append(h('div', { id: 'pp-create-warn', class: 'pp-warn pp-grid-wide', text: warn }));
   root.append(grid);
   root.append(h('div', { id: 'pp-msg', class: 'pp-msg' }));
   root.append(h('div', { id: 'pp-dims', class: 'pp-dims' }));
@@ -633,7 +835,8 @@ async function loadDims(sync = false) {
     S.dims = S.dims || [];
     S.dimsError = e.message;
   } finally { S.dimsLoading = false; }
-  renderDims();
+  // where my characters are changed → the team order greys / un-greys them, and the chosen team with it
+  if (S.body && awaySigOf(awayMap()) !== S.awaySig) renderPanel(); else renderDims();
 }
 async function loadLocal() {
   try { S.local = (await api('GET', '/api/dimensions/local')).items || []; } catch { S.local = []; }
@@ -678,16 +881,32 @@ function renderDims() {
     h('b', { text: 'Dimensions' }),
     h('span', { class: `pp-hint${S.dimsError ? ' bad' : ''}`, text: status }),
     h('button', { type: 'button', class: 'pp-btn pp-small', text: S.dimsLoading ? '…' : '↻', disabled: S.dimsLoading, title: 'check the seeds for fresh Doors', onclick: () => loadDims(true) })));
-  // My characters out there (rule_dimension_out): each one alive in a dimension, with "⇱ Dimension Out" (desktop + phone).
-  const presence = has ? myPresence(items, chars) : [];
-  if (presence.length) box.append(h('div', { class: 'pp-presence' }, h('b', { class: 'pp-here-head', text: 'My characters in dimensions' }),
+  // Background Dimension Outs (their countdown), then my characters out there (rule_dimension_out): each one alive
+  // in a dimension, with "⇱ Dimension Out" (desktop + phone).
+  box.append(h('div', { id: 'pp-dimouts', class: 'pp-presence', hidden: true }));
+  renderDimOuts();
+  if (S.dimOuts === undefined) { S.dimOuts = []; loadDimOuts(); }
+  // (a character this menu just saw leave — dim-out "left" — is gone there already, before its Door reaches the seed)
+  const gone = new Set((S.dimOuts || []).filter(x => x.state === 'left').map(x => `${x.character}|${x.dimension}`));
+  const presence = (has ? myPresence(items, chars) : []).filter(x => !gone.has(`${x.character.name}|${x.dimension_name}`));
+  // "⇱ Dimension Out all" (user 2026-12-04: "pull your team out of other dimensions to enter a new one"): every listed
+  // character that is not already leaving, one launch after the other (each runs in the background).
+  const outAll = presence.filter(x => !(S.dimOuts || []).some(d => d.character === x.character.name && ['starting', 'leaving'].includes(d.state)));
+  const allBtn = outAll.length > 1 ? h('button', { type: 'button', class: 'pp-btn pp-dimout', text: `⇱ Dimension Out all (${outAll.length})`, disabled: !!S.busy,
+    title: `every character below leaves its dimension in the background (10 rounds each, at the same time) — then your whole team is free for a new dimension`,
+    onclick: async () => {
+      if (!(await confirmLaunch(`Dimension Out all (${outAll.length})?`, [outAll.map(x => `${x.character.name} from ${x.dimension_name}`).join(' · '), ...DIM_OUT_LINES], '⇱ Dimension Out all'))) return;
+      S.dimOutQueue = outAll.map(x => ({ dim: x.dimension_name, character: x.character })); pumpDimOuts();
+    } }) : null;
+  if (presence.length) box.append(h('div', { class: 'pp-presence' }, h('b', { class: 'pp-here-head', text: 'My characters in dimensions' }), allBtn,
     ...presence.map(({ character: c, rec: m, dimension_name: dn }) => h('div', { class: 'pp-here-row' },
       h('span', { class: 'pp-here-line', text: `${c.name} in ${dn}${m.shadow_of ? ' (unattended)' : ''} · hp ${m.life ?? '?'}${m.life_max ? `/${m.life_max}` : ''} · ${m.live ? 'live' : `last seen ${agoText(hereAgeSec(m))}`}` }),
       dimOutButton(dn, c, m)))));
   const shown = S.dimsAll ? items : items.slice(0, DIMS_SHOWN);
-  const count = Number(document.getElementById('pp-team-count')?.value) || 0;
   // One dimension at a time: where each of my characters is alive (any listed dimension).
   const aliveAt = has ? aliveWhere(items, chars) : new Map();
+  // "⚑ Join my team" plays the chosen team (2026-12-04: the team order without the greyed ones), the tier from Test my team
+  const chosen = has ? chosenTeam(S.profile, awayMap()) : [], count = chosen.length;
   for (const d of shown) {
     const stats = h('span', { class: 'pp-dim-stats', text: `${dimSourceText(d)} · ${dimStatsText(d)}`,
       title: `turn so far ${Number(d.turn_max ?? d.turn) || 0} · ${(Number(d.hexes) || 0).toLocaleString('en-US')} hexes revealed · stored on this device: ${bytesText(d.local_bytes)}${d.local_parts ? ` (saves ${bytesText(d.local_parts.saves)}, tape ${bytesText(d.local_parts.tape)}, local branch ${bytesText(d.local_parts.branch)})` : ''}\nlast used ${d.last_active ? agoText(Math.max(0, Math.round((Date.now() - Date.parse(d.last_active)) / 1000))) : '—'}` });
@@ -711,10 +930,10 @@ function renderDims() {
     // Live presence anywhere (aliveAt), plus any alive record of THIS dimension (no second copy of me in it).
     const here = has ? new Map([...aliveMine(d, chars, { anyAge: true }).map(c => [c.id, d.dimension_name]), ...aliveAt]) : aliveAt;
     const topAlive = has ? [chars[0]].filter(c => here.has(c.id)) : [];
-    const teamAlive = has ? chars.slice(0, Math.max(1, count)).filter(c => here.has(c.id)) : [];
+    const teamAlive = chosen.filter(c => here.has(c.id));
     const aliveWhy = (list) => list.length ? aliveWhereText(list, here) : '';
     const why = !has ? 'create a character first' : !door ? (d.legacy ? 'older format — cannot join' : 'no Door in this dimension') : aliveWhy(topAlive);
-    const teamWhy = (!has || !door ? why : '') || (count < 2 ? 'needs 2+ characters (see Test my team)' : '') || aliveWhy(teamAlive);
+    const teamWhy = (!has || !door ? why : '') || (count < 2 ? 'needs 2+ characters in the team order' : '') || aliveWhy(teamAlive);
     const third = dimNewSide(d);
     const noSide = !d.legacy && !third ? NO_FREE_SIDE : '';
     const thirdText = `as a new team (${sideLabel(third)}${third === 'player' ? ' side' : ''}) — not allied with the units there`;
@@ -734,11 +953,10 @@ function renderDims() {
         title: why || noSide || `${chars[0].name} opens a new Door 30–50 hexes from ${doorWho}'s Door ${thirdText}; your team there sees the new gate${quietNote}`,
         onclick: () => launchJoinTeam(d.dimension_name, door.peer_id) }),
       h('button', { type: 'button', class: 'pp-btn pp-join-team', text: '⚑ Join my team', disabled: !!(teamWhy || noSide),
-        title: teamWhy || noSide || `the top ${count} of your team (count + tier from "Test my team") arrive 30–50 hexes from ${doorWho}'s Door ${thirdText}${quietNote}`,
+        title: teamWhy || noSide || `${chosen.map(c => c.name).join(', ')} (your team order without the greyed ones; the tier from "Test my team") arrive 30–50 hexes from ${doorWho}'s Door ${thirdText}${quietNote}`,
         onclick: () => {
-          const n = Number(document.getElementById('pp-team-count')?.value) || 0;
           const tier = document.getElementById('pp-team-tier')?.value || 'strong';
-          launchJoinTeam(d.dimension_name, door.peer_id, n, tier);
+          launchJoinTeam(d.dimension_name, door.peer_id, chosen.length, tier, chosen.map(c => c.id));
         } }),
       quiet && door ? h('span', { class: 'pp-hint pp-quiet', text: QUIET_HINT }) : null);
     // One chip per Door (live first): who holds it, side, hp, and its exact map share.
@@ -895,8 +1113,10 @@ export function editorStatus(ses) {
   if (ses.reason === 'not an owner') return { text: "Read-only — waiting for the team owner's approval" };
   return { text: `Read-only — ${ses.reason || 'not signed in'}` };
 }
-function openRulesEditor(kind = null) {
-  const url = rulesEditorUrl(kind);
+function openRulesEditor(kind = null) { openRulesEditorAt(kind ? `#/new/${kind}` : ''); }
+// the node's /rules/ at a route (#/gen/ = Drafts, #/gen/effect = Generate from a description)
+function openRulesEditorAt(hash = '') {
+  const url = `/rules/${hash}`;
   // in place: the editor's "← Back" returns here (same tab → same sessionStorage; a WebView may send no referrer)
   if (IS_MENU || IS_MOBILE) { try { sessionStorage.setItem('rules.backTo', location.pathname + location.search); } catch { /* private mode */ } location.href = url; return; }
   if (!window.open(url, '_blank')) location.href = url;   // popup blocked → same tab
@@ -1237,6 +1457,121 @@ async function openCharacterEditor(mode, charId) {
       errEl.classList.add('bad');
     }
   });
+}
+
+// 🗑 delete (user 2026-12-04): one delete per 3 days (the newest tombstone, synced) — sooner only shows a yellow label;
+// else a popup picks the character (one in another dimension cannot: Dimension Out first), a second one confirms.
+const WHEN = (t) => new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const deleteEveryMs = () => S.limits?.DELETE_EVERY_MS ?? DEFAULT_LIMITS.DELETE_EVERY_MS;
+function nextDeleteAtUI(p) {
+  const last = Object.values(p?.deleted || {}).reduce((a, t) => (String(t) > a ? String(t) : a), '');
+  const t = Date.parse(last);
+  return Number.isFinite(t) ? t + deleteEveryMs() : 0;
+}
+async function deleteCharacterFlow(chars, away, warnEl) {
+  const next = nextDeleteAtUI(S.profile), left = next - Date.now();
+  if (left > 0) {
+    const hrs = Math.ceil(left / 3600e3);
+    warnEl.textContent = `⚠ You deleted a character less than 3 days ago — you cannot delete another one for ${hrs >= 24 ? `${Math.floor(hrs / 24)} d ${hrs % 24} h` : `${hrs} h`} (from ${WHEN(next)})`;
+    warnEl.hidden = false;
+    return;
+  }
+  const id = await popup('Delete which character?', (done) => [[
+    h('p', { class: 'pp-confirm-line', text: 'Pick the character to delete. You can delete only one character per 3 days.' }),
+    h('div', { class: 'pp-del-picks' }, ...chars.map(c => h('button', { type: 'button', class: 'pp-btn pp-del-pick', disabled: away.has(c.id),
+      text: away.has(c.id) ? `${c.name} — in ${away.get(c.id)}, Dimension Out first` : `${c.name} · ${(c.cards || []).length} cards${c.deaths ? ` · ☠ ${c.deaths}` : ''}`,
+      onclick: () => done(c.id) })))], null], { danger: true });
+  const c = id && chars.find(x => x.id === id);
+  if (!c) return;
+  const ok = await confirmLaunch(`Delete ${c.name} for good?`, [
+    `${c.name} is gone for good with its whole deck and archive (${(c.cards || []).length} cards) — on every device of your team.`,
+    `This is your one delete for 3 days: the next one is possible from ${WHEN(Date.now() + deleteEveryMs())}.`,
+  ], 'Delete for good', { danger: true });
+  if (!ok) return;
+  try {
+    const r = await api('DELETE', `/api/profile/characters/${encodeURIComponent(c.id)}`);
+    if (r?.profile) S.profile = r.profile;
+    renderPanel();
+    setMsg(`${c.name} deleted`);
+  } catch (e) { setMsg(`not deleted: ${e.message}`, true); }
+}
+// The team order on the start screen (user 2026-12-04): one chip per character, top first — ✎ (its editor), the name,
+// ↑ / ↓; drag it (mouse, or a finger on its ⠿ handle). Tap the name to grey it out (benched: it stays in the order but
+// "Test my team", "Create Dimension" and "Join my team" leave it out). A character alive in another dimension is greyed
+// by itself — tapping, moving or dragging it only shows a yellow warning (Dimension Out first). "+ add new character"
+// at the end. Saved at once (PUT /api/profile/team).
+function teamOrderStrip(chars, away = new Map()) {
+  const out = new Set(S.profile?.team_out || []);
+  const order = chars.map(c => c.id);
+  const warnEl = h('div', { class: 'pp-warn', hidden: true });
+  const warnAway = (c) => {
+    warnEl.textContent = `⚠ ${c.name} is in another dimension (${away.get(c.id)}) — ⇱ Dimension Out first; until then it stays greyed and in its place`;
+    warnEl.hidden = false;
+  };
+  const save = async (nextOrder, nextOut) => {
+    const prev = S.profile;
+    S.profile = { ...prev, team_order: nextOrder, team_out: [...nextOut] };   // shown at once, the server's answer follows
+    renderPanel();
+    try {
+      const r = await api('PUT', '/api/profile/team', { order: nextOrder, out: [...nextOut] });
+      if (r?.profile) { S.profile = r.profile; renderPanel(); }
+    } catch (e) { S.profile = prev; renderPanel(); setMsg(`team order not saved: ${e.message}`, true); }
+  };
+  const move = (from, to) => {
+    if (to < 0 || to >= order.length || from === to) return;
+    const c = chars[from];
+    if (away.has(c.id)) { warnAway(c); return; }
+    const a = [...order]; const [m] = a.splice(from, 1); a.splice(to, 0, m);
+    save(a, out);
+  };
+  const toggle = (c) => {
+    if (away.has(c.id)) { warnAway(c); return; }
+    const o = new Set(out); if (o.has(c.id)) o.delete(c.id); else o.add(c.id); save(order, o);
+  };
+  const list = h('ol', { class: 'pp-order' });
+  let dragFrom = -1;
+  chars.forEach((c, i) => {
+    const isAway = away.has(c.id), benched = out.has(c.id), fresh = newCards(c);
+    const handle = h('span', { class: 'pp-order-grip', text: '⠿', title: 'drag to reorder' });
+    const li = h('li', { class: `pp-order-item${i === 0 ? ' is-top' : ''}${benched || isAway ? ' is-out' : ''}${isAway ? ' is-away' : ''}`, draggable: true },
+      handle,
+      h('span', { class: 'pp-order-rank', text: `#${i + 1}` }),
+      h('button', { type: 'button', class: 'pp-order-edit', text: '✎', title: `edit ${c.name} (cards, deck, class)`, onclick: () => openCharacterEditor('edit', c.id) }),
+      h('button', { type: 'button', class: 'pp-order-name', text: `${benched || isAway ? '☐' : '☑'} ${c.name}`,
+        title: isAway ? `${c.name} is in ${away.get(c.id)} — ⇱ Dimension Out first`
+          : benched ? `${c.name} is left out — tap to bring it back into the team`
+          : `tap to leave ${c.name} out of "Test my team" / "Create Dimension" / "Join my team"`,
+        onclick: () => toggle(c) }),
+      i === 0 ? h('span', { class: 'pp-order-top', text: '★', title: 'top of the order' }) : null,
+      isAway ? h('span', { class: 'pp-order-out', text: `in ${away.get(c.id)}` }) : null,
+      fresh ? h('button', { type: 'button', class: 'pp-order-new', text: `✨${fresh} new`, title: `${fresh} new card${fresh === 1 ? '' : 's'} in ${c.name}'s archive — open it`, onclick: () => openCharacterEditor('edit', c.id) }) : null,
+      h('button', { type: 'button', class: 'pp-order-step', text: '↑', title: 'move up', disabled: i === 0, onclick: () => move(i, i - 1) }),
+      h('button', { type: 'button', class: 'pp-order-step', text: '↓', title: 'move down', disabled: i === chars.length - 1, onclick: () => move(i, i + 1) }));
+    li.dataset.i = String(i);
+    li.addEventListener('dragstart', () => { dragFrom = i; li.classList.add('dragging'); });
+    li.addEventListener('dragend', () => li.classList.remove('dragging'));
+    li.addEventListener('dragover', (ev) => ev.preventDefault());
+    li.addEventListener('drop', (ev) => { ev.preventDefault(); if (dragFrom >= 0) move(dragFrom, i); dragFrom = -1; });
+    // Touch (the phone WebView has no HTML5 drag): from the handle to the chip under the finger.
+    handle.addEventListener('touchstart', () => li.classList.add('dragging'), { passive: true });
+    handle.addEventListener('touchmove', (ev) => ev.preventDefault(), { passive: false });
+    handle.addEventListener('touchend', (ev) => {
+      li.classList.remove('dragging');
+      const t = ev.changedTouches[0];
+      const to = t && document.elementFromPoint(t.clientX, t.clientY)?.closest?.('.pp-order-item');
+      if (to?.dataset.i != null) move(i, Number(to.dataset.i));
+    });
+    list.append(li);
+  });
+  const max = S.limits?.CHARACTER_MAX ?? DEFAULT_LIMITS.CHARACTER_MAX, full = chars.length >= max;
+  list.append(h('li', { class: 'pp-order-add' },
+    h('button', { type: 'button', class: 'pp-btn pp-alt pp-order-addbtn', text: '+ add new character', disabled: !!S.error || full,
+      title: full ? `a team has at most ${max} characters — delete one first (one delete per 3 days)` : `${chars.length} of ${max} characters`, onclick: () => openCharacterEditor('create') }),
+    full ? h('span', { class: 'pp-order-limit', text: `${max} of ${max} characters — the most a team can have; delete one to make room` }) : null,
+    chars.length ? h('button', { type: 'button', class: 'pp-dim-del pp-order-del', text: '🗑 delete', disabled: !!S.error,
+      title: 'delete a character for good — one delete per 3 days', onclick: () => deleteCharacterFlow(chars, away, warnEl) }) : null));
+  return h('div', { class: 'pp-order-row' },
+    h('span', { class: 'pp-hint pp-order-hint', text: chars.length ? 'Team order — ★ top leads · tap a name: ☑ in the team / ☐ left out · ✎ edit the character · drag ⠿ or ↑ ↓ to reorder' : 'Team order — no characters yet' }), list, warnEl);
 }
 
 // Team name + priority order (top joins on links; the order also drives "Test my team").

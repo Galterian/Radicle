@@ -103,6 +103,8 @@ b2.bus.publish('env', { fromB: 1 });
 await sleep(400);
 ok(h1.got.some(g => g.payload?.fromB) && h2.got.some(g => g.payload?.fromB), 'the other machine reaches both hub clients');
 ok(!!h1.bus.pubkey && h1.bus.pubkey === h2.bus.pubkey, 'hub clients carry the hub key');
+await sleep(2300);   // the hub reports its transport's stats every 2 s
+{ const s = h1.bus.stats(); ok(Object.keys(s.relays || {}).length === C.length && s.events >= 1, `hub clients see the hub's relay stats (${JSON.stringify(s.relays)}, events ${s.events})`); }
 
 for (const x of [a1, a2, a3, b1, h1, h2, b2]) x.bus.close();
 console.log(fails ? `${fails} nostr-bus check(s) FAILED` : 'all nostr-bus checks passed');

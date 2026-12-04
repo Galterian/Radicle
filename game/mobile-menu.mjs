@@ -40,7 +40,7 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { definitionsCollectionText, readCollection } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
-import { handleProfileApi, profilePath, loadProfile, characterOf, teamCharacters, topCharacter } from './profile.mjs';
+import { handleProfileApi, profilePath, loadProfile, characterOf, teamCharacters, chosenCharacters, topCharacter } from './profile.mjs';
 import { handleEditorRequest } from './editor-api.mjs';   // rules editor /rules/* (+ its node API)
 
 const SEED_HOST = () => process.env.RADICLE_SEED_HOST || '92-5-138-121.sslip.io';
@@ -250,9 +250,12 @@ export async function planOf(body, file, deps = {}) {
     const dimName = String(body.dimensionName || '').trim().slice(0, 40);
     if (!slug(dimName)) fail(400, 'the new dimension needs a name with letters or digits');
     // Create Dimension plays the top profile character (random without one), like the desktop panel.
-    const character = !body.characterId || body.characterId === 'profile:top' ? topCharacter(p) : characterOf(p, String(body.characterId));
-    await refuseElsewhere([character]);
-    return { mode, dimName, dimId: dimIdFor(dimName), character };
+    // With `ids` (the menu's chosen team, 2026-12-04) the first is the hero and the rest arrive as its allies.
+    const picked = chosenCharacters(p, body.ids);
+    const character = picked ? picked[0] : !body.characterId || body.characterId === 'profile:top' ? topCharacter(p) : characterOf(p, String(body.characterId));
+    const allies = picked ? picked.slice(1) : [];
+    await refuseElsewhere([character, ...allies]);
+    return { mode, dimName, dimId: dimIdFor(dimName), character, allies, tier: body.tier === 'reachable' ? 'reachable' : 'strong' };
   }
   if (mode === 'restore') {
     const { items } = await listSaves(deps.dimensionsDir);
@@ -291,8 +294,9 @@ export async function planOf(body, file, deps = {}) {
     if (!dimensionName) fail(400, 'dimensionName is required');
     const doorId = body.doorId ? String(body.doorId) : null;
     if (mode === 'join-team' && !doorId) fail(400, 'doorId is required');
-    const team = teamCharacters(p);
-    if (mode === 'join-team' && !team.length) fail(400, 'Create a character first');
+    // "Join my team" (count > 1) skips the benched characters; "Join top character" is the order's top as it is.
+    const team = chosenCharacters(p, body.ids) || (Number(body.count) > 1 ? teamCharacters(p) : [topCharacter(p)].filter(Boolean));
+    if (mode === 'join-team' && !team.length) fail(400, p.characters.length ? 'every character is benched (tap one in the team order to bring it back)' : 'Create a character first');
     let dim = null;
     try { dim = await (deps.fetchDimension || fetchDimensionDefault)(dimensionName); }
     catch (e) { fail(502, `could not read ${dimensionName} from the seed (${e.message})`); }
@@ -336,7 +340,9 @@ export async function planOf(body, file, deps = {}) {
     }
     if (mode === 'dim-out') {
       // "⇱ Dimension Out" from the start screen (rule_dimension_out): the same restore-here / takeover, and the peer
-      // starts its 10-round Dimension Out at once (DIM_OUT_ON_START) — the game opens so the countdown shows.
+      // starts its 10-round Dimension Out at once (DIM_OUT_ON_START). Since 2026-12-04 (user: "not to enter the game
+      // just to get out of that dimension") runMenu hands it to startBackground — a worker beside the menu, no game
+      // view, the countdown in the menu (dim-out-bg.mjs); without one (older entry) the game opens as before.
       const c = characterOf(p, String(body.profileCharId || ''));
       if (!c) fail(400, `no profile character ${body.profileCharId || '(none given)'}`);
       const plan = await restoreHerePlan(c);
@@ -360,7 +366,7 @@ export async function planOf(body, file, deps = {}) {
     if (mode === 'join-team') {
       // The top character opens a gate 30–50 hexes from the Door; count−1 more arrive beside it (tier ring).
       // A NEW team (user rulings 2026-11-15); the allies are its bots.
-      const count = Math.max(1, Math.min(team.length, Math.floor(Number(body.count) || 1)));
+      const count = Array.isArray(body.ids) && body.ids.length ? team.length : Math.max(1, Math.min(team.length, Math.floor(Number(body.count) || 1)));
       const tier = body.tier === 'reachable' ? 'reachable' : 'strong';
       refuseAlive(team.slice(0, count));
       // A new team on the first FREE side (A, C, D; ruling 2026-11-15) — none free → refused.
@@ -400,10 +406,10 @@ export async function planOf(body, file, deps = {}) {
     return { mode, character: c, ...(await privateOf()) };
   }
   if (mode === 'test-team') {
-    const team = teamCharacters(p);
-    if (!team.length) fail(400, 'the profile has no characters yet');
+    const team = chosenCharacters(p, body.ids) || teamCharacters(p);
+    if (!team.length) fail(400, p.characters.length ? 'every character is benched (tap one in the team order to bring it back)' : 'the profile has no characters yet');
     // Asking for more characters than the team has plays the whole team.
-    const count = Math.max(1, Math.min(team.length, Math.floor(Number(body.count) || 1)));
+    const count = Array.isArray(body.ids) && body.ids.length ? team.length : Math.max(1, Math.min(team.length, Math.floor(Number(body.count) || 1)));
     const tier = body.tier === 'strong' ? 'strong' : 'reachable';
     return { mode, hero: team[0], allies: team.slice(1, count), tier, ...(await privateOf()) };
   }
@@ -430,7 +436,8 @@ async function dimsView({ radicle, dimensionsDir, sessionsDir }) {
 // `fetchDimension`, `listDimensions`, `dimensionsDir`, `sessionsDir`, `tmpDir`, `probeLive`: test hooks (defaults: the seed's
 // radicle-httpd, tools/autosave.mjs DIMENSIONS_DIR, dims-local.mjs SESSIONS_DIR, os.tmpdir(), join-plan.mjs probeDimensionLive).
 export async function runMenu({ port, dataDir, assetsDir = '', gameDir, userDataDir = process.env.CHAOSD6_USER_DATA_DIR || '',
-  fetchDimension = null, listDimensions = null, dimensionsDir = null, sessionsDir = null, tmpDir = null, probeLive = null }) {
+  fetchDimension = null, listDimensions = null, dimensionsDir = null, sessionsDir = null, tmpDir = null, probeLive = null,
+  startBackground = null }) {   // (plan, profileFile) → Promise: a dim-out plan run as a worker (mobile-entry.mjs)
   const file = profilePath();
   const deps = { fetchDimension, dataDir, dimensionsDir, tmpDir: tmpDir || os.tmpdir(), ...(probeLive ? { probeLive } : {}),
     knownDims: () => dimsCache?.items || [] };   // one dimension at a time: the listed dimensions' alive_chars
@@ -511,11 +518,25 @@ export async function runMenu({ port, dataDir, assetsDir = '', gameDir, userData
             return json(200, { ok: true, dimension_name: plan.name, dim_id: plan.dimId, removed: out.removed, freed_bytes: out.freed_bytes, hidden: plan.onRadicle, note: v.dl.LOCAL_ONLY_NOTE });
           } catch (e) { return json(e.status || 500, { ok: false, error: e.message }); }
         }
+        // Background Dimension Outs (dim-out-bg.mjs): the countdown list, and its ✕ stop.
+        if (u === '/api/dim-out' && req.method === 'GET') return json(200, { ok: true, items: await (await import('./dim-out-bg.mjs')).listDimOuts() });
+        if (u === '/api/dim-out/stop' && req.method === 'POST') {
+          let b = {}; try { b = await readBody(req); } catch {}
+          return json((await import('./dim-out-bg.mjs')).stopDimOut(b?.id) ? 200 : 404, { ok: true });
+        }
         if (u === '/api/launch' && req.method === 'POST') {
           if (done || pending) return json(409, { error: 'a game is already starting', peerPort: port });
           pending = true;
           let plan;
           try { plan = await planOf(await readBody(req), file, deps); } finally { pending = false; }
+          // "⇱ Dimension Out" in the background: the menu stays; the character's peer runs as a worker.
+          if (plan.dimOut && startBackground) {
+            const bg = await import('./dim-out-bg.mjs');
+            if (bg.dimOutRunning(plan.character?.name)) return json(409, { error: `${plan.character?.name} is already leaving a dimension` });
+            const e = await startBackground(plan, file);
+            console.log(`[menu] ${plan.dimName}: ${plan.character?.name} leaves in the background (Dimension Out, peer :${e.port})`);
+            return json(200, { ok: true, background: true, mode: 'dim-out', dim_out_id: e.id, character: plan.character?.name, dimension: plan.dimName });
+          }
           done = plan;
           // Plain env additions of a plan (a Restore taking over its hero's shadow): peer.mjs loads after the menu.
           if (plan.extraEnv) Object.assign(process.env, plan.extraEnv);

@@ -173,7 +173,7 @@ if (isMainThread && (!process.env.CHARACTER_ID || process.env.CHARACTER_ID === '
       const dataDir = ['../data', './data'].map(rel => fileURLToPath(new URL(rel, import.meta.url)))
         .find(d => fs.existsSync(`${d}/characters.json`)) || `${gameDir}/data`;
       const { runMenu } = await import('./mobile-menu.mjs');
-      const plan = await runMenu({ port: Number(process.env.PEER_PORT_HTTP || 7401), dataDir, assetsDir: process.env.CHAOSD6_ASSETS_DIR || '', gameDir });
+      const plan = await runMenu({ port: Number(process.env.PEER_PORT_HTTP || 7401), dataDir, assetsDir: process.env.CHAOSD6_ASSETS_DIR || '', gameDir, startBackground: startBackgroundDimOut });
       if (plan.mode === 'test-character') Object.assign(process.env, profileEnv(file, plan.character));
       if (plan.mode === 'test-team') {
         Object.assign(process.env, profileEnv(file, plan.hero));
@@ -186,7 +186,10 @@ if (isMainThread && (!process.env.CHARACTER_ID || process.env.CHARACTER_ID === '
         console.log(`[mobile] new dimension ${plan.dimName} (${plan.dimId}) as ${plan.character?.name || 'a random character'}`);
         // AI skirmish (as the desktop's Create Dimension, ui-server.mjs; user 2026-11-23): a rival team (npc_c) and NPC
         // builders (npc_a) as workers. No llama on the phone: they ask the OCI 1.7B (llm.json), else the rules play them.
-        if (process.env.AI_SKIRMISH !== '0') teamAllies = { allies: [], tier: 'strong', file, profileEnv, bots: await skirmishBots() };
+        // my chosen team (2026-12-04: Create Dimension takes the team order without the greyed ones) beside me
+        const mates = plan.allies || [];
+        if (process.env.AI_SKIRMISH !== '0') teamAllies = { allies: mates, tier: plan.tier || 'strong', file, profileEnv, bots: await skirmishBots() };
+        else if (mates.length) teamAllies = { allies: mates, tier: plan.tier || 'strong', file, profileEnv };
       }
       // A fresh dimension (Create / the tests): the layout-2 seed (half-size villages, dens — user 2026-11-28), as the
       // desktop launcher's startDimension; a restore keeps its saved seed (below), a join takes the Door's.
@@ -253,6 +256,37 @@ if (isMainThread && (!process.env.CHARACTER_ID || process.env.CHARACTER_ID === '
 }
 }
 await menuToEnv();
+
+// "⇱ Dimension Out" from the start menu in the background (user 2026-12-04; dim-out-bg.mjs): the character's peer as a
+// worker beside the menu — its own ports, the plan's join env + the profile character + DIM_OUT_ON_START, the relays
+// of the dimension's Doors. No game view: its "UI socket on ws://" / "peer listening on" lines are reworded (the
+// plugin's node_ready regex would repoint the HUD at it). Done → leaveDimension ends the worker; the menu shows it.
+async function startBackgroundDimOut(plan, file) {
+  const { Worker } = await import('node:worker_threads');
+  const { Transform } = await import('node:stream');
+  const net = await import('node:net');
+  const { profileEnv } = await import('./profile.mjs');
+  const { DEFAULT_RELAYS } = await import('./nostr-bus.mjs');
+  const bg = await import('./dim-out-bg.mjs');
+  const freePort = () => new Promise((res, rej) => { const sv = net.createServer(); sv.on('error', rej); sv.listen(0, '127.0.0.1', () => { const prt = sv.address().port; sv.close(() => res(prt)); }); });
+  const [pL, pH, pG] = [await freePort(), await freePort(), await freePort()];
+  const env = { ...BASE_ENV, ...plan.join.env, ...(plan.character ? profileEnv(file, plan.character) : {}),
+    DIM_OUT_ON_START: '1', HUMAN: '1', TEAM_HOSTS: '0',
+    NOSTR_RELAYS: [...new Set([...DEFAULT_RELAYS, ...(plan.join.relays || [])])].join(','),
+    PEER_PORT_LIBP2P: String(pL), PEER_PORT_HTTP: String(pH), PEER_PORT_GUN: String(pG) };
+  delete env.JOIN_URI;
+  const reword = (x) => x.replace(/UI socket on ws:\/\//g, 'dim-out UI socket at ').replace(/peer listening on/g, 'dim-out peer at');
+  const relabel = () => { let tail = ''; return new Transform({
+    transform(chunk, _enc, cb) { const lines = (tail + chunk).split('\n'); tail = lines.pop(); cb(null, lines.length ? reword(lines.join('\n') + '\n') : ''); },
+    flush(cb) { cb(null, tail ? reword(tail) : ''); } }); };
+  const w = new Worker(new URL('./mobile-entry.mjs', import.meta.url), { env, stdout: true, stderr: true });
+  w.stdout.pipe(relabel()).on('data', b => process.stdout.write(b));
+  w.stderr.pipe(relabel()).on('data', b => process.stderr.write(b));
+  const e = bg.registerDimOut({ character: plan.character?.name || env.ENTITY_NAME || '?', dimension: plan.dimName, port: pH, stop: () => w.terminate() });
+  w.on('error', (err) => console.error(`[dim-out] ${e.character} in ${e.dimension}: ${err.message}`));
+  w.on('exit', async (code) => { bg.markExited(e, code); const st = await bg.readDimOut(e); console.log(`[dim-out] ${e.character} in ${e.dimension}: worker ended (${code}) — ${st.state}`); });
+  return e;
+}
 
 // Test my team (user ruling 2026-11-13): the next count−1 profile characters fight beside me as
 // bots (alliance npc_a, like the desktop's ally-1) — ordinary peers, not companions (no
