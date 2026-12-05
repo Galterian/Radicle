@@ -46,6 +46,10 @@ body { display: flex; flex-direction: column; }
 .pill { background: #1a2130; color: #c9d4e3; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pill.phase { background: #3a2c66; color: #e0d7ff; }
 .pill.village { background: #33291a; color: #f0dcb0; cursor: pointer; }   /* the nearest village (2026-11-25) */
+#guide-pills { display: contents; }   /* 2026-12-05: more villages + the quest log (main.js updateGuidePills) */
+.pill.village.far { opacity: .85; }
+.pill.quest { background: #2a2140; color: #e4d6ff; cursor: pointer; border: 1px solid #6b55a8; }
+.pill.quest.ready { background: #213a26; color: #c9f5cf; border-color: #5fae6c; }
 .pill.raid { background: #3a1d1d; color: #f4c8b8; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* R6 raid status (2026-11-29) */
 .pill.timer { background: #2a1a1a; color: #ffb0b0; min-width: 56px; text-align: center; }
 
@@ -967,6 +971,14 @@ html.mobile .slot .card .cd { display: none; }
 /* Element cost as icons on effect cards (main.js mCost), cast progress on the right. */
 .m-cost { display: none; }
 html.mobile .slot .card .m-cost { display: flex; align-items: center; gap: 2px; margin-top: 2px; }
+/* the element cost tags of an effect card (2026-12-05: in the flag row, desktop + phone) */
+.slot .card .fx-flags { align-items: center; }
+.slot .card .fx-flags .mc { --mc-tint: #9bb3d6; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 50%; overflow: hidden; background: #0b0d12; border: 1px solid var(--mc-tint); color: var(--mc-tint); font-size: 9px; line-height: 1; position: relative; flex: 0 0 auto; }
+.slot .card .fx-flags .mc img { width: 100%; height: 100%; object-fit: cover; object-position: 0 50%; image-rendering: pixelated; }
+.slot .card .fx-flags .mc.done { opacity: 0.45; }
+.slot .card .fx-flags .mc.done::after { content: '✓'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 9px; font-weight: 700; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+.slot .card .fx-flags .mc.next { box-shadow: 0 0 0 1.5px #ffe66e; }
+.slot .card .fx-flags .mc-step { font-size: 8.5px; color: #ffe66e; margin: 0 2px; }
 html.mobile .m-cost .mc { --mc-tint: #9bb3d6; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 50%; overflow: hidden; background: #0b0d12; border: 1px solid var(--mc-tint); color: var(--mc-tint); font-size: 9px; line-height: 1; position: relative; }
 html.mobile .m-cost .mc img { width: 100%; height: 100%; object-fit: cover; object-position: 0 50%; image-rendering: pixelated; }
 html.mobile .m-cost .mc.done { opacity: 0.45; }
@@ -1536,6 +1548,7 @@ html.mobile .join-team-btn { min-height: 34px; font-size: 13px; padding: 4px 12p
 .pe-card-flags { display: flex; flex-wrap: wrap; gap: 3px; }
 .pe-flag { font-size: 10px; line-height: 1.4; padding: 0 5px; border-radius: 3px; background: #1d2636; color: #a9bad3; border: 1px solid #2a3850; text-transform: uppercase; letter-spacing: .03em; }
 .pe-flag.perm { background: #2b2440; color: #d6b8ff; border-color: #5a3f8f; }
+.pe-flag.pe-elem { text-transform: none; letter-spacing: 0; padding: 0 4px; color: #e8c272; border-color: #5a4a20; background: #1f1a10; }
 /* A card won from a kill glows until the player taps it (user ruling 2026-11-13). */
 .pe-card.is-new { opacity: 1; border-color: #e8c272; border-left-color: #ffd34d; animation: pe-new-glow 1.6s ease-in-out 3 forwards; }
 .pe-card-new { font-size: 10px; font-weight: 700; color: #1a1406; background: #ffd34d; border-radius: 3px; padding: 0 5px; }
@@ -1650,7 +1663,7 @@ html.mobile .slot.skill .card .fx-src::before { content: '⎇'; }
   color: #e8ecf1; font-size: 12px; line-height: 1.35; pointer-events: none; transition: opacity 3.6s ease; z-index: 5; }
 #banter-strip.idle { opacity: 0; }
 #banter-strip ol { list-style: none; margin: 0; padding: 0; }
-#banter-strip li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#banter-strip li { white-space: normal; overflow-wrap: anywhere; }   /* the whole line, wrapped (user 2026-12-05: no '…') */
 #banter-strip b.friend { color: #8cc4ff; }
 #banter-strip b.foe { color: #ff9a9a; }
 #banter-strip .banter-x { position: absolute; top: 2px; right: 3px; pointer-events: auto; background: transparent; border: 0; color: #9fb0c8; cursor: pointer; font-size: 11px; padding: 0 3px; }
@@ -1671,7 +1684,14 @@ html.mobile #banter-strip { font-size: 11px; max-width: calc(100vw - var(--m-pan
 
 /* phase E (2026-11-29): the Smith charge over an Attack / Block / Move / Posture card — the item's portrait + charges left */
 .slot .card .chg { position: absolute; top: 2px; right: 3px; display: flex; align-items: center; gap: 2px; background: #0b0d12cc; border: 1px solid #c9a25a; border-radius: 4px; padding: 1px 3px 1px 1px; z-index: 2; pointer-events: none; }
-.slot .card .chg img { width: 18px; height: 18px; object-fit: cover; object-position: 50% 0; border-radius: 2px; image-rendering: pixelated; }
+.slot .card .chg img { width: 26px; height: 26px; object-fit: cover; object-position: 50% 0; border-radius: 2px; image-rendering: pixelated; }
+/* 2026-12-05: the charged item's name over the action (its own portrait in .chg above) */
+.slot .card .chg-nm { font-size: 9px; line-height: 1.15; color: #f3d38b; font-weight: 600; margin: -2px 30px 1px 0; overflow-wrap: anywhere; }
+.slot .card .chg-nm.broken { color: #f55; text-decoration: line-through; }
+.slot .card .chg-nm ~ .ds { -webkit-line-clamp: 3; }
+html.mobile .slot .card .chg img { width: 18px; height: 18px; }
+html.mobile .slot .card .chg-nm { font-size: 7.5px; margin-right: 20px; }
+html.mobile .slot .card .chg-nm ~ .ds { -webkit-line-clamp: 2; }
 .slot .card .chg span { font: 600 10px ui-monospace, Menlo, Consolas, monospace; color: #f3d38b; }
 /* 2026-11-30: an action card a charged item forbids this action — greyed, the reason as small text */
 .slot.banned { opacity: .45; filter: grayscale(.8); cursor: not-allowed; }

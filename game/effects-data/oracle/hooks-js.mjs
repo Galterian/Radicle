@@ -28,6 +28,7 @@ function channelPass(ctx, { turn, action, round }) {
     for (const ch of ctx.channelsOf(id)) {
       const sameAction = (ch.startedTurn === turn && ch.startedAction === action);
       const cost = ch.elements?.[0] || null;
+      if (ch.stop === 'held') continue;   // 2026-12-05: a Blessing's held card — its holder casts it (peer.mjs permCast)
       if (ch.stop === 'never') { if (!ctx.hasPerm(id, ch.holder || 'effect_blessing_curse')) continue; }
       else {
         const res = channelBreaks(ctx.reveal(id), cost, (code) => !!ctx.classEmits(id, code));

@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_mutate",
   "name": "Mutate",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -20,7 +20,8 @@
   "text": "Choose an element: put the lowest element token upside-down as a penalty, then put the highest element token as a permanent bonus. May target yourself, ally, or enemy.",
   "flags": {
     "scope": "self_or_enemy",
-    "swapTokens": true
+    "swapTokens": true,
+    "statBonusBest": true
   },
   "bot": {
     "defence": true

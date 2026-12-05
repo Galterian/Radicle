@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_blizzard",
   "name": "Blizzard",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,14 +15,19 @@
   "kind": "damage",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "After casting, no one — not even you (except Blizzard effects) — can deal any damage at tiles in 5 hexes radius and your tile until end of round. Stacks with Aura (it will become 8)"
   },
   "text": "After casting, no one — not even you (except Blizzard effects) — can deal any damage at adjacent tiles and your tile until end of round.",
   "flags": {
     "damage": "pointbuy",
     "scope": "all_enemies",
     "zone": "no_damage",
-    "ignoresZones": true
+    "ignoresZones": true,
+    "everyZone": {
+      "radius": 5,
+      "aura": 8
+    }
   },
   "bot": {
     "tags": [
@@ -333,8 +338,44 @@
         ]
       },
       {
-        "call": [
-          "zone_around"
+        "if": [
+          {
+            "var": "cast.every"
+          },
+          {
+            "emit": [
+              "zones",
+              {
+                "obj": {
+                  "q": {
+                    "var": "my_tile.q"
+                  },
+                  "r": {
+                    "var": "my_tile.r"
+                  },
+                  "rad": {
+                    "if": [
+                      {
+                        "has_perm": [
+                          {
+                            "var": "me"
+                          },
+                          "effect_aura"
+                        ]
+                      },
+                      8,
+                      5
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "call": [
+              "zone_around"
+            ]
+          }
         ]
       },
       {

@@ -58,7 +58,7 @@ export function effectResultsOf(outcomes, opts) {
       continue;   // done with nobody hurt: an alternative leg (Ageing feature, Space Bending trap, Mutate on me) or a Blessing ∀ (below)
     }
     if (channel) continue;   // a channel tick that did not land is the channel breaking — its own pill says so
-    const disabled = (oc.notes || []).some(n => /Disable bars/.test(n));
+    const disabled = (oc.notes || []).some(n => /Disable (bars|negates)/.test(n));
     const dt = disabled ? (opts?.disableTriggers || []).find(d => d.caster === actor) : null;
     const on = dt?.holder || targetOf(actor) || autoTarget(actor, rule.range || 1) || actor;
     const resisted = (oc.notes || []).some(n => / holds \(| keeps their hand hidden/.test(n));

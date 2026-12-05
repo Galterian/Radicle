@@ -59,7 +59,7 @@ function genWorld(seed) {
     for (let k = ri(0, 2); k > 0; k--) {
       const never = maybe(0.25), awake = !never && maybe(0.3);
       chs.push({ effect_id: awake ? 'effect_awake' : pick(CHAN), target: maybe(0.6) ? pick(ids) : null, elements: Array.from({ length: ri(1, 3) }, () => pick(EL)), salt: maybe(0.9) ? `s${ri(0, 99)}` : '',
-        stop: never ? 'never' : (!awake && maybe(0.15)) ? 'contact' : 'break', holder: never ? pick(['effect_blessing_curse', null]) : null, card_id: maybe(0.5) ? `card-${ri(0, 99)}` : null,
+        stop: never ? (maybe(0.5) ? 'held' : 'never') : (!awake && maybe(0.15)) ? 'contact' : 'break', holder: never ? pick(['effect_blessing_curse', null]) : null, card_id: maybe(0.5) ? `card-${ri(0, 99)}` : null,
         startedTurn: maybe(0.4) ? turn : turn - 1, startedAction: ri(0, 2) });
     }
     channels.set(id, chs);
@@ -593,6 +593,7 @@ for (const [k, t] of applyTally) ok(`${k}: inline state = records state ${t.same
       for (const ch of c.channelsOf(id)) {
         const sameAction = (ch.startedTurn === turn && ch.startedAction === action);
         const cost = ch.elements?.[0] || null;
+        if (ch.stop === 'held') continue;   // 2026-12-05: a Blessing's held card is cast by its holder
         if (ch.stop === 'never') { if (!c.hasPerm(id, ch.holder || 'effect_blessing_curse')) continue; }
         else if (channelBreaksFor(id, cost, ch.effect_id)) { channelsBroken.push({ owner: id, effect_id: ch.effect_id }); continue; }
         else if ((ch.stop === 'contact' || ch.effect_id === 'effect_awake') && [...c.ids()].some(o => o !== id && c.lifeOf(o) > 0 && c.enemyOf(id, o) && c.distBetween(id, o) <= 1)) {

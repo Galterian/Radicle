@@ -1,7 +1,7 @@
 {
   "schema": "chaosd6.effect-lib/1",
   "id": "e2a",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "E2a building blocks (hits with heal / self-damage flags, zones, channel / trap registration, stat penalties, swap tokens, Ageing feature). Pure; mirrors effects.mjs#resolveEffectJs. Builds on std.",
   "subs": {
     "hit_with": {
@@ -798,6 +798,234 @@
                               ")"
                             ]
                           }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "feature_trap": {
+      "params": [
+        "d"
+      ],
+      "doc": "Aging ∀ (2026-12-05): a random Library card becomes an enter trap on a building (a world feature) within d — sets tmp = true when laid",
+      "body": {
+        "let": [
+          {
+            "free": {
+              "filter": [
+                {
+                  "free_tiles_within": [
+                    {
+                      "var": "my_tile.q"
+                    },
+                    {
+                      "var": "my_tile.r"
+                    },
+                    {
+                      "var": "d"
+                    }
+                  ]
+                },
+                {
+                  "and": [
+                    {
+                      "!": [
+                        {
+                          "and": [
+                            {
+                              "===": [
+                                {
+                                  "var": "t.q"
+                                },
+                                {
+                                  "var": "my_tile.q"
+                                }
+                              ]
+                            },
+                            {
+                              "===": [
+                                {
+                                  "var": "t.r"
+                                },
+                                {
+                                  "var": "my_tile.r"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "some": [
+                        {
+                          "tile_tokens_at": [
+                            {
+                              "var": "t.q"
+                            },
+                            {
+                              "var": "t.r"
+                            }
+                          ]
+                        },
+                        {
+                          "var": "tk.item"
+                        },
+                        "tk"
+                      ]
+                    }
+                  ]
+                },
+                "t"
+              ]
+            },
+            "lib": {
+              "library": []
+            }
+          },
+          {
+            "if": [
+              {
+                "!": [
+                  {
+                    "len": [
+                      {
+                        "var": "free"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "note": [
+                  "∀: no building within ",
+                  {
+                    "var": "d"
+                  },
+                  " for a trap"
+                ]
+              },
+              {
+                "!": [
+                  {
+                    "len": [
+                      {
+                        "var": "lib"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "note": [
+                  "∀: no library card for a trap"
+                ]
+              },
+              {
+                "let": [
+                  {
+                    "card": {
+                      "at": [
+                        {
+                          "var": "lib"
+                        },
+                        {
+                          "rng": [
+                            "ftcard",
+                            {
+                              "len": [
+                                {
+                                  "var": "lib"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "pick": {
+                      "at": [
+                        {
+                          "var": "free"
+                        },
+                        {
+                          "rng": [
+                            "fttile",
+                            {
+                              "len": [
+                                {
+                                  "var": "free"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "seq": [
+                      {
+                        "emit": [
+                          "traps",
+                          {
+                            "obj": {
+                              "by": {
+                                "var": "me"
+                              },
+                              "q": {
+                                "var": "pick.q"
+                              },
+                              "r": {
+                                "var": "pick.r"
+                              },
+                              "effect_id": {
+                                "var": "card.effect_id"
+                              },
+                              "elements": {
+                                "merge": [
+                                  {
+                                    "var": "card.elements"
+                                  }
+                                ]
+                              },
+                              "card_id": null,
+                              "library": true,
+                              "power": 20,
+                              "trigger": "enter",
+                              "mode": "damage",
+                              "holder": null
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "set": [
+                          "tmp",
+                          true
+                        ]
+                      },
+                      {
+                        "note": [
+                          "∀ trap ",
+                          {
+                            "var": "card.effect_id"
+                          },
+                          " laid on a building at (",
+                          {
+                            "var": "pick.q"
+                          },
+                          ",",
+                          {
+                            "var": "pick.r"
+                          },
+                          ")"
                         ]
                       }
                     ]

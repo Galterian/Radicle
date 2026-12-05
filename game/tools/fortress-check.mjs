@@ -281,10 +281,10 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
   entity.permanents.add('effect_test'); publish();
   view.set(ME, { ...view.get(ME), perm_power_json: JSON.stringify({ effect_test: 3 }) });
   const c1 = peerAt([], S).candidatesOf(ME);
-  eq('peer path: Rule 24 order — permanent, then the fortress token', c1.map(c => [c.kind, c.id]), [['perm', 'effect_test'], ['stat', tok.id]]);
+  eq('peer path: Rule 24 order — permanent, then the fortress token (a temporary permanent, 2026-12-05)', c1.map(c => [c.kind, c.id]), [['perm', 'effect_test'], ['temp', tok.id]]);
   entity.permanents.delete('effect_test'); publish();
   const c2 = peerAt([], S).candidatesOf(ME);
-  eq('peer path: no permanent → the fortress token is the target, power = its value', [c2[0]?.kind, c2[0]?.id, c2[0]?.power], ['stat', tok.id, hi]);
+  eq('peer path: no permanent → the fortress token is the target, power = its value', [c2[0]?.kind, c2[0]?.id, c2[0]?.power], ['temp', tok.id, hi]);
   eq('peer path: another stat does not reach it', peerAt([], S === 'will' ? 'matter' : 'will').candidatesOf(ME).length, 0);
   // Death ends it (a Resurrect does not bring it back); other stat tokens are not touched there.
   const deathSrc = cut('const fzLost = entity.statTokens.filter(', 'are gone`); }');

@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_disable",
   "name": "Disable",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -15,10 +15,10 @@
   "duration": "permanent",
   "every": {
     "behaviour": "resolver",
-    "note": "fires by itself on the defender side in peer.mjs; ∀ bars everyone (every_csv)"
+    "note": "Whenever the enemy affects you with an effect, this permanent is destroyed and the effect is negated."
   },
-  "text": "Put any element as a permanent defense token. Target cannot make effects with this element for a round (counter action).",
-  "every_text": "Globally no one can make effects with this element for the round.",
+  "text": "Permanent. Use your lowest stat. Whenever the enemy affects you with an effect that contains that stat element, this permanent is destroyed and the effect is negated.",
+  "every_text": "Whenever the enemy affects you with an effect, this permanent is destroyed and the effect is negated.",
   "flags": {
     "permanent": true
   },
@@ -33,21 +33,40 @@
   },
   "standing": {
     "cast_in": {
-      "obj": {
-        "bar": {
-          "if": [
+      "if": [
+        {
+          "or": [
             {
               "var": "every"
             },
-            "all",
-            "caster"
+            {
+              "some": [
+                {
+                  "var": "elements"
+                },
+                {
+                  "in": [
+                    {
+                      "var": "e"
+                    },
+                    {
+                      "var": "low_elems"
+                    }
+                  ]
+                },
+                "e"
+              ]
+            }
           ]
         },
-        "elem": {
-          "var": "last_elem"
+        {
+          "obj": {
+            "negate": true,
+            "spend": true
+          }
         },
-        "spend": true
-      }
+        null
+      ]
     }
   },
   "card": {
@@ -333,5 +352,8 @@
         ]
       }
     ]
+  },
+  "ui": {
+    "perm_help": "Disable — the next enemy effect on you with an element of your lowest stat is negated and Disable is spent (∀: any enemy effect)"
   }
 }

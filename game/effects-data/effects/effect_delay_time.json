@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_delay_time",
   "name": "Delay time",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -16,9 +16,9 @@
   "duration": "permanent",
   "every": {
     "behaviour": "resolver",
-    "note": "adjacent enemies lose their last action per holder (peer.mjs planning)"
+    "note": "The 2nd and 3rd action of the enemy are replaced with EM/EP."
   },
-  "text": "All affected adjacent enemies perform one less action per round until someone destroys the effect. At first contact enemies still finish their current action; enemies perform at least one action per round.",
+  "text": "The 3rd action in the round of each affected adjacent enemy is replaced with an Empty Move / Empty Posture, until someone destroys the effect. At first contact enemies still finish their current action.",
   "flags": {
     "permanent": true
   },
@@ -33,10 +33,18 @@
     "contact": true
   },
   "ui": {
-    "perm_help": "Delay Time — each adjacent enemy loses the last action of every turn per holder next to them"
+    "perm_help": "Delay Time — the 3rd action of every round of each adjacent enemy becomes an Empty Move / Empty Posture (∀: the 2nd and 3rd)"
   },
   "standing": {
-    "adjacent_lost": 1
+    "adjacent_lost": {
+      "if": [
+        {
+          "var": "every"
+        },
+        2,
+        1
+      ]
+    }
   },
   "card": {
     "name": "Delay time",

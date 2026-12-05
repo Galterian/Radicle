@@ -24,6 +24,7 @@ func _init() -> void:
 	var a: Dictionary = CB.badge(ch, "A")
 	ok(a.get("text") == "19" and String(a.get("pic")).ends_with("[ADMXi].png") and not a.get("broken"), "Attack shows the bow's picture and 19: %s" % [a])
 	ok(String(a.get("tip")).begins_with("Bow / Crossbow (19/20 charges)"), "the tooltip names it: %s" % [a.get("tip")])
+	ok(a.get("name") == "⚒ Bow / Crossbow", "the card shows the item's name: %s" % [a.get("name")])
 	ok(CB.badge(ch, "B").is_empty(), "nothing charged for Block → no badge")
 	var m: Dictionary = CB.badge(ch, "M")
 	ok(m.get("text") == "x" and m.get("broken") == true and m.get("pic") == "", "a broken item shows x without a picture: %s" % [m])

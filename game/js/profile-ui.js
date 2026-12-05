@@ -22,6 +22,7 @@
 // The top of this file is pure (no DOM) so a node script can import and check the helpers.
 import { ACTION_HELP } from './rules_text.js';
 import { effectSource, makeSourceBadge } from './effect_source.js';
+import { ELEM_GLYPH } from './skill_card.js';
 import { WBC3_KIND, wbc3Unit, wbc3Resources, wbc3NameSuggestion } from './wbc3.js';   // WBC3 look picker (user 2026-12-01)
 import { loadWbc3Catalog } from './sprites.js';
 import { createWbc3Picker } from './wbc3-picker.js';
@@ -1390,8 +1391,10 @@ async function openCharacterEditor(mode, charId) {
     for (const x of sorted) {
       const info = (x.kind === 'skill' ? skills : effects).get(x.id);
       const inDeck = x.where === 'deck';
-      const elems = (info?.elements || []).map(e => prettyId(e)).join(' ');
+      const elems = info?.elements || [];
       const flags = cardFlags(x.kind, info);
+      // the element cost as glyph tags ahead of perm / dmg / buy (user 2026-12-05)
+      const elemTags = elems.map(e => h('span', { class: `pe-flag pe-elem el-${String(e).replace(/^elem_/, '')}`, text: ELEM_GLYPH[e] || '?', title: prettyId(e) }));
       // Player-branch effect / skill (chaosD6-Effects / -Skills): source badge; built-in (main) ones show nothing.
       const src = effectSource(x.source ? x : null) || effectSource(info?.source ? info : null) || effectSource(x.id);
       cardsBox.append(h('button', {
@@ -1414,8 +1417,8 @@ async function openCharacterEditor(mode, charId) {
         x.custom ? h('span', { class: 'pe-card-custom', text: 'custom', title: 'Made by your team (generated in the rules editor)' }) : null,
         h('span', { class: 'pe-card-kind', text: x.kind === 'skill' ? 'skill' : 'effect' }),
         h('b', { class: 'pe-card-name', text: info?.name || x.ref?.name || prettyId(x.id) }),
-        elems ? h('span', { class: 'pe-card-elems', text: elems }) : null),
-      flags.length ? h('span', { class: 'pe-card-flags' }, ...flags.map(t => h('span', { class: `pe-flag${t === 'perm' ? ' perm' : ''}`, text: t }))) : null,
+        null),
+      flags.length || elemTags.length ? h('span', { class: 'pe-card-flags' }, ...elemTags, ...flags.map(t => h('span', { class: `pe-flag${t === 'perm' ? ' perm' : ''}`, text: t }))) : null,
       h('span', { class: 'pe-card-text', text: shortText(info?.text, 120) }),
       src ? makeSourceBadge(src) : null,
       x.from ? h('span', { class: 'pe-card-from', text: x.custom ? `✦ made by ${x.from}` : `🏆 from ${x.from}` }) : null,

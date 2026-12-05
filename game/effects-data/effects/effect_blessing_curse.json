@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_blessing_curse",
   "name": "Blessing / Curse",
-  "version": "1.3.0",
+  "version": "1.5.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -15,16 +15,16 @@
   "duration": "permanent",
   "every": {
     "behaviour": "resolver",
-    "note": "Blessing ∀ negates one hostile effect per action and is spent (peer.mjs)"
+    "note": "Blessing ∀ negates one hostile effect per action and is spent (peer.mjs). Whenever an effect is casted over you. The effect is negated and the second Blessing/Curse permanent is destroyed (Triggers only if you have two Blessing/Curse permanents"
   },
-  "text": "Turn target effect into a permanent effect (put target effect under Blessing/Curse).",
+  "text": "Turn target effect into a permanent effect (put target effect under Blessing/Curse). Once cast, the Blessing/Curse should have ability to select an effect. Once the effect is selected instead once you click this effect you wills start casting it from this permanent ability",
   "every_text": "Remove one of your Blessings to instantly negate an enemy effect.",
   "flags": {
     "permanent": true,
     "blessAttach": true
   },
   "ui": {
-    "perm_help": "Blessing / Curse — the effect card under it fires every action for free; click it, then an effect card in hand, to replace what it holds (old card discarded)"
+    "perm_help": "Blessing / Curse — holds an effect card: click it to cast that effect from here (Posture / Empty Posture emits it; the card stays under the Blessing); click again to pick another effect card from your hand (the old one is discarded)"
   },
   "standing": {
     "harm_in": {
@@ -81,7 +81,7 @@
       "text": "Turn target effect into a permanent effect (put target effect under Blessing/Curse)."
     },
     "logic": {
-      "description": "Implemented 2026-10-29. A Time permanent (power = placement die) that takes a second effect card from my hand (the one I clicked; else the one with most elements) and keeps it as a permanent effect: it re-fires every action with my current stats, for free, as long as Blessing stands (no concentration to break). Selecting Blessing again with another card replaces the first (old to the discard pile). Destroyed under Rule 24 → the attached card goes to the graveyard. ∀ (user ruling 2026-10-30): with TWO Blessing / Curse permanents, the second is spent — to my discard pile — the moment an enemy effect is about to touch me (damage, a lock, a penalty token, a forced move, an affliction, a possession, a hand peek, a trap) and that part of the effect is negated; one negation per action.",
+      "description": "Implemented 2026-10-29. A Time permanent (power = placement die) that takes a second effect card from my hand (the one I clicked; else the one with most elements) and keeps it as a permanent effect: it re-fires every action with my current stats, for free, as long as Blessing stands (no concentration to break). Selecting Blessing again with another card replaces the first (old to the discard pile). Destroyed under Rule 24 → the attached card goes to the graveyard. ∀ (user ruling 2026-10-30): with TWO Blessing / Curse permanents, the second is spent — to my discard pile — the moment an enemy effect is about to touch me (damage, a lock, a penalty token, a forced move, an affliction, a possession, a hand peek, a trap) and that part of the effect is negated; one negation per action. 2026-12-05 (user): the held effect no longer fires by itself — the holder casts it from the Blessing (perms strip click → WS perm_cast; peer.mjs permCast: cast like a hand card, the card never leaves the holding); a Blessing cast with nothing attached stands empty and takes its first card by the same pick (rebless).",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -295,9 +295,8 @@
             ]
           },
           {
-            "call": [
-              "fizzle",
-              "no effect attached to bless"
+            "note": [
+              "the Blessing stands empty — select an effect for it"
             ]
           },
           {
@@ -342,7 +341,7 @@
                       ""
                     ]
                   },
-                  "stop": "never",
+                  "stop": "held",
                   "holder": {
                     "var": "effect_id"
                   },

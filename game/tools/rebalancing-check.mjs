@@ -276,6 +276,14 @@ export const RULE_KEYS = {
   // effect isolation F2 (2026-11-21): resolver metadata, not priced beyond what the named built-ins carry
   everyInstant: (v) => typeof v === 'boolean',
   everyPermanent: (v) => typeof v === 'boolean',
+  // 2026-12-05 effect rework (SCHEMA.md): Aging ∀ trap reach, Blizzard ∀ zone, best-stat bonus, Creation ∀ quarry,
+  // Dark Matter ∀ gather, Confusion ∀ cast-from permanent.
+  everyFeatureTrap: (v) => Number.isInteger(v) && v >= 1 && v <= 20,
+  everyZone: (v) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => k === 'radius' || k === 'aura') && [v.radius, v.aura].every(x => Number.isInteger(x) && x >= 1 && x <= 10),
+  statBonusBest: (v) => typeof v === 'boolean',
+  everyQuarry: (v) => typeof v === 'boolean',
+  everyGather: (v) => typeof v === 'boolean',
+  everyCastFrom: (v) => typeof v === 'boolean',
   permTurns: (v) => Number.isInteger(v) && v >= 1 && v <= 3,
   hides: (v) => typeof v === 'boolean',
   everyOutlastsChannel: (v) => typeof v === 'boolean',
@@ -506,8 +514,8 @@ function patchOf(n0, n1) {
 export const STANDING_CALIBRATED = Object.freeze({
   'harm_in:d1cf818248cb7e49': 'effect_blessing_curse',
   'afflicted:d385ee9b1bd913bd': 'effect_confusion',
-  'adjacent_lost:6b86b273ff34fce1': 'effect_delay_time',
-  'cast_in:5fbff53abc1119b7': 'effect_disable',
+  'adjacent_lost:b6b9016e7f84dbd4': 'effect_delay_time',   // 2026-12-05: ∀ → 2 (2nd + 3rd action)
+  'cast_in:4c71aa07a1c069a2': 'effect_disable',   // 2026-12-05: lowest-stat elements (∀ any) → negate
   'plan_emit:d338b1e174f46963': 'effect_empower',
   'combat_out:591729279035e099': 'effect_inner_fire',
   'breaks:59808c0d42541c97': 'effect_invisibility',

@@ -42,7 +42,8 @@ const bool = (x) => typeof x === 'boolean';
 export const STANDING_HOOKS = Object.freeze({
   combat_out:    { args: ['holder', 'code', 'dmg', 'every'], ok: (v) => isInt(v) && v >= 0 && v <= 20, neutral: (a) => a.dmg },
   damage_in:     { args: ['holder', 'attacker', 'amount', 'source', 'every'], ok: (v) => !!v && isInt(v.amount) && v.amount >= 0 && bool(v.spend), neutral: (a) => ({ amount: a.amount, spend: false }) },
-  cast_in:       { args: ['holder', 'caster', 'effect_id', 'last_elem', 'every'], ok: (v) => v === null || (!!v && ['caster', 'all'].includes(v.bar) && typeof v.elem === 'string' && bool(v.spend)), neutral: () => null },
+  // 2026-12-05: + elements (the cast's) / low_elems (the holder's lowest stat's); answer {negate, spend} (Disable) or the old bar
+  cast_in:       { args: ['holder', 'caster', 'effect_id', 'last_elem', 'every', 'elements', 'low_elems'], ok: (v) => v === null || (!!v && ((v.negate === true && bool(v.spend)) || (['caster', 'all'].includes(v.bar) && typeof v.elem === 'string' && bool(v.spend)))), neutral: () => null },
   adjacent_lost: { args: ['holder', 'victim', 'every'], ok: (v) => isInt(v) && v >= 0 && v <= 3, neutral: () => 0 },
   plan_emit:     { args: ['holder', 'step', 'of', 'every'], ok: (v) => !!v && isInt(v.extra) && v.extra >= 0 && v.extra <= 3 && bool(v.spend), neutral: () => ({ extra: 0, spend: false }) },
   afflicted:     { args: ['holder', 'victim', 'in_contact', 'every'], ok: (v) => !!v && bool(v.no_cast) && (v.only === null || v.only === 'EP'), neutral: () => ({ no_cast: false, only: null }) },

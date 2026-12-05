@@ -44,15 +44,17 @@ import { authHeaders } from './oci-auth.mjs';
 export const PARLEY_PROTO = (dimId) => `/chaos/${dimId}/parley/1`;
 
 // ---- ally commands ---------------------------------------------------------------------------------------------
-export const FOLLOW_CMDS = Object.freeze(['follow', 'hold', 'fallback']);
-export const FOLLOW_CMD_ASK = Object.freeze({ hold: 'Hold the line!', fallback: 'Full back!', follow: 'Follow my lead!' });
+// 'kill' (user 2026-12-05, "Kill 'em all"): attack the nearest enemy inside the leader's threat area (peer.mjs THREAT_AREA)
+export const FOLLOW_CMDS = Object.freeze(['follow', 'hold', 'fallback', 'kill']);
+export const FOLLOW_CMD_ASK = Object.freeze({ hold: 'Hold the line!', fallback: 'Full back!', follow: 'Follow my lead!', kill: "Kill 'em all!" });
 export const FOLLOW_CMD_SAY = Object.freeze({
   hold: ['We hold here!', 'Not one step back.', 'Holding the line!'],
   fallback: ['Full back!', 'Back behind you — on your word.', 'We give ground when they come.'],
   follow: ['Lead on!', 'At your side.', 'Where you go, we go.'],
+  kill: ['No mercy!', 'They will not get near you.', 'Blood and steel!'],
 });
 export const normFollowCmd = (x) => (FOLLOW_CMDS.includes(x) ? x : 'follow');
-// The saved order (one small JSON file per unit, written atomically): → 'follow' | 'hold' | 'fallback' | '' (never ordered).
+// The saved order (one small JSON file per unit, written atomically): → 'follow' | 'hold' | 'fallback' | 'kill' | '' (never ordered).
 export function loadOrder(file) {
   try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return FOLLOW_CMDS.includes(j?.cmd) ? j.cmd : ''; } catch { return ''; }
 }
@@ -225,7 +227,7 @@ export function splitBalloon(text, max = 90, maxParts = 4) {
     if ((cur ? `${cur} ${w}` : w).length > max && cur) { out.push(cur); cur = w; } else cur = cur ? `${cur} ${w}` : w;
     if (out.length >= maxParts) break;
   }
-  if (cur && out.length < maxParts) out.push(cur.length > max ? `${cur.slice(0, max - 1)}…` : cur);
+  if (cur && out.length < maxParts) out.push(cur.length > max ? cur.slice(0, max) : cur);   // one over-long word: cut, no '…' (2026-12-05)
   return out;
 }
 

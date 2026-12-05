@@ -267,6 +267,39 @@ export function buyCharge(st0, def) {
   return st;
 }
 
+// Loot (user 2026-12-05): a small world feature I trash (step onto: a chest of the road, Ruins, a Grove …) holds charges
+// one time in two — 1 (25 %), 2 (50 %) or 3 (25 %) of a random item — seeded by the map and the feature, so the same for
+// whoever searches it. → { id, n } | null
+export const LOOT_CHANCE = 50;   // % of the features that hold charges
+export function lootRoll(seed, itemIds, sha256Hex) {
+  const ids = [...itemIds].map(String).sort();
+  if (!ids.length) return null;
+  const h = sha256Hex(String(seed));
+  const a = parseInt(h.slice(0, 8), 16), b = parseInt(h.slice(8, 16), 16), c = parseInt(h.slice(16, 24), 16);
+  if (a % 100 >= LOOT_CHANCE) return null;
+  const k = b % 4;
+  return { id: ids[c % ids.length], n: k === 0 ? 1 : k === 3 ? 3 : 2 };
+}
+// Found charges on my holding: the same item stacks (up to its full count); another item of that category replaces
+// mine only with MORE charges than mine has left (an empty / broken slot: always); else I keep mine.
+// → { st, result: 'stacked' | 'replaced' | 'new' | 'kept' | 'none', got, had }
+export function lootCharge(st0, def, n) {
+  const st = parseCharges(st0);
+  const cat = CHARGE_KINDS[def?.kind];
+  if (!cat || cat !== def.category || !(n > 0)) return { st, result: 'none', got: 0, had: null };
+  const max = Math.max(1, Math.min(CHARGE_MAX, int(def.charges, CHARGE_MAX)));
+  const cur = st.s[cat] || null;
+  const live = cur && !cur.broken && cur.n > 0 ? cur : null;
+  if (live && live.id === def.id) {
+    const got = Math.max(0, Math.min(int(n), (live.max || max) - live.n));
+    st.s[cat] = { ...live, n: live.n + got };
+    return { st, result: 'stacked', got, had: live };
+  }
+  if (live && live.n >= n) return { st, result: 'kept', got: 0, had: live };
+  st.s[cat] = { id: def.id, kind: def.kind, n: Math.min(int(n), max), max };
+  return { st, result: cur ? 'replaced' : 'new', got: Math.min(int(n), max), had: cur };
+}
+
 // Small pure pieces the resolver uses (kept here so tools/charges-check.mjs tests exactly what runs).
 export const reachBonus = (kind) => (kind === 'bow' || kind === 'spears' ? 1 : 0);   // +1 range, stacks with Ranged Weapon
 // Which passive item stops this combat hit: Heavy armour the first of the turn (any kind), else the Shield the first

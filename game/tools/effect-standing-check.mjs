@@ -64,7 +64,8 @@ console.log(`-- 2. identity: data programs vs the JS reference (${N} argument se
   const argsFor = (h) => ({
     combat_out: () => ({ holder: pick(ids), code: pick(['A', 'B', 'EP', 'M']), dmg: pick([0, 1, 1, 2, 3]), every: R() < 0.3 }),
     damage_in: () => ({ holder: pick(ids), attacker: pick(ids), amount: pick([0, 1, 2, 5]), source: pick(['action', 'effect', 'trap']), every: R() < 0.3 }),
-    cast_in: () => ({ holder: pick(ids), caster: pick(ids), effect_id: pick(['effect_fireball', 'effect_lightning']), last_elem: pick(['elem_fire', 'elem_air', 'elem_time']), every: R() < 0.5 }),
+    cast_in: () => ({ holder: pick(ids), caster: pick(ids), effect_id: pick(['effect_fireball', 'effect_lightning']), last_elem: pick(['elem_fire', 'elem_air', 'elem_time']), every: R() < 0.5,
+      elements: pick([['elem_fire'], ['elem_air', 'elem_water'], ['elem_time', 'elem_souls']]), low_elems: pick([['elem_vitality'], ['elem_souls', 'elem_time', 'elem_space'], ['elem_air', 'elem_water', 'elem_earth', 'elem_fire']]) }),
     adjacent_lost: () => ({ holder: pick(ids), victim: pick(ids), every: R() < 0.3 }),
     plan_emit: () => { const of = 1 + Math.floor(R() * 4); return { holder: pick(ids), step: 1 + Math.floor(R() * of), of, every: R() < 0.3 }; },
     afflicted: () => ({ holder: pick(ids), victim: pick(ids), in_contact: R() < 0.5, every: R() < 0.3 }),

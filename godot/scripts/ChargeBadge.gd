@@ -6,7 +6,8 @@ extends RefCounted
 const CAT_OF := {"A": "weapon", "B": "equipment", "M": "special", "P": "perk"}
 
 
-## { text, pic, broken, tip } for the card `code`, or {} when nothing is charged for it.
+## { text, name, pic, broken, tip } for the card `code`, or {} when nothing is charged for it. `name` (2026-12-05): the
+## item's name shown over the action (main.js .chg-nm "⚒ Bow / Crossbow").
 static func badge(charges: Variant, code: String) -> Dictionary:
 	if typeof(charges) != TYPE_DICTIONARY or not CAT_OF.has(code):
 		return {}
@@ -20,7 +21,7 @@ static func badge(charges: Variant, code: String) -> Dictionary:
 		return {}
 	var name := String(d.get("name", d.get("kind", "")))
 	var tip := "%s (%s): %s\nDrawback: %s" % [name, "broken" if broken else "%d/%d charges" % [n, int(d.get("max", 20))], String(d.get("text", "")), String(d.get("drawback", ""))]
-	return {"text": "x" if broken else str(n), "pic": String(d.get("pic", "")) if d.get("pic", null) != null else "", "broken": broken, "tip": tip}
+	return {"text": "x" if broken else str(n), "name": "⚒ " + name, "pic": String(d.get("pic", "")) if d.get("pic", null) != null else "", "broken": broken, "tip": tip}
 
 
 ## 2026-11-30: why the card `code` is forbidden this action (the peer's hand message `banned: { code: reason }`,

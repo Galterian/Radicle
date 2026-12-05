@@ -6,7 +6,8 @@ import { hash32 } from './map.js';
 import { shotPosAt } from './siege.js';
 import { loadScatter, scatterAt, scatterImage, onScatterChanged } from './scatter.js';
 
-// Speech balloons (AI skirmish): the speaker's name on top, the line word-wrapped to ~180 px (≤ 3 lines), the tail
+// Speech balloons (AI skirmish): the speaker's name on top, the line word-wrapped to ~180 px (as many lines as it needs —
+// never cut with '…', user 2026-12-05; the senders cap a line at a word), the tail
 // pointing down at the unit. Friends get a blue rim, foes a red one. Drawn AFTER every unit (a conversation layer on
 // top), a newer balloon lifted above an older one it would cover. Plain fillText — the text never reaches the DOM.
 const DRAGON_RE = /(^|[:_/])(mon_)?[a-z_]*dragon$/;   // a unit source id that is a dragon (npc_knights_dragon, mon_dragon) — not a dragon knight / rider
@@ -22,7 +23,6 @@ function layoutSpeech(ctx, text, name) {
     if (ctx.measureText(next).width > maxW && cur) { lines.push(cur); cur = w; } else cur = next;
   }
   if (cur) lines.push(cur);
-  if (lines.length > 3) { lines.length = 3; lines[2] = `${lines[2].slice(0, -1)}…`; }
   const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
   ctx.font = SPEECH_NAME_FONT;
   const nameW = name ? ctx.measureText(name).width : 0;
@@ -1431,7 +1431,7 @@ export function createRenderer(canvas, state) {
         ctx.globalAlpha = t > 0.85 ? Math.max(0, (1 - t) / 0.15) : 1;
         if (strip) {
           const cw = strip.img.width / strip.cols, ch = strip.img.height;
-          const box = HEX_SIZE * 2.4, k = box / Math.max(cw, ch);
+          const box = HEX_SIZE * (f.small ? 1.8 : 2.4), k = box / Math.max(cw, ch);   // the affected hexes' ones smaller
           const w = cw * k, h = ch * k;
           const fi = Math.min(strip.cols - 1, Math.floor(t * strip.cols));
           if (spr.blend === 'additive') ctx.globalCompositeOperation = 'lighter';

@@ -7,7 +7,7 @@ import { pickTileTokenElem } from './effect-prims.mjs';
 // (re-exported here), the JS reference engine in effects-data/oracle/effects-js.mjs (a test oracle, loaded only by
 // EFFECT_ENGINE=js | shadow); this module names no effect.
 export { diceCount, rollDice, pointBuy, pointBuyPermanent, pointBuyPermanentMin, roundHalfUp10, TRAP_POWER, FEATURES, ALL_ELEMS, trapDamageSum,
-  pickBySalt, pickHandDiscards, placeStatBonusToken, RULE24_KIND_RANK, rule24Order, pickTileTokenElem } from './effect-prims.mjs';
+  pickBySalt, pickHandDiscards, placeStatBonusToken, placeBestStatToken, RULE24_KIND_RANK, rule24Order, pickTileTokenElem } from './effect-prims.mjs';
 
 // Effects a character deck may hold: everything with rules, minus creature-innate ones.
 export function playableEffects(dataEffects) {
@@ -40,6 +40,21 @@ export const EFFECT_RULES = Object.fromEntries([...dataEngine.defs.keys()].sort(
 // F8: the definitions' `bot` (monster deck themes, npc casting hints) and `ui` blocks — id → block (built-ins only).
 export const EFFECT_BOT = Object.freeze(Object.fromEntries([...dataEngine.defs.keys()].sort().filter(id => dataEngine.defs.get(id).bot).map(id => [id, Object.freeze(JSON.parse(JSON.stringify(dataEngine.defs.get(id).bot)))])));
 export const EFFECT_UI = Object.freeze(Object.fromEntries([...dataEngine.defs.keys()].sort().filter(id => dataEngine.defs.get(id).ui).map(id => [id, Object.freeze(JSON.parse(JSON.stringify(dataEngine.defs.get(id).ui)))])));
+// The area a cast covers (UI only, 2026-12-05: the sprite plays on every hex of it): the definition's first
+// `targets` call — all_enemies / everyone N = every hex within N of the caster (Blizzard, Earthquake: the adjacent
+// ring; Meteor Shower: 10). Single-target / self modes have none (their outcome names the units).
+const AREA_MODES = new Set(['all_enemies', 'everyone']);
+const firstTargets = (n) => {
+  if (Array.isArray(n)) { for (const x of n) { const t = firstTargets(x); if (t) return t; } return null; }
+  if (!n || typeof n !== 'object') return null;
+  if (Array.isArray(n.call) && n.call[0] === 'targets') return n.call;
+  for (const v of Object.values(n)) { const t = firstTargets(v); if (t) return t; }
+  return null;
+};
+export const EFFECT_AREA = Object.freeze(Object.fromEntries([...dataEngine.defs.keys()].sort().flatMap(id => {
+  const t = firstTargets(dataEngine.defs.get(id).logic);
+  return t && AREA_MODES.has(t[1]) && Number(t[2]) > 0 ? [[id, Object.freeze({ radius: Math.min(12, Number(t[2])) })]] : [];
+})));
 // Flags read by the peer that used to be effect-id tables (F9e): tileTokenChoice (Fossilization's Earth OR Vitality
 // bonus token — the cast's elem picks it) and tokenRetryKeeps (user ruling 2026-11-18: a failed tile / shield token
 // roll keeps the lock and the tokens bought; the peer re-emits the last element next action for the owed ones).

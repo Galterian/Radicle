@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_nature_embrace",
   "name": "Nature embrace",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -19,7 +19,8 @@
   "text": "Choose an element: put lowest element token upside-down as penalty, then highest as permanent bonus.",
   "flags": {
     "scope": "self",
-    "swapTokens": true
+    "swapTokens": true,
+    "statBonusBest": true
   },
   "bot": {
     "tags": [

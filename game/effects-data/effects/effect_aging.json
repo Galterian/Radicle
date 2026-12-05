@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_aging",
   "name": "Aging",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,16 +15,17 @@
   "kind": "stat_token",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "∀ Put a random trap effect on some building in 10 hexes radius."
   },
-  "text": "Draw time and souls tokens and apply as enemy's stat-penalty permanents. + Put a bonus effect from the Library over a known location.",
+  "text": "Put a point-buy Time token and Souls tokens penalties on an enemy.",
   "flags": {
     "scope": "target",
     "statPenalty": [
       "elem_time",
       "elem_souls"
     ],
-    "altFeature": true
+    "everyFeatureTrap": 10
   },
   "bot": {
     "tags": [
@@ -319,7 +320,8 @@
   },
   "uses": [
     "std",
-    "e2a"
+    "e2a",
+    "e2b"
   ],
   "logic": {
     "seq": [
@@ -339,11 +341,35 @@
       {
         "if": [
           {
-            "!": [
+            "var": "cast.every"
+          },
+          {
+            "call": [
+              "feature_trap",
+              10
+            ]
+          }
+        ]
+      },
+      {
+        "if": [
+          {
+            "and": [
               {
-                "len": [
+                "!": [
                   {
-                    "var": "recipients"
+                    "len": [
+                      {
+                        "var": "recipients"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "!": [
+                  {
+                    "var": "tmp"
                   }
                 ]
               }
@@ -351,8 +377,8 @@
           },
           {
             "call": [
-              "alt_feature",
-              2
+              "fizzle",
+              "nobody in reach"
             ]
           }
         ]

@@ -1,7 +1,7 @@
 {
   "schema": "chaosd6.effect-lib/1",
   "id": "std",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Shared building blocks of the built-in effects (prelude, targeting, point-buy bank, hits, locks, tokens, permanents). Pure; mirrors effects.mjs#resolveEffect.",
   "subs": {
     "alive": {
@@ -966,7 +966,7 @@
         "range",
         "by_damage"
       ],
-      "doc": "recipients by scope (target | all_enemies | all_adjacent | all_seen | everyone | self_or_ally | self_or_enemy | self), Rule 15 auto-target, Aura widening, Aura ∀ (10 hexes); sets the registers recipients / aura / declared",
+      "doc": "recipients by scope (target | all_enemies | all_adjacent | all_seen | everyone | self_or_ally | self_or_enemy | self), Rule 15 auto-target, Aura widening, Aura ∀ (3 hexes: enemies for a harmful cast, allies for a buff — 2026-12-05); sets the registers recipients / aura / declared",
       "body": {
         "seq": [
           {
@@ -1612,7 +1612,7 @@
                       {
                         "call": [
                           "enemies_within",
-                          10
+                          3
                         ]
                       }
                     ]
@@ -1661,10 +1661,28 @@
                                         ]
                                       },
                                       {
-                                        "call": [
-                                          "visible",
+                                        "and": [
                                           {
-                                            "var": "id"
+                                            "call": [
+                                              "visible",
+                                              {
+                                                "var": "id"
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "!": [
+                                              {
+                                                "enemy_of": [
+                                                  {
+                                                    "var": "me"
+                                                  },
+                                                  {
+                                                    "var": "id"
+                                                  }
+                                                ]
+                                              }
+                                            ]
                                           }
                                         ]
                                       }
@@ -1682,7 +1700,7 @@
                                           }
                                         ]
                                       },
-                                      10
+                                      3
                                     ]
                                   }
                                 ]

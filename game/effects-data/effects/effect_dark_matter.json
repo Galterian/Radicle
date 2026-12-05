@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_dark_matter",
   "name": "Dark matter",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,7 +15,8 @@
   "kind": "damage",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "Move all the walls and buildings at 5 to 10 hexes away from you to 0 to 5 hexes away from you. Do as much as you can"
   },
   "text": "Damage by colliding the target with the inverted target. + Also put a damage-shield Space AND Fire token on your tile.",
   "flags": {
@@ -24,7 +25,8 @@
     "selfShieldTokens": [
       "elem_space",
       "elem_fire"
-    ]
+    ],
+    "everyGather": true
   },
   "bot": {
     "tags": [
@@ -413,8 +415,107 @@
         ]
       },
       {
-        "call": [
-          "require_recipients"
+        "if": [
+          {
+            "and": [
+              {
+                "var": "cast.every"
+              },
+              {
+                "len": [
+                  {
+                    "var": "cast.gather"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "seq": [
+              {
+                "map": [
+                  {
+                    "var": "cast.gather"
+                  },
+                  {
+                    "emit": [
+                      "relocations",
+                      {
+                        "var": "g"
+                      }
+                    ]
+                  },
+                  "g"
+                ]
+              },
+              {
+                "note": [
+                  "∀ dark matter gathers ",
+                  {
+                    "len": [
+                      {
+                        "var": "cast.gather"
+                      }
+                    ]
+                  },
+                  " walls / buildings within 5"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "if": [
+          {
+            "!": [
+              {
+                "len": [
+                  {
+                    "var": "recipients"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "if": [
+              {
+                "and": [
+                  {
+                    "var": "cast.every"
+                  },
+                  {
+                    "len": [
+                      {
+                        "var": "cast.gather"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "note": [
+                  "nobody in reach — the cast still completes"
+                ]
+              },
+              {
+                "seq": [
+                  {
+                    "put": [
+                      "status",
+                      "fizzled"
+                    ]
+                  },
+                  {
+                    "note": [
+                      "nobody in reach"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
         ]
       },
       {

@@ -104,7 +104,9 @@ export function answerSchema(n) {
 export function cleanSay(s) {
   if (typeof s !== 'string') return '';
   const t = s.replace(/[\u0000-\u001f\u007f<>`]/g, ' ').replace(/\s+/g, ' ').trim();
-  return t.length > SAY_MAX ? `${t.slice(0, SAY_MAX - 1)}…` : t;
+  if (t.length <= SAY_MAX) return t;   // too long: cut at a word, never with '…' (user 2026-12-05)
+  const cut = t.slice(0, SAY_MAX), sp = cut.lastIndexOf(' ');
+  return (sp > SAY_MAX / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:–—-]+$/, '');
 }
 
 // Parse the model's answer → { choice (1-based), say } | null.

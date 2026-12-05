@@ -180,7 +180,7 @@ export function skillGlyph(id) {
 }
 
 const ELEM_TO_STAT = { elem_vitality: 'vitality', elem_souls: 'world', elem_time: 'world', elem_space: 'world', elem_air: 'matter', elem_water: 'matter', elem_earth: 'matter', elem_fire: 'matter', elem_concentration: 'will', elem_harmony: 'will' };
-const ELEM_GLYPH = {
+export const ELEM_GLYPH = {
   elem_vitality: '♥', elem_souls: '☽', elem_time: '⌛', elem_space: '✧',
   elem_air: '≋', elem_water: '~', elem_earth: '▲', elem_fire: '🔥',
   elem_concentration: '◎', elem_harmony: '♪',

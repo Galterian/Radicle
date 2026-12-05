@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_banish",
   "name": "Banish",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,8 +15,8 @@
   "kind": "relocation",
   "duration": "instant",
   "every": {
-    "behaviour": "none",
-    "note": "paper ∀ (relocate a tile) not modelled"
+    "behaviour": "resolver",
+    "note": "Relocate a subject against their will anywhere onto a known (open) tile or unknown tile at 50 hexes distance"
   },
   "text": "Relocate a subject against their will anywhere onto a known (open) tile or unknown tile.",
   "every_text": "Relocate a tile against its will anywhere onto an unknown (closed) tile or known tile.",
@@ -531,7 +531,15 @@
                                 {
                                   "var": "my_tile.r"
                                 },
-                                24
+                                {
+                                  "if": [
+                                    {
+                                      "var": "cast.every"
+                                    },
+                                    50,
+                                    24
+                                  ]
+                                }
                               ]
                             },
                             "far": {
@@ -551,7 +559,15 @@
                                         }
                                       ]
                                     },
-                                    18
+                                    {
+                                      "if": [
+                                        {
+                                          "var": "cast.every"
+                                        },
+                                        48,
+                                        18
+                                      ]
+                                    }
                                   ]
                                 },
                                 "t"

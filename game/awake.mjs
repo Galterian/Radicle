@@ -44,7 +44,9 @@ const same = (a, b) => a.q === b.q && a.r === b.r;
  * @returns {{kind: 'unit'|'building', who?: string, label?: string, from: {q,r}, q: number, r: number, gain: number, how: string}
  *   | {kind: 'none', why: string}}
  */
-export function awakePlan({ me, units = [], buildings = [], walls = [], picked = null, unitFree, siteFree, hasBuilding, cfg = AWAKE_CONFIG }) {
+// `far` (Awake ∀, user 2026-12-05: "to a free hex at 10 hexes away on your facing direction"): the hex 10 steps along
+// my facing — the destinations are the hexes within `farSpread` of it (nearest it first), instead of within `range` of me.
+export function awakePlan({ me, units = [], buildings = [], walls = [], picked = null, unitFree, siteFree, hasBuilding, far = null, cfg = AWAKE_CONFIG }) {
   if (!isHex(me)) return { kind: 'none', why: 'caster has no tile' };
   const enemies = units.filter(u => u.side === 'enemy' && isHex(u));
   const friends = units.filter(u => u.side !== 'enemy' && isHex(u));
@@ -75,12 +77,14 @@ export function awakePlan({ me, units = [], buildings = [], walls = [], picked =
   // walls: [{ q, r, label, lab: true (labyrinth wall, world edits) | owner + id (an obstacle: Creation, building wall arc) }]
   for (const w of walls.filter(w => isHex(w) && hexDist(me, w) <= cfg.wallNear).sort((x, y) => x.q - y.q || x.r - y.r)) subjects.push({ kind: 'wall', id: `${w.q},${w.r}`, from: { q: w.q, r: w.r }, label: w.label || (w.lab ? 'Impassable Wall' : 'obstacle'), w });
 
-  const dests = discAround(me, cfg.range).filter(t => hexDist(me, t) >= 1);
+  const isFar = isHex(far), spread = cfg.farSpread ?? 2;
+  const dests = isFar ? discAround(far, spread).filter(t => hexDist(me, t) >= 1) : discAround(me, cfg.range).filter(t => hexDist(me, t) >= 1);
   const legal = (s, t) => !same(s.from, t) && (s.kind === 'building' || s.kind === 'wall' ? siteFree(t.q, t.r) : unitFree(t.q, t.r));
   const gainOf = (s, t) => s.kind === 'building' ? buildingValue(t) - buildingValue(s.from) : s.kind === 'wall' ? wallValue(t) - wallValue(s.from) : unitValue(s.u, t) - unitValue(s.u, s.from);
   const better = (a, b) => {
     if (!b) return true;
     if (a.gain !== b.gain) return a.gain > b.gain;
+    if (isFar && hexDist(a.t, far) !== hexDist(b.t, far)) return hexDist(a.t, far) < hexDist(b.t, far);
     const da = hexDist(a.s.from, a.t), db = hexDist(b.s.from, b.t);
     if (da !== db) return da < db;
     if (KIND_ORDER[a.s.kind] !== KIND_ORDER[b.s.kind]) return KIND_ORDER[a.s.kind] < KIND_ORDER[b.s.kind];
@@ -106,9 +110,36 @@ export function awakePlan({ me, units = [], buildings = [], walls = [], picked =
   if (isHex(picked)) {
     const chosen = subjects.find(s => same(s.from, picked));
     if (chosen) { pick = bestOf([chosen], dests); how = 'picked thing'; }
-    else if (hexDist(me, picked) <= cfg.range) { pick = bestOf(subjects, [{ q: picked.q, r: picked.r }]); how = 'picked tile'; }
+    else if (isFar ? hexDist(far, picked) <= spread : hexDist(me, picked) <= cfg.range) { pick = bestOf(subjects, [{ q: picked.q, r: picked.r }]); how = 'picked tile'; }
   }
   if (!pick) { pick = bestOf(subjects, dests); how = isHex(picked) ? 'auto (picked hex not usable)' : 'auto'; }
-  if (!pick) return { kind: 'none', why: 'nothing near me can move to a free hex within 3' };
+  if (!pick) return { kind: 'none', why: isFar ? `nothing near me can move to a free hex near (${far.q},${far.r}) on my facing` : 'nothing near me can move to a free hex within 3' };
   return planOf(pick, how);
+}
+
+// Dark Matter ∀ (user 2026-12-05): "Move all the walls and buildings at 5 to 10 hexes away from you to 0 to 5 hexes away
+// from you. Do as much as you can." The nearest ones first ((q, r) order on a tie), each to the free hex within
+// `to` of me nearest it; it stops when no free hex is left or at `cap` moves (snapshot size). → relocation records
+// (the Awake shapes: kind 'building' / 'wall' / 'obstacle'), the same list on every peer.
+export const GATHER_CONFIG = { from: [5, 10], to: [1, 5], cap: 30 };
+export function gatherPlan({ me, buildings = [], walls = [], siteFree, cfg = GATHER_CONFIG }) {
+  if (!isHex(me)) return [];
+  const subs = [...buildings.map(t => ({ kind: 'building', t })), ...walls.map(t => ({ kind: 'wall', t }))]
+    .filter(s => isHex(s.t) && hexDist(me, s.t) >= cfg.from[0] && hexDist(me, s.t) <= cfg.from[1])
+    .sort((a, b) => hexDist(me, a.t) - hexDist(me, b.t) || a.t.q - b.t.q || a.t.r - b.t.r || KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
+  const free = discAround(me, cfg.to[1]).filter(t => hexDist(me, t) >= cfg.to[0] && siteFree(t.q, t.r));
+  const used = new Set(), out = [];
+  for (const s of subs) {
+    if (out.length >= cfg.cap) break;
+    const d = free.filter(t => !used.has(`${t.q},${t.r}`)).sort((a, b) => hexDist(a, s.t) - hexDist(b, s.t) || a.q - b.q || a.r - b.r)[0];
+    if (!d) break;
+    used.add(`${d.q},${d.r}`);
+    const from = { q: s.t.q, r: s.t.r }, w = s.t;
+    out.push(s.kind === 'building'
+      ? { kind: 'building', owner: 'world', id: `bld:${from.q},${from.r}`, label: w.label || 'Building', by: me.id, from, q: d.q, r: d.r, via: 'dark_matter_every' }
+      : w.lab
+        ? { kind: 'wall', owner: 'world', id: `lab:${from.q},${from.r}`, label: w.label || 'Impassable Wall', by: me.id, from, q: d.q, r: d.r, via: 'dark_matter_every' }
+        : { kind: 'obstacle', owner: w.owner, id: w.id, label: w.label || 'obstacle', by: me.id, q: d.q, r: d.r, ...(w.dim ? { dim: true } : {}) });
+  }
+  return out;
 }

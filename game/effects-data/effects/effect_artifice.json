@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_artifice",
   "name": "Artifice",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -23,7 +23,8 @@
       "elem_earth"
     ],
     "tileTarget": true,
-    "altTileToken": true
+    "altTileToken": true,
+    "statBonusBest": true
   },
   "card": {
     "name": "Artifice",

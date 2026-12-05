@@ -460,7 +460,13 @@ function chaseStep(foe, auto) {
   state.ui.destinationTile = foeTile;
   // SKR-12 Ranged Weapon (+1 range, ruling 2026-11-16): from 2 hexes the holder Attacks instead of stepping in.
   const rangedReach = hexDistance(me, foe) === 2 && usable('A') >= 0 && String(me.permanents_csv || '').split(',').some(p => (skUi(p).attack_reach || 0) >= hexDistance(me, foe));
-  if (hexDistance(me, foe) <= 1 || rangedReach) {
+  if (auto && inSanctuary() && (hexDistance(me, foe) <= 1 || rangedReach)) {
+    // Sanctuary (user 2026-12-05): the auto chase never trades my empty action for an Attack / Move in contact — I
+    // rest in Empty Posture; leaving the refuge is my own pick.
+    state.ui.pathPlan = null;
+    state.queued = ['EMPTY']; state.target = null;
+    label = `Sanctuary: resting next to ${foe.name} — pick Attack yourself to leave it`;
+  } else if (hexDistance(me, foe) <= 1 || rangedReach) {
     const a = usable('A'), m = usable('M');
     state.ui.pathPlan = null;
     if (a >= 0) { state.queued = [a]; state.target = foe.peer_id; label = `Attack → ${foe.name}`; }
@@ -619,12 +625,15 @@ function setLogFilter(peerId) {
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // AI skirmish speech balloons: how long a line stays up, and the receiver-side clean-up (same rule as
-// llm-brain.mjs cleanSay — one printable line, at most 60 characters; never trust a peer's string).
+// llm-brain.mjs cleanSay — one printable line; never trust a peer's string). The caps sit above what the senders put
+// out (60 / 90), and an over-long line is cut at a word, never with '…' (user 2026-12-05: the full text shows).
 const SPEECH_MS = 4500;
-function cleanSayUI(s, max = 60) {   // banter lines: 90 (llm-brain.mjs BANTER_SAY_MAX)
+function cleanSayUI(s, max = 160) {
   if (typeof s !== 'string') return '';
   const t = s.replace(/[\u0000-\u001f\u007f<>`]/g, ' ').replace(/\s+/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max), sp = cut.lastIndexOf(' ');
+  return (sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:–—-]+$/, '');
 }
 function logUI(text, kind = 'evt', opts = null) {
   const li = document.createElement('li');
@@ -1071,23 +1080,20 @@ function renderDeck() {
       if (card.takes_link) flagParts.push('🔗');
       if (card.takes_elem) flagParts.push('◇');
       if (card.tile_target) flagParts.push('⌖');
-      const flags = flagParts.length ? `<div class="fx-flags">${flagParts.map(t => `<span class="fx-flag">${escHtml(t)}</span>`).join('')}</div>` : '';
+      // The element cost as icon tags at the head of the flag row (user 2026-12-05, desktop + phone): one chip per
+      // element in cast order — emitted ones dimmed + ✓, the next one ringed, step/of while casting (per-chip marks
+      // only when the cast is just this card: no ∀ / chain).
+      const cost = card.element_cost || [];
+      const own = inCast && state.casting.of === cost.length;
+      const elemChips = cost.map((e, k) => {
+        const el = elementById.get(e);
+        const src = el?.iconPath ? assetUrl(el.iconPath) : '';
+        const cls = own && k < state.casting.step ? ' done' : own && k === state.casting.step ? ' next' : '';
+        return `<span class="mc${cls}" title="${escHtml(el?.name || e)}" style="--mc-tint:${el ? elementTint(el.colorHint) : '#9bb3d6'}">${src ? `<img src="${escHtml(src)}" alt="">` : escHtml(ELEM_GLYPH[e] || '?')}</span>`;
+      }).join('') + (inCast ? `<b class="mc-step">${state.casting.step}/${state.casting.of}</b>` : '');
+      const flags = cost.length || flagParts.length ? `<div class="fx-flags">${elemChips}${flagParts.map(t => `<span class="fx-flag">${escHtml(t)}</span>`).join('')}</div>` : '';
       const desc = card.text || '';
-      // Phone: the element cost as icons (the text .cd row is hidden there) —
-      // emitted ones dimmed + ✓, the next one ringed, and step/of while casting.
-      // Per-icon marks only when the cast is just this card (no ∀ / chain).
-      let mCost = '';
-      if (IS_MOBILE_UI) {
-        const cost = card.element_cost || [];
-        const own = inCast && state.casting.of === cost.length;
-        mCost = `<div class="m-cost">${cost.map((e, k) => {
-          const el = elementById.get(e);
-          const src = el?.iconPath ? assetUrl(el.iconPath) : '';
-          const cls = own && k < state.casting.step ? ' done' : own && k === state.casting.step ? ' next' : '';
-          return `<span class="mc${cls}" title="${escHtml(el?.name || e)}" style="--mc-tint:${el ? elementTint(el.colorHint) : '#9bb3d6'}">${src ? `<img src="${escHtml(src)}" alt="">` : escHtml(ELEM_GLYPH[e] || '?')}</span>`;
-        }).join('')}${inCast ? `<b>${state.casting.step}/${state.casting.of}</b>` : ''}</div>`;
-      }
-      setCardHtml(cardDiv, `<div class="nm">${dbl ? '∀ ' : ''}${state.withAura && effectQueued ? '◎ ' : ''}${attached ? '📎 ' : ''}✺ ${card.name}</div>${effectSourceBadge(card, { compact: true })}${mCost}${flags}${desc ? `<div class="ds">${escHtml(abbreviate(desc, 110))}</div>` : ''}<div class="cd">${elemGlyphs(card.element_cost)} · ${castInstant(card, dbl) ? 'instant' : len > 1 ? `${len} postures` : 'posture'} · ${tag}${prog}${sm}${picks}</div>`);
+      setCardHtml(cardDiv, `<div class="nm">${dbl ? '∀ ' : ''}${state.withAura && effectQueued ? '◎ ' : ''}${attached ? '📎 ' : ''}✺ ${card.name}</div>${effectSourceBadge(card, { compact: true })}${flags}${desc ? `<div class="ds">${escHtml(abbreviate(desc, 110))}</div>` : ''}<div class="cd">${castInstant(card, dbl) ? 'instant' : len > 1 ? `${len} postures` : 'posture'} · ${tag}${prog}${sm}${picks}</div>`);
       const hints = [
         fxUi(card.effect_id).target_hint ? fxUi(card.effect_id).target_hint
           : card.tile_target ? 'Left-click a tile for its target (general_ux_range_cast_target).' : '',
@@ -1135,7 +1141,7 @@ function renderDeck() {
       const help = ACTION_HELP[code];
       // phase E: the charged item of this card's category — its picture and charges left (nothing when uncharged)
       const chg = state.charges?.[CHARGE_CAT[code]];
-      const chgHtml = chg && (chg.n > 0 || chg.broken) ? `<div class="chg${chg.broken ? ' broken' : ''}" title="${escHtml(`${chg.name}: ${chg.text} — ${chg.drawback}`)}">${chg.pic ? `<img src="${assetUrl(chg.pic)}" alt="">` : ''}<span>${chg.broken ? '✕' : chg.n}</span></div>` : '';
+      const chgHtml = chg && (chg.n > 0 || chg.broken) ? `<div class="chg${chg.broken ? ' broken' : ''}" title="${escHtml(`${chg.name}: ${chg.text} — ${chg.drawback}`)}">${chg.pic ? `<img src="${assetUrl(chg.pic)}" alt="">` : ''}<span>${chg.broken ? '✕' : chg.n}</span></div><div class="chg-nm${chg.broken ? ' broken' : ''}">⚒ ${escHtml(chg.name || '')}</div>` : '';
       const ban = state.banned?.[code];   // 2026-11-30: forbidden by a charged item this action (peer chargesBannedNow)
       setCardHtml(cardDiv, `${chgHtml}<div class="nm">${escHtml(short)}</div>${ban ? `<div class="ban">⛔ ${escHtml(ban)}</div>` : `<div class="ds">${escHtml(help?.card || '')}</div>`}<div class="cd">${isExtra ? '2nd · ' : ''}${card.card_id.slice(-5)}${n ? ` +${n}✦` : ''}</div>`);
       slot.title = (ban ? `⛔ Not this action — ${ban}
@@ -1585,10 +1591,52 @@ function updateVillagePill() {
   el.textContent = d <= (v.clear_radius ?? 9) ? `🏘 ${v.team} (${v.race_name}) — here` : `🏘 ${v.team} (${v.race_name}) — ${compass({ q: me.tile_q, r: me.tile_r }, v)}, ${d} hexes`;
 }
 setInterval(updateVillagePill, 1000);
-function walkTowardsVillage() {
+// Guidance (user 2026-12-05): up to 4 villages / outposts — the nearest always (the pill above), others within
+// GUIDE_NEAR hexes, and a village I visited when it is the nearest one in its compass direction — and one 📜 pill per
+// quest in my log (peer quest_log, ≤ 4): "📜 Goldbridge (Empire) quest: Bring me Turn Life — south-west, 38 hexes".
+const GUIDE_NEAR = 30, GUIDE_VILLAGES = 4;
+const visitedKey = () => `chaosd6.visitedVillages.${state.map?.seed || ''}`;
+function visitedVillages() { try { return new Set(JSON.parse(localStorage.getItem(visitedKey()) || '[]')); } catch { return new Set(); } }
+function markVisited(id) { const s = visitedVillages(); if (s.has(id)) return; s.add(id); try { localStorage.setItem(visitedKey(), JSON.stringify([...s].slice(-200))); } catch {} }
+function guideVillages(me) {
+  if (!villageCatalog() || !state.map?.seed || !me || !Number.isInteger(me.tile_q)) return [];
+  const here = { q: me.tile_q, r: me.tile_r };
+  const all = villagesNear(state.map.seed, here.q, here.r, 400);
+  for (const v of all) if (v.dist <= (v.clear_radius ?? 9)) markVisited(v.id);
+  const seen = visitedVillages(), firstInDir = new Map();
+  for (const v of all) { const c = compass(here, v); if (!firstInDir.has(c)) firstInDir.set(c, v.id); }
+  return all.filter((v, i) => i === 0 || v.dist <= GUIDE_NEAR || (seen.has(v.id) && firstInDir.get(compass(here, v)) === v.id)).slice(0, GUIDE_VILLAGES);
+}
+let guideSig = '';
+function updateGuidePills() {
+  const box = document.getElementById('guide-pills');
+  if (!box) return;
   const me = state.entities.find(p => p.peer_id === state.myPeerId);
-  const v = nearestVillageOf(me);
-  if (!v) return;
+  const here = me && Number.isInteger(me.tile_q) ? { q: me.tile_q, r: me.tile_r } : null;
+  const where = (t) => { const d = Math.round(hexDistanceQR(here, t)); return d <= 2 ? 'here' : `${compass(here, t)}, ${d} hexes`; };
+  const items = [];
+  if (here) for (const v of guideVillages(me).slice(1)) items.push({ cls: 'village far', key: `v:${v.id}`, text: `🏘 ${v.team} (${v.race_name}) — ${v.dist <= (v.clear_radius ?? 9) ? 'here' : where(v)}`, title: `${v.team} — click: walk towards it`, to: v });
+  for (const x of (state.questLog || []).slice(0, 4)) {
+    const at = Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : null;
+    const head = `📜 ${x.team ? `${x.team.replace(/ (Village|Outpost)$/, '')}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}`;
+    items.push({ cls: `quest${x.ready ? ' ready' : ''}`, key: `q:${x.id}`, text: `${head}${here && at ? ` — ${where(at)}` : ''}`, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${at ? ' — click: walk towards the village' : ''}`, to: at });
+  }
+  const sig = items.map(i => `${i.key}|${i.text}|${i.cls}`).join('\n');
+  if (sig === guideSig) return;
+  guideSig = sig;
+  box.replaceChildren(...items.map(i => {
+    const el = document.createElement('span');
+    el.className = `pill ${i.cls}`; el.textContent = i.text; el.title = i.title; el.setAttribute('role', 'button'); el.tabIndex = 0;
+    if (i.to) el.addEventListener('click', (e) => { e.stopPropagation(); walkTowardsVillage(i.to); });
+    return el;
+  }));
+}
+setInterval(updateGuidePills, 1000);
+function walkTowardsVillage(to = null) {
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const v = to || nearestVillageOf(me);
+  if (!v || !me) return;
+  v.team ||= 'the quest village'; v.race_name ||= '?';
   const a = { q: me.tile_q, r: me.tile_r }, gate = v.wall?.outer || { q: v.q, r: v.r };   // the gate guard's post, else the centre
   const n = hexDistanceQR(a, gate), blocked = blockedTilesExcluding(me.peer_id);
   for (let k = n; k >= 1; k--) {   // cube lerp a → gate, the farthest known, reachable hex first
@@ -1719,6 +1767,13 @@ function renderRoster() {
       return `<span class="pill ${cls}${mine || linkPick ? ' clickable' : ''}${on ? ' active' : ''}" data-stat="${key}" title="${title}">${on ? (mine ? '⚒ ' : '🔗 ') : ''}${label[0] === 'W' && label.length > 5 ? 'Wi' : label[0]} ${stat(flat, key)}</span>`;
     };
     const permIds = (e.permanents_csv || '').split(',').filter(Boolean);
+    // Temporary permanents (2026-12-05): a broken Fortress' bonus — stacks on the stat, power = its value; an enemy's is
+    // tapped to aim my emission of that stat at it (Rule 24); destroyed it is simply gone.
+    const tempPills = statTokens.filter(t => t.temp && t.value > 0).map(t => {
+      const aimed = state.destroy?.perm === t.id && state.destroy?.owner === e.peer_id;
+      const sn = t.stat ? t.stat[0].toUpperCase() + t.stat.slice(1) : '?';
+      return `<span class="pill perm temp-perm${isEnemyRow ? ' clickable' : ''}${aimed ? ' active' : ''}" data-temp="${escHtml(t.id)}" data-temp-stat="${escHtml(t.stat || '')}" title="${escHtml(t.label || 'Fortress')} — temporary permanent: ${sn} +${t.value} (power ${t.value})${isEnemyRow ? '. Tap to emit your ' + sn + ' at it (Rule 24)' : ''}">${aimed ? '⚒ ' : '🏰 '}${escHtml(sn)} +${t.value}</span>`;
+    }).join('');
     const headQR = `(${e.tile_q ?? e.tile?.q},${e.tile_r ?? e.tile?.r})`;
     // Spirit links held, afflictions suffered (Sleep / Confusion), traps laid (count only — face down).
     let links = [], afflictions = [], traps = [];
@@ -1783,7 +1838,7 @@ function renderRoster() {
         ${pill('m', 'matter', 'Matter', 'stat_matter')}
         ${pill('wi', 'will', 'Will', 'stat_will')}
         ${classPill}${reanimPill}
-        ${lost}${countered.length ? `<span class="pill perm" title="countered this turn">✨ ${countered.join(', ')}</span>` : ''}${extraPills}
+        ${lost}${countered.length ? `<span class="pill perm" title="countered this turn">✨ ${countered.join(', ')}</span>` : ''}${tempPills}${extraPills}
       </span>
       ${permIds.length ? '<div class="perm-cards" data-count="' + permIds.length + '"></div>' : ''}
       </span>`;
@@ -1830,15 +1885,18 @@ function renderRoster() {
         const stats = enemyPerm ? permStats(pid) : [];
         if (enemyPerm) {
           node.classList.add('enemy-perm');
-          if (stats.length && state.destroy?.stat && stats.includes(state.destroy.stat)) node.classList.add('destroy-queued');
+          if (state.destroy?.perm ? state.destroy.perm === pid && state.destroy.owner === e.peer_id : stats.length && state.destroy?.stat && stats.includes(state.destroy.stat)) node.classList.add('destroy-queued');
         }
         node.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          // One tap (user 2026-12-05): on an enemy's permanent it aims my Rule 24 emission at it (again: withdrawn);
+          // the info card shows either way. A double tap / double-click reports once (the phone's tap is also a click).
           const key = `${e.peer_id}|${pid}`, now = performance.now();
-          const second = rosterPermTap.key === key && now - rosterPermTap.at < 450;
-          rosterPermTap = second ? { key: '', at: 0 } : { key, at: now };
-          if (second && enemyPerm) destroyRosterPerm(e, pid, stats);
-          else showPermInfo(e, pid, enemyPerm ? stats : null, ev.clientX, ev.clientY);
+          const repeat = rosterPermTap.key === key && now - rosterPermTap.at < 350;
+          rosterPermTap = { key, at: now };
+          if (repeat) return;
+          if (enemyPerm) destroyRosterPerm(e, pid, stats);
+          showPermInfo(e, pid, enemyPerm ? stats : null, ev.clientX, ev.clientY);
         });
       }
       if (collapsed) {
@@ -1861,6 +1919,8 @@ function renderRoster() {
       // Skill cards inside this row shouldn't toggle the log filter when the
       // user is reading one — only the empty region / name counts.
       if (ev.target.closest('.skill-card') || ev.target.closest('.perm-toggle')) return;
+      const tempEl = ev.target.closest('[data-temp]');
+      if (tempEl) { ev.stopPropagation(); if (isEnemyRow) destroyRosterPerm(e, tempEl.dataset.temp, [tempEl.dataset.tempStat].filter(Boolean), `${tempEl.dataset.tempStat} Fortress bonus`); return; }
       // The portrait: centre the map on that unit (my own = follow my hero again) — user 2026-12-01.
       if (ev.target.closest('.thumb')) {
         if (mine) rendererRef?.recentre();
@@ -2559,7 +2619,7 @@ function tradeMarkShow(peerId, mark) {
   seen[peerId] = mark.at;
   if (Math.abs(Date.now() - Number(mark.at || 0)) > 60_000) return;   // an old mark in a snapshot is no news
   const kind = ['pending', 'done', 'returned', 'cancelled'].includes(mark.s) ? mark.s : 'pending';
-  (state.ui.tradeMarks ||= {})[peerId] = { text: cleanSayUI(mark.t, 70), kind, startAt: performance.now(), duration: TRADE_MARK_MS };
+  (state.ui.tradeMarks ||= {})[peerId] = { text: cleanSayUI(mark.t, 120), kind, startAt: performance.now(), duration: TRADE_MARK_MS };
   rendererRef?.render?.();
 }
 function tradeMarksFrom(list) {
@@ -2723,7 +2783,7 @@ function myPermCards() {
   return myPermanents().filter(id => !id.startsWith('class_')).map(id => ({
     id, name: id.replace(/^(skill|effect)_/, '').replace(/_/g, ' '), die: power[id] || 0, every: every.has(id),
     action: fxUi(id).perm_action === 'aura' && every.has(id) ? 'aura' : fxUi(id).perm_action === 'bonus' ? 'bonus'
-      : fxUi(id).perm_action === 'bless' ? 'bless' : fxUi(id).possess && state.possessMode === 'phylactery' ? 'phylactery' : null,
+      : fxUi(id).perm_action === 'bless' ? 'bless' : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast' : fxUi(id).possess && state.possessMode === 'phylactery' ? 'phylactery' : null,
   })).map(p => !fxUi(p.id).possess ? p : { ...p, name: state.possessMode === 'phylactery' ? 'phylactery' : 'possess' });
 }
 // Possess (user ruling 2026-11-17): what the Possess permanent holds — the creature I play, or the Phylactery's aim.
@@ -2750,6 +2810,7 @@ function permShortcutsForIds(permIds, entity) {
     const action = fxUi(id).perm_action === 'aura' && every.has(id) ? 'aura'
       : fxUi(id).perm_action === 'bonus' ? 'bonus'
       : fxUi(id).perm_action === 'bless' ? 'bless'
+      : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast'
       : fxUi(id).possess && (entity?.possess_mode || (entity?.peer_id === state.myPeerId ? state.possessMode : null)) === 'phylactery' ? 'phylactery'
       : null;
     const key = action && ki < PERM_SHORTCUT_KEYS.length ? PERM_SHORTCUT_KEYS[ki++] : null;
@@ -2770,7 +2831,9 @@ function showPermInfo(e, pid, enemyStats, clientX, clientY) {
   if (enemyStats?.length) {
     const me = state.entities.find(p => p.peer_id === state.myPeerId);
     const best = bestStatOf(me, enemyStats);
-    lines.push(`Double-tap it to emit your ${best} (${myStatOf(me, best)}, your best of ${enemyStats.join(' / ')}) at it — ${e.name} must stand next to your hero.`);
+    const aimed = state.destroy?.perm === pid && state.destroy?.owner === e.peer_id;
+    lines.push(aimed ? `⚒ Aimed: your ${best} (${myStatOf(me, best)}) is emitted at it this action — a roll of ${power ?? '?'} or more destroys it. Tap it again to withdraw.`
+      : `Tap it to emit your ${best} (${myStatOf(me, best)}, your best of ${enemyStats.join(' / ')}) at it — ${e.name} must stand next to your hero.`);
   }
   const elems = info?.elementCost?.length ? ` · ${elemGlyphsOf(info.elementCost)}` : '';
   showObjectCard({ label: name, kind: `${cls ? 'class' : 'permanent'} of ${e.peer_id === state.myPeerId ? 'you' : e.name}${elems}`, path: info?.iconPath || cls?.iconPath || '',
@@ -2778,8 +2841,8 @@ function showPermInfo(e, pid, enemyStats, clientX, clientY) {
 }
 const myStatOf = (me, k) => Number(me?.[`stat_${k}`] ?? me?.stats?.[k]) || 0;
 const bestStatOf = (me, stats) => stats.slice().sort((a, b) => myStatOf(me, b) - myStatOf(me, a))[0];
-function destroyRosterPerm(e, pid, stats) {
-  const nm = pid.replace(/^(skill|effect)_/, '').replace(/_/g, ' ');
+function destroyRosterPerm(e, pid, stats, name = null) {
+  const nm = name || pid.replace(/^(skill|effect)_/, '').replace(/_/g, ' ');
   if (state.locked || !stats.length) { if (!stats.length) logUI(`⚒ ${e.name}'s ${nm} has no element a stat can answer (Rule 24)`, 'phase'); return; }
   const me = state.entities.find(p => p.peer_id === state.myPeerId);
   if (!me || !Number.isInteger(me.tile_q) || !Number.isInteger(e.tile_q) || hexDistanceQR({ q: me.tile_q, r: me.tile_r }, { q: e.tile_q, r: e.tile_r }) > 1) {
@@ -2787,10 +2850,12 @@ function destroyRosterPerm(e, pid, stats) {
     return;
   }
   const best = bestStatOf(me, stats);
-  uilog('destroy-perm', { detail: `${e.peer_id} ${pid} via ${best}` });
-  send({ kind: 'destroy', stat: best });
-  cancelPathJourney('manual pick');
-  logUI(`⚒ emit ${best} at ${e.name}'s ${nm}`, 'phase');
+  const off = state.destroy?.perm === pid && state.destroy?.owner === e.peer_id && state.destroy?.stat === best;
+  uilog('destroy-perm', { detail: `${e.peer_id} ${pid} via ${best}${off ? ' (withdrawn)' : ''}` });
+  send({ kind: 'destroy', stat: best, perm: pid, owner: e.peer_id });
+  state.destroy = off ? null : { stat: best, perm: pid, owner: e.peer_id };   // optimistic; the next hand msg is the truth
+  if (!off) cancelPathJourney('manual pick');
+  logUI(off ? `⚒ emission at ${e.name}'s ${nm} withdrawn` : `⚒ emit ${best} at ${e.name}'s ${nm} (Rule 24 point-buy against its power)`, 'phase');
 }
 
 // The permanents' strip tooltips: the definitions' ui.perm_help (F8, via fxUi).
@@ -2837,16 +2902,18 @@ function renderPerms() {
   const html = classHtml + perms.map((p, k) => {
     const plans = state.bonus?.plans || [];
     const key = p.action ? KEYS[ki++] : null;
-    const blessed = (state.channels || []).find(ch => fxUi(ch.holder).perm_action === 'bless');
+    const blessed = (state.channels || []).find(ch => ch.holder === p.id && fxUi(ch.holder).perm_action === 'bless');
+    const permCasting = !!p.action && state.permCast === p.id;   // 2026-12-05: its held card is being cast
     // Haste (user ruling 2026-11-12): once per turn — grey from the moment its bonus round is committed until the next turn.
     const hasteSpent = p.action === 'bonus' && !state.bonus?.balefire && (!!state.bonus?.haste_spent || (plans.length > 0 && !state.bonusMode));
-    const active = (p.action === 'aura' && state.withAura) || (p.action === 'bonus' && !hasteSpent && (state.bonusMode || plans.length > 0)) || (p.action === 'bless' && state.blessMode) || (p.action === 'phylactery' && !!state.queuedPhylactery);
+    const active = (p.action === 'aura' && state.withAura) || (p.action === 'bonus' && !hasteSpent && (state.bonusMode || plans.length > 0)) || (p.action === 'bless' && state.blessMode) || permCasting || (p.action === 'phylactery' && !!state.queuedPhylactery);
     // Phylactery with nothing to shatter in reach: greyed, the click does nothing (user ruling 2026-11-17).
     const phylInactive = p.action === 'phylactery' && !state.queuedPhylactery && !state.phylacteryTarget;
     const hint = p.action === 'aura' ? `Aura ∀ — cast the queued effect on everyone within 10 hexes; the Aura is spent (key ${key || '·'})`
       : p.action === 'bonus' ? `Bonus rounds (${state.bonus?.max || 0}) — pick an action, skills and an effect, Space commits each; they resolve first, alone, against everyone's Empty Posture; then pick your normal action (key ${key || '·'})`
       : fxUi(p.id).summon ? `${p.name} (6) — holds ${mySummoned().map(x => x.name).join(', ') || 'your creature / ward'}; an enemy needs a 6 to destroy it, then the creature vanishes and its card goes to your archive`
-      : p.action === 'bless' ? `${fxUi(p.id).perm_help || p.name} — holds ${blessed?.name || 'nothing'} (key ${key || '·'})`
+      : p.action === 'bless' ? `${fxUi(p.id).perm_help || p.name} — holds ${blessed?.name || 'nothing'}${blessed ? ': click to cast it from here (its card stays); click again to cancel and pick another card' : ': click, then an effect card in hand'} (key ${key || '·'})`
+      : p.action === 'cast' ? `${fxUi(p.id).perm_help || p.name} — click to cast ${p.name} from it (the permanent stays) (key ${key || '·'})`
       : fxUi(p.id).perm_help ? `${fxUi(p.id).perm_help}${key ? ` (key ${key})` : ''}` : '';
     // Every permanent's hover / tap shows its card's full rule first, then what the holder does with it (2026-11-28:
     // Barricade / Force Shield showed only their name, Aura only its key hint).
@@ -2861,7 +2928,8 @@ function renderPerms() {
       : /trap/i.test(p.id) ? 'No trap under it. To lay one: queue the Traps Mastery card, then click a second effect card in your hand — it rides on the cast and becomes the trap.' : '';
     const title = [`${p.name}${rule ? ` — ${rule}` : ''}`, hint && hint !== rule ? `▸ ${hint}` : '', phylWhy ? `▸ ${phylWhy}` : '', trapHow ? `▸ ${trapHow}` : ''].filter(Boolean).join('\n');
     const cd = hasteSpent ? (plans.length ? `⚡ ${plans.map(b => b.action).join('▸')} ✓` : '⚡ next turn') : p.action === 'bonus' && plans.length ? `⚡ ${plans.map(b => b.action).join('▸')}` : p.action === 'bonus' && state.bonusMode ? `⚡ pick ${plans.length + 1}/${state.bonus?.max || 1}`
-      : p.action === 'bless' ? (state.blessMode ? '📎 pick a card' : blessed ? `📎 ${blessed.name}` : 'empty')
+      : p.action === 'bless' ? (permCasting ? `✨ ${blessed?.name || 'cast'}` : state.blessMode ? '📎 pick a card' : blessed ? `📎 ${blessed.name}` : 'empty')
+      : p.action === 'cast' ? (permCasting ? '✨ casting' : '✨ cast')
       : fxUi(p.id).possess ? possessPermLine()
       : trapLine ? `${trapLine}${p.die ? ` ⚄${p.die}` : ''}`
       : p.die ? `⚄${p.die}` : 'perm';
@@ -2893,6 +2961,15 @@ function classStatsLine(classId, colours = null) {
 // My class card clicked: the ability goes out with this action (toggle). Card-attach classes need the hand card first.
 // Clicking / tapping any unit plays its mapped sounds — the next voice line on every tap (select → ready → order, else
 // spawn / fx), per unit (sprites.js voice; media only, user 2026-11-25).
+// A skill's / cast's sound is heard only within HEAR_RADIUS hexes of my unit (user 2026-12-05). No unit of mine on the
+// map (spectating, dead) → heard as before.
+const HEAR_RADIUS = 5;
+function inEarshot(q, r) {
+  const me = state.entities.find(e => e.peer_id === driverId());
+  const t = me && Number.isInteger(me.tile_q) && Number.isInteger(me.tile_r) && (me.life ?? 1) > 0 ? { q: me.tile_q, r: me.tile_r } : null;
+  if (!t || !Number.isInteger(q) || !Number.isInteger(r)) return true;
+  return hexDistance({ q, r }, t) <= HEAR_RADIUS;
+}
 function playUnitSound(p) {
   return sounds.voice(resOf(p), { key: p.peer_id || '' });
 }
@@ -2977,9 +3054,26 @@ function clickPermanent(k) {
     renderDeck();
   }
   if (p.action === 'bless') {
-    // Blessing held: the next effect card clicked in hand replaces the one under it.
-    state.blessMode = !state.blessMode;
-    logUI(state.blessMode ? '📎 Blessing: click an effect card in hand — it replaces the one under the Blessing (old card discarded)' : 'blessing pick cancelled', 'phase');
+    // 2026-12-05 (user): a Blessing holding an effect casts it on a click (its card stays under it); a second click
+    // cancels that and picks another card (the next effect card clicked in hand replaces it); empty → the pick.
+    const blessed = (state.channels || []).find(ch => ch.holder === p.id);
+    if (state.permCast === p.id) {
+      send({ kind: 'perm_cast', holder: p.id }); state.blessMode = true;
+      logUI('📎 Blessing: click an effect card in hand — it goes under the Blessing (the old card is discarded); click the Blessing again to cancel', 'phase');
+    } else if (state.blessMode || !blessed) {
+      state.blessMode = !state.blessMode;
+      logUI(state.blessMode ? '📎 Blessing: click an effect card in hand — it goes under the Blessing (the old card is discarded)' : 'blessing pick cancelled', 'phase');
+    } else {
+      send({ kind: 'perm_cast', holder: p.id }); clearQueuePick();
+      logUI(`✨ casting ${blessed.name} from the Blessing — Posture / Empty Posture emits it`, 'phase');
+    }
+    renderDeck(); renderPerms();
+  }
+  if (p.action === 'cast') {
+    // Confusion ∀ (user 2026-12-05): cast its effect from the permanent without losing it (toggle).
+    send({ kind: 'perm_cast', holder: p.id });
+    if (state.permCast !== p.id) clearQueuePick();
+    logUI(state.permCast === p.id ? 'cast from the permanent cancelled' : `✨ casting ${p.name} from its permanent — Posture / Empty Posture emits it`, 'phase');
     renderDeck(); renderPerms();
   }
   if (p.action === 'phylactery') {
@@ -3035,6 +3129,17 @@ const inBonusPlan = (card) => {
 const sanctuaryPerm = () => myPermanents().find(p => skUi(p).rest_keeps?.includes('EP')) || null;
 const inSanctuary = () => !!sanctuaryPerm();
 
+// Smith charges (user 2026-12-05): no charge is spent by a default pick while nothing threatens me — THREAT_AREA as
+// peer.mjs (a hostile unit within 2 hexes: another side, or a villager hostile to me; never a neutral villager).
+const THREAT_AREA_UI = 2;
+function chargesHeld() { return Object.values(state.charges || {}).some(c => c && c.n > 0 && !c.broken); }
+function threatNear() {
+  const me = state.entities.find(p => p.peer_id === driverId());
+  if (!me || !Number.isInteger(me.tile_q)) return true;   // unknown: keep the old default
+  return state.entities.some(e => e.peer_id !== me.peer_id && (e.life ?? 0) > 0 && Number.isInteger(e.tile_q) && !hiddenFromMe(e)
+    && (e.npc_id ? String(e.hostile_to_csv || '').split(',').includes(state.myPeerId) : !sameSide(e))
+    && hexDistance(me, e) <= THREAT_AREA_UI);
+}
 function autoselectFirstHandCard() {
   // Rule-of-thumb UX: default the queue to the first hand card so the auto-
   // commit at timer-0 picks something sensible when the player doesn't act.
@@ -3047,7 +3152,13 @@ function autoselectFirstHandCard() {
     state.queued = ['EMPTY']; state.target = null;
     logUI('Sanctuary: resting in Empty Posture — nothing can hurt you; picking any action or skill leaves it', 'phase');
   }
-  else if (firstIdx >= 0) state.queued = [firstIdx];
+  else if (firstIdx >= 0 && chargesHeld() && !threatNear()) {
+    // charged and nothing near: Empty Posture, so standing / waiting never burns a charge
+    state.queued = ['EMPTY']; state.target = null;
+    if (!state.ui._chgIdleSaid) logUI('⚒ charged gear: resting in Empty Posture until an enemy comes within 2 hexes — pick a card yourself to spend a charge', 'phase');
+    state.ui._chgIdleSaid = true;
+  }
+  else if (firstIdx >= 0) { state.queued = [firstIdx]; state.ui._chgIdleSaid = false; }
   else state.queued = ['EMPTY'];
   state.queuedSkills = [];
   state.queuedExtra = null;
@@ -3349,6 +3460,7 @@ function connect() {
         if (typeof m.deck_min === 'number') state.deckMin = m.deck_min;
         if (typeof m.circulating === 'number') state.circulating = m.circulating;
         if (m.notice) logUI(m.notice, 'phase');
+        if (typeof m.loot_notice === 'string') floatOverMe(cleanSayUI(m.loot_short || m.loot_notice, 120), m.loot_ok !== false, '', cleanSayUI(m.loot_notice, 160));   // 2026-12-05 loot
         // Profile moments (card won / lost on a kill, a teammate's gate) also get a banner over the map.
         // Hidden building / dungeon traps too: they hurt without a killer, so the banner is the only clue.
         const trapNotice = /^⚠ (A hidden trap|You explore the dungeon)/u.test(m.notice || '');
@@ -3389,6 +3501,7 @@ function connect() {
         if (m.phylactery_target !== undefined) state.phylacteryTarget = m.phylactery_target || null;
         if (Array.isArray(m.channels)) state.channels = m.channels;
         if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
+        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 4).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
         if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;
         if (m.banned && typeof m.banned === 'object') state.banned = m.banned;   // 2026-11-30: codes my charged items forbid this action   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
         if (Array.isArray(m.sensed_traps)) {
@@ -3396,7 +3509,7 @@ function connect() {
           for (const t of m.sensed_traps) if (!seen.has(`${t.by}:${t.q},${t.r}:${t.effect_id}`)) showPeek(`Super Sense: a ${t.name} trap (${t.elements.map(e => e.replace('elem_', '')).join('+')}) lies at (${t.q},${t.r}), laid by ${t.by_name} — it ${t.trigger === 'enter' ? 'springs on whoever steps in' : 'springs when its owner is targeted'}.`);
           state.sensedTraps = m.sensed_traps;
         }
-        if (state.queuedEffect === null) { state.blessMode = false; }
+        if (m.perm_cast !== undefined) state.permCast = m.perm_cast || null;   // 2026-12-05: the permanent whose held card I cast
         renderPerms(); renderRoster();
         // Combo marker + auto-pick (user ruling 2026-11-05): after the hand
         // settles, redraw the slot pips and, if the combo is armed with no
@@ -3433,7 +3546,7 @@ function connect() {
         // AI skirmish (game/llm-brain.mjs): a unit's line rides on its reveal → a speech balloon over it (renderer.js
         // drawSpeech) and a log line. Once per (turn, action, unit): my own reveal and the mesh echo carry the same line.
         if (env.type === 'evt_action_reveal' && typeof env.payload?.say === 'string') {
-          const text = cleanSayUI(env.payload.say, 90);
+          const text = cleanSayUI(env.payload.say, 160);
           const key = `${env.turn}:${env.round}:${env.actor_peer_id}`;
           state._saidKeys ||= new Set();
           if (text && !state._saidKeys.has(key)) {
@@ -3607,7 +3720,9 @@ function connect() {
             for (const id of a.skills || []) if (!skUi(id).trance) icons.push({ skill: id });
             // Each revealed skill plays its mapped WBC3 fx sound (data/skills.json
             // resources.sounds.fx) — one shot per skill, the bank throttles repeats.
-            for (const id of a.skills || []) sounds.play(resourcesFor(id), 'fx', { volume: 0.55 });
+            // Only within HEAR_RADIUS of my unit (user 2026-12-05): a skill farther off is seen, not heard.
+            const heard = inEarshot(fromQ, fromR);
+            if (heard) for (const id of a.skills || []) sounds.play(resourcesFor(id), 'fx', { volume: 0.55 });
             for (const e of a.effects || []) icons.push({ effect: e.effect_id, glyph: `✺${elemGlyphs(e.elements)}` });
             const startAt = at0;
             // A cast that completed (the "✓ cast" pill, user 2026-11-28): its WBC3 strip (resources.sprites.effect) plays
@@ -3618,7 +3733,15 @@ function connect() {
               const bq = hasAim ? a.target_q : fromQ, br = hasAim ? a.target_r : fromR;
               const burstAt = startAt + 450;
               (state.ui.castBursts ||= []).push({ effect_id: cs.effect_id, q: bq, r: br, startAt: burstAt, duration: 1600 });
-              if (res) {
+              // …and over every unit / hex it affected (user 2026-12-05): the hexes the peer listed, plus for an area
+              // effect every hex within its radius of the caster (Blizzard: the adjacent ring; Meteor Shower: 10).
+              const extra = new Map((a.fx_hexes || []).filter(h => Array.isArray(h) && Number.isInteger(h[0]) && Number.isInteger(h[1])).map(h => [`${h[0]},${h[1]}`, h]));
+              const R = Math.min(12, Number(a.fx_area?.radius) || 0);
+              for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) if (dq || dr) extra.set(`${fromQ + dq},${fromR + dr}`, [fromQ + dq, fromR + dr]);
+              extra.delete(`${bq},${br}`);
+              if (R) extra.delete(`${fromQ},${fromR}`);
+              for (const [q, r] of extra.values()) state.ui.castBursts.push({ effect_id: cs.effect_id, q, r, startAt: burstAt + ((q * 7 + r * 13) & 7) * 40, duration: 1400, small: true });
+              if (res && heard) {
                 const lag = Math.max(0, burstAt - performance.now());
                 const spell = !!res.sounds?.spell?.length;
                 setTimeout(() => sounds.play(res, spell ? 'spell' : 'fx', { volume: 0.6 }), lag);
@@ -3873,7 +3996,7 @@ function maybeBanter(sight) {
 function playBanter(lines) {
   const b = (state.ui.banter ||= { heard: new Set(), askedAt: 0, playingUntil: 0 });
   const ok = (Array.isArray(lines) ? lines : []).filter(l => typeof l?.peer_id === 'string')
-    .map(l => ({ id: l.peer_id, text: cleanSayUI(l.text, 90) })).filter(l => l.text).slice(0, 8);
+    .map(l => ({ id: l.peer_id, text: cleanSayUI(l.text, 160) })).filter(l => l.text).slice(0, 8);
   if (!ok.length) return;
   let at = 0;
   for (const l of ok) {

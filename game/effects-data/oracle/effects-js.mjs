@@ -82,16 +82,16 @@ export const EFFECT_RULES_JS = {
   effect_mind_blast:    { damage: 'pointbuy', scope: 'target', selfDamageEqual: true, tileTarget: true, surgery: 'switch' },   // with a tile chosen: swap everything on my tile with everything on it
   effect_drain:         { damage: 'pointbuy', scope: 'target', healDealt: true },
   effect_meteor_shower: { damage: 'pointbuy', scope: 'everyone', range: 10 },   // every unit within 10 hexes — me, allies, enemies
-  effect_blizzard:      { damage: 'pointbuy', scope: 'all_enemies', zone: 'no_damage', ignoresZones: true },   // its damage passes the no-damage zones (its own too)
+  effect_blizzard:      { damage: 'pointbuy', scope: 'all_enemies', zone: 'no_damage', ignoresZones: true, everyZone: { radius: 5, aura: 8 } },   // ∀: one zone of radius 5 (Aura holder: 8)   // its damage passes the no-damage zones (its own too)
   effect_ice_blast:     { damage: 'pointbuy', scope: 'target', selfTileTokens: ['elem_water', 'elem_fire'], selfShieldTokens: ['elem_water'] },
-  effect_dark_matter:   { damage: 'pointbuy', scope: 'target', selfShieldTokens: ['elem_space', 'elem_fire'] },
+  effect_dark_matter:   { damage: 'pointbuy', scope: 'target', selfShieldTokens: ['elem_space', 'elem_fire'], everyGather: true },   // ∀ (2026-12-05): walls / buildings 5–10 away come within 5 (cast.gather)
   // stat tokens
-  effect_aging:          { scope: 'target', statPenalty: ['elem_time', 'elem_souls'], altFeature: true },   // nobody in reach → a random building / artefact on a free tile within 2
+  effect_aging:          { scope: 'target', statPenalty: ['elem_time', 'elem_souls'], everyFeatureTrap: 10 },   // ∀ (2026-12-05): a Library card trap on a building within 10   // nobody in reach → a random building / artefact on a free tile within 2
   effect_combustion:     { scope: 'target', statPenalty: ['elem_harmony'], permanent: true, channel: { stop: 'break' } },
-  effect_mutate:         { scope: 'self_or_enemy', swapTokens: true },   // on me: best for me; on an enemy: worst for them
-  effect_nature_embrace: { scope: 'self', swapTokens: true },
+  effect_mutate:         { scope: 'self_or_enemy', swapTokens: true, statBonusBest: true },   // on me: best for me; on an enemy: worst for them
+  effect_nature_embrace: { scope: 'self', swapTokens: true, statBonusBest: true },
   effect_potion_brew:    { scope: 'self_or_ally', statBonus: ['elem_vitality'] },
-  effect_artifice:       { scope: 'self', statBonus: ['elem_earth'], tileTarget: true, altTileToken: true },   // with a tile (mine / adjacent): an element bonus token there instead
+  effect_artifice:       { scope: 'self', statBonus: ['elem_earth'], tileTarget: true, altTileToken: true, statBonusBest: true },   // with a tile (mine / adjacent): an element bonus token there instead
   // locks
   effect_fossilization: { scope: 'target', lockRestOfTurn: true, selfTileTokens: ['elem_earth'], selfShieldTokens: ['elem_earth'], tileTokenChoice: ['elem_earth', 'elem_vitality'], tokenRetryKeeps: true },
   effect_oblivion:      { scope: 'target', lockRestOfTurn: true, lockNextTurn: true, permanent: true, permTurns: 1, lockWhileStanding: true },  // the lock holds while the caster's permanent stands
@@ -117,12 +117,12 @@ export const EFFECT_RULES_JS = {
   // traps (Rule 2/4): the card waits under me; the owner holds the fired perm-traps (Sleep, Confusion) at fixed power 6
   effect_traps_mastery:  { permanent: true, trapAttach: true, fixedPower: 6 },
   effect_sleep:          { trap: { trigger: 'enter', mode: 'perm' }, fixedPower: 6 },       // afflicted enemy cannot cast while in contact with me
-  effect_confusion:      { trap: { trigger: 'enter', mode: 'perm' }, fixedPower: 6 },       // afflicted enemy can only Empty Posture
+  effect_confusion:      { trap: { trigger: 'enter', mode: 'perm' }, fixedPower: 6, everyCastFrom: true },       // afflicted enemy can only Empty Posture
   // relocation
   effect_teleportation:  { teleportSelf: true, tileTarget: true, everyInstant: true },
   effect_banish:         { scope: 'target', banish: true },                       // beat the target's World (Space, Souls) → 20 hexes away
   // map surgery / meta permanents (user spec 2026-10-29)
-  effect_creation:       { obstacle: true, tileTarget: true, naturalKind: 'ward' },                    // an Earth obstacle (5 hp) on an adjacent free tile; enemies may not pass
+  effect_creation:       { obstacle: true, tileTarget: true, naturalKind: 'ward', everyQuarry: true },  // three Earth obstacles (5 hp) in front of me; enemies may not pass; ∀: a Stone Quarry (peer.mjs)
   effect_delay_time:     { permanent: true },                                     // adjacent enemies lose their last action per holder (peer.mjs planning)
   effect_empower:        { permanent: true },                                     // spent to emit two elements of one cast in one action (peer.mjs planning)
   effect_spirit_link:    { permanent: true, spiritLink: true, naturalKind: 'link' },                   // an ally's stat is added to mine while it stands (∀: all four)
@@ -240,10 +240,11 @@ export function resolveEffectJs(ctx, cast) {
   if (aura && (rule.scope === 'self' || rule.scope === 'self_or_ally')) {
     recipients = [...new Set([...recipients, ...ctx.peers().filter(id => id !== me && alive(id) && !ctx.enemyOf(me, id) && ctx.dist(me, id) <= 1)])].sort();
   }
-  // Aura ∀ (Rule 23): this cast reaches everyone it could concern within 10 hexes.
+  // Aura ∀ (Rule 23; 2026-12-05: 3 hexes): this cast reaches everyone it could concern within 3 hexes — the enemies for a
+  // harmful cast, me and my allies for a buff.
   if (cast.aura) {
-    if (['target', 'all_enemies', 'all_adjacent', 'all_seen', 'self_or_enemy'].includes(rule.scope)) recipients = enemiesWithin(10);
-    else if (rule.scope === 'self' || rule.scope === 'self_or_ally') recipients = ctx.peers().filter(id => alive(id) && (id === me || visible(id)) && ctx.dist(me, id) <= 10).sort();
+    if (['target', 'all_enemies', 'all_adjacent', 'all_seen', 'self_or_enemy'].includes(rule.scope)) recipients = enemiesWithin(3);
+    else if (rule.scope === 'self' || rule.scope === 'self_or_ally') recipients = ctx.peers().filter(id => alive(id) && (id === me || (visible(id) && !ctx.enemyOf(me, id))) && ctx.dist(me, id) <= 3).sort();
   }
 
   // Stat buy (Summoning): every emission banks my stat for the element (Souls →
@@ -392,6 +393,12 @@ export function resolveEffectJs(ctx, cast) {
   }
   if (rule.surgery === 'awake' && !surgeryDone && out.status === 'done') { out.status = 'fizzled'; out.notes.push('awake needs a free tile within 3'); }
   // Damage legs (raw sums; the resolver applies Force Shield / tokens / rounding).
+  // Dark Matter ∀ (2026-12-05): the resolver's gather list (game/awake.mjs gatherPlan → cast.gather), relocated as is.
+  const gathered = !!(cast.every && rule.everyGather && Array.isArray(cast.gather) && cast.gather.length);
+  if (gathered) {
+    for (const g of cast.gather) out.relocations.push(g);
+    out.notes.push(`∀ dark matter gathers ${cast.gather.length} walls / buildings within 5`);
+  }
   if (rule.damage && !surgeryDone && !out.pulls.length && !(rule.pullToken && out.notes.some(n => n.startsWith('pull failed')))) {
     const healAlly = rule.healIfNoTarget && declared && declared !== me && alive(declared) && !ctx.enemyOf(me, declared) && ctx.dist(me, declared) <= 1 ? declared : null;
     if (healAlly) recipients = [];
@@ -412,7 +419,7 @@ export function resolveEffectJs(ctx, cast) {
         out.traps.push({ by: me, q: pick.q, r: pick.r, effect_id: card.effect_id, elements: [...card.elements], card_id: card.card_id || null, library: !card.card_id, power: TRAP_POWER, trigger: 'enter', mode: 'damage', holder: null });
         out.notes.push(`trap ${card.effect_id} laid at (${pick.q},${pick.r})`);
       }
-    } else if (!recipients.length && !rule.trap && !rule.completesWithoutTarget) {
+    } else if (!recipients.length && !rule.trap && !rule.completesWithoutTarget && !gathered) {
       out.status = 'fizzled'; out.notes.push('nobody in reach');
     } else if (!recipients.length) out.notes.push(rule.trap ? 'nobody in reach — the trap is set' : 'nobody in reach — the cast still completes');
     for (const defId of recipients) {
@@ -447,6 +454,22 @@ export function resolveEffectJs(ctx, cast) {
     }
   }
   if (rule.statPenalty) {
+    // Aging ∀ (2026-12-05): a random Library card becomes an enter trap on a building (a world feature) within N.
+    let ftLaid = false;
+    if (cast.every && rule.everyFeatureTrap) {
+      const d = rule.everyFeatureTrap;
+      const free = (ctx.freeTilesWithin ? ctx.freeTilesWithin(myTile.q, myTile.r, d) : []).filter(t => !(t.q === myTile.q && t.r === myTile.r) && (ctx.tileTokensAt ? ctx.tileTokensAt(t.q, t.r) : []).some(tk => tk.item));
+      const lib = ctx.library ? ctx.library() : [];
+      if (!free.length) out.notes.push(`∀: no building within ${d} for a trap`);
+      else if (!lib.length) out.notes.push('∀: no library card for a trap');
+      else {
+        const card = lib[parseInt(ctx.sha(seed('ftcard')).slice(0, 8), 16) % lib.length];
+        const pick = free[parseInt(ctx.sha(seed('fttile')).slice(0, 8), 16) % free.length];
+        out.traps.push({ by: me, q: pick.q, r: pick.r, effect_id: card.effect_id, elements: [...card.elements], card_id: null, library: true, power: TRAP_POWER, trigger: 'enter', mode: 'damage', holder: null });
+        ftLaid = true;
+        out.notes.push(`∀ trap ${card.effect_id} laid on a building at (${pick.q},${pick.r})`);
+      }
+    }
     if (!recipients.length && rule.altFeature) {
       // Ageing alt (user spec 2026-10-29): nobody in reach → a random building / artefact on a free tile within 2.
       const free = (ctx.freeTilesWithin ? ctx.freeTilesWithin(myTile.q, myTile.r, 2) : []).filter(t => !ctx.tileTokensAt || !ctx.tileTokensAt(t.q, t.r).some(tk => tk.item));
@@ -458,7 +481,7 @@ export function resolveEffectJs(ctx, cast) {
         out.tokens.push({ kind: 'bonus', elem: f.elem, value: f.value, q: t.q, r: t.r, item: f.item });
         out.notes.push(`${f.item} rises at (${t.q},${t.r})`);
       }
-    } else if (!recipients.length) { out.status = 'fizzled'; out.notes.push('nobody in reach'); }
+    } else if (!recipients.length && !ftLaid) { out.status = 'fizzled'; out.notes.push('nobody in reach'); }
     for (const defId of recipients) for (const el of rule.statPenalty) {
       const v = buy(myStat(el), `pen:${el}:${defId}`);
       if (v > 0) out.statTokens.push({ on: defId, stat: ctx.elemStat(el), elem: el, value: -v, effect_id: cast.effect_id });
@@ -511,7 +534,8 @@ export function resolveEffectJs(ctx, cast) {
     if (v > 0) out.tokens.push({ kind, elem: el, value: v, q: myTile.q, r: myTile.r });
   });
   if (keepTok && tokFailed) out.kept = newKept;
-  if (rule.zone === 'no_damage') {
+  if (rule.zone === 'no_damage' && cast.every && rule.everyZone) out.zones.push({ q: myTile.q, r: myTile.r, rad: aura ? rule.everyZone.aura : rule.everyZone.radius });   // Blizzard ∀ (2026-12-05)
+  else if (rule.zone === 'no_damage') {
     out.zones.push({ q: myTile.q, r: myTile.r });
     for (const n of ctx.neighbours(myTile.q, myTile.r)) out.zones.push({ q: n.q, r: n.r });
   }
@@ -556,8 +580,9 @@ export function resolveEffectJs(ctx, cast) {
       const gap = elems.reduce((s, el) => s + Math.max(0, myStat(el) - ctx.statFor(tgt, el)), 0);
       if (gap <= 0) { out.status = 'fizzled'; out.notes.push(`${tgt} holds (World ${ctx.statFor(tgt, elems[0])} ≥ mine ${myStat(elems[0])})`); }
       else {
-        const all = ctx.freeTilesWithin ? ctx.freeTilesWithin(myTile.q, myTile.r, 24) : [];
-        const far = all.filter(t => hexDist(myTile, t) >= 18);
+        // ∀ (2026-12-05): 50 hexes away (48–50), else ~20 (18–24)
+        const all = ctx.freeTilesWithin ? ctx.freeTilesWithin(myTile.q, myTile.r, cast.every ? 50 : 24) : [];
+        const far = all.filter(t => hexDist(myTile, t) >= (cast.every ? 48 : 18));
         const pool = far.length ? far : all.slice().sort((a, b) => hexDist(myTile, b) - hexDist(myTile, a) || a.q - b.q || a.r - b.r).slice(0, 6);
         if (!pool.length) { out.status = 'fizzled'; out.notes.push('no free tile to banish to'); }
         else {
@@ -568,19 +593,23 @@ export function resolveEffectJs(ctx, cast) {
       }
     }
   }
-  // Creation: an Earth obstacle (5 hp) on the chosen adjacent free tile, else the free neighbour
-  // closest to the nearest enemy. My side walks over it; enemies must wear it down with Matter.
-  if (rule.obstacle) {
-    const nb = ctx.neighbours(myTile.q, myTile.r).filter(t => ctx.isFree(t.q, t.r));
-    let t = cast.target?.kind === 'tile' && nb.some(n => n.q === cast.target.ref.q && n.r === cast.target.ref.r) ? cast.target.ref : null;
-    if (!t && nb.length) {
+  // Creation (2026-12-05): three Earth obstacles (5 hp) in front of me — the hex I face (the clicked neighbour, else my
+  // facing, else the neighbour nearest my closest enemy, else the first) and the two beside it, each one that is free.
+  // My side walks over them; enemies must wear them down with Matter. ∀: no walls — a Stone Quarry (peer.mjs).
+  if (rule.obstacle && cast.every && rule.everyQuarry) out.notes.push('∀ a Stone Quarry rises in front of me');
+  else if (rule.obstacle) {
+    const all = ctx.neighbours(myTile.q, myTile.r);
+    const hd = (a, b) => Math.max(Math.abs(a.q - b.q), Math.abs(a.r - b.r), Math.abs((a.q + a.r) - (b.q + b.r)));
+    let c = cast.target?.kind === 'tile' ? all.find(n => n.q === cast.target.ref.q && n.r === cast.target.ref.r) : null;
+    if (!c && Number.isInteger(cast.facing?.dq) && Number.isInteger(cast.facing?.dr)) c = { q: myTile.q + cast.facing.dq, r: myTile.r + cast.facing.dr };
+    if (!c) {
       const foe = enemiesWithin(10).sort((a, b) => ctx.dist(me, a) - ctx.dist(me, b) || a.localeCompare(b))[0];
       const ft = foe ? ctx.tileOf(foe) : null;
-      const hd = (a, b) => Math.max(Math.abs(a.q - b.q), Math.abs(a.r - b.r), Math.abs((a.q + a.r) - (b.q + b.r)));
-      t = ft ? nb.slice().sort((a, b) => hd(a, ft) - hd(b, ft) || a.q - b.q || a.r - b.r)[0] : nb[0];
+      c = ft ? all.slice().sort((a, b) => hd(a, ft) - hd(b, ft) || a.q - b.q || a.r - b.r)[0] : all[0];
     }
-    if (!t) { out.status = 'fizzled'; out.notes.push('no free neighbour for the obstacle'); }
-    else out.obstacles.push({ by: me, q: t.q, r: t.r, hp: 5, elem: 'elem_earth' });
+    const walls = c ? all.filter(n => ctx.isFree(n.q, n.r) && hd(n, c) <= 1) : [];
+    if (!walls.length) { out.status = 'fizzled'; out.notes.push('no free hex in front for the walls'); }
+    else for (const w of walls) out.obstacles.push({ by: me, q: w.q, r: w.r, hp: 5, elem: 'elem_earth' });
   }
   // Spirit Link: the chosen ally's stat (cast.link = {peer_id, stat}; ∀: every stat) is added to mine while the permanent stands.
   if (rule.spiritLink) {
@@ -592,8 +621,9 @@ export function resolveEffectJs(ctx, cast) {
   // Blessing / Curse: the attached effect becomes an unbreakable channel held by this permanent
   // (it re-fires every action while Blessing stands; the attached card is held, discarded with it).
   if (rule.blessAttach) {
-    if (!cast.attach?.elements?.length) { out.status = 'fizzled'; out.notes.push('no effect attached to bless'); }
-    else out.channels.push({ on: me, effect_id: cast.attach.effect_id, target: cast.target?.kind === 'character' ? cast.target.ref : null, elements: [...cast.attach.elements], salt: cast.salt || '', stop: 'never', holder: cast.effect_id, card_id: cast.attach.card_id || null });
+    // 2026-12-05: the holder casts the held card from it (stop 'held': no tick); nothing attached → it stands empty.
+    if (!cast.attach?.elements?.length) out.notes.push('the Blessing stands empty — select an effect for it');
+    else out.channels.push({ on: me, effect_id: cast.attach.effect_id, target: cast.target?.kind === 'character' ? cast.target.ref : null, elements: [...cast.attach.elements], salt: cast.salt || '', stop: 'held', holder: cast.effect_id, card_id: cast.attach.card_id || null });
   }
   // Phantom: peer.mjs spawns a copy of me bound to this permanent.
   if (rule.phantom && out.status === 'done') out.phantom = true;
@@ -620,7 +650,10 @@ export function resolveEffectJs(ctx, cast) {
   }
   if (rule.draw) out.draw = rule.draw;
   // Traps (Rule 2/4): the card itself waits under me (Poison, Sleep, Confusion) …
-  if (rule.trap && out.status === 'done' && !cast._channel_tick) {
+  // Confusion ∀ (2026-12-05): no trap — the permanent stands, its holder casts Confusion from it (peer.mjs permCast).
+  if (rule.trap && rule.everyCastFrom && cast.every) {
+    if (out.status === 'done' && !cast._channel_tick) { out.notes.push('∀ Confusion stands as a permanent — cast it from there'); out.permanents.push({ on: me, id: cast.effect_id }); }
+  } else if (rule.trap && out.status === 'done' && !cast._channel_tick) {
     out.traps.push({ by: me, q: myTile.q, r: myTile.r, effect_id: cast.effect_id, elements: [...elems], card_id: cast.card_id || null, power: TRAP_POWER, trigger: rule.trap.trigger, mode: rule.trap.mode, holder: null });
   }
   // … or the attached card does, held by this permanent (Traps Mastery).

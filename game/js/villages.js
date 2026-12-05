@@ -22,12 +22,18 @@ export const ORIGIN_MIN = 35, ORIGIN_MAX = 55, VILLAGE_RATE = 0.75, OUTPOST_RATE
 // The engines walk out only for a war party or while the village is attacked (village-life.mjs siegeWanted, user
 // 2026-11-29) and they count inside the village cap of 20 (the lost units are recreated).
 export const LAYOUT_V2_MARK = '~v2';
-export const villageLayoutOf = (seed) => String(seed ?? '').endsWith(LAYOUT_V2_MARK) ? 2 : 1;
+// Layout 3 (user 2026-12-05: "the villages should be twice closer to each other"): NEW dimensions (seed mark ~v3) — the
+// same half-size villages as layout 2 (villageLayoutOf → 2: templates, towers, engines), on half its grid: neighbours
+// at half the distance. The spawn village keeps its ring (18–28 from the spawn). An older dimension keeps its villages.
+export const LAYOUT_V3_MARK = '~v3';
+const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
+export const villageLayoutOf = (seed) => Math.min(2, layoutMark(seed));
 const GEOM = {
   1: { cell: VILLAGE_CELL, inset: VILLAGE_INSET, apart: MIN_APART, oMin: ORIGIN_MIN, oMax: ORIGIN_MAX },
   2: { cell: 100, inset: 25, apart: 50, oMin: 18, oMax: 28 },
+  3: { cell: 50, inset: 12, apart: 25, oMin: 18, oMax: 28 },
 };
-export const villageGeometry = (seed) => GEOM[villageLayoutOf(seed)];
+export const villageGeometry = (seed) => GEOM[layoutMark(seed)];
 export const TOWER_HP = 4, TOWER_RANGE = 4;   // a wall tower: 4 HP, shoots the nearest enemy of its village within 4 once a turn
 // Tower wear (R8, user 2026-11-29): each Attack on the tower hex (a tile Attack from next to it) and each siege stone /
 // bolt that strikes it is one hit — `vtwr:q,r#<action>:<who>` { v, d: 1 } in the hitter's world edits; a mason's

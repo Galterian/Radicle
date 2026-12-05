@@ -50,6 +50,7 @@ var _slot_icon: Array[TextureRect] = []    # real skill-card icon when the slot 
 var _slot_chg: Array[PanelContainer] = []  # phase E: the charged item badge (picture + charges left), top right
 var _slot_chg_pic: Array[TextureRect] = []
 var _slot_chg_lbl: Array[Label] = []
+var _slot_chg_nm: Array[Label] = []   # 2026-12-05: the charged item's name over the action (main.js .chg-nm)
 var _lock_btn: Button
 var _class_ability_btn: Button = null
 var _log: RichTextLabel
@@ -337,7 +338,7 @@ func _ready() -> void:
 		# phase E: the Smith charge badge — anchored to the slot's top-right corner (anchors, not .position)
 		var cb := PanelContainer.new()
 		cb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-		cb.offset_left = -46; cb.offset_right = -2; cb.offset_top = 2; cb.offset_bottom = 22
+		cb.offset_left = -56; cb.offset_right = -2; cb.offset_top = 2; cb.offset_bottom = 30
 		cb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		cb.add_theme_stylebox_override("panel", _box(Color(0.04, 0.05, 0.07, 0.85)))
 		cb.visible = false
@@ -346,7 +347,7 @@ func _ready() -> void:
 		cbr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		cb.add_child(cbr)
 		var cpic := TextureRect.new()
-		cpic.custom_minimum_size = Vector2(18, 18)
+		cpic.custom_minimum_size = Vector2(26, 26)
 		cpic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		cpic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		cpic.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -355,7 +356,17 @@ func _ready() -> void:
 		clb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		cbr.add_child(clb)
 		b.add_child(cb)
-		_slot_chg.append(cb); _slot_chg_pic.append(cpic); _slot_chg_lbl.append(clb)
+		var cnm := _label("", 9, Color(0.95, 0.83, 0.55))
+		cnm.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		cnm.offset_left = 4; cnm.offset_right = -4; cnm.offset_top = 31; cnm.offset_bottom = 55
+		cnm.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		cnm.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART   # the whole name, wrapped — never cut
+		cnm.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+		cnm.add_theme_constant_override("outline_size", 3)
+		cnm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cnm.visible = false
+		b.add_child(cnm)
+		_slot_chg.append(cb); _slot_chg_pic.append(cpic); _slot_chg_lbl.append(clb); _slot_chg_nm.append(cnm)
 		# Real skill-card icon (from data/skills.json resources.sprites.icon). Hidden
 		# unless the slot carries a skill_* id and the texture loaded.
 		var si := TextureRect.new()
@@ -1298,6 +1309,10 @@ func _set_charge_badge(i: int, code: String) -> void:
 		return
 	var bd: Dictionary = ChargeBadgeScript.badge(_server_hand.get("charges", null), code)
 	_slot_chg[i].visible = not bd.is_empty()
+	if i < _slot_chg_nm.size():
+		_slot_chg_nm[i].visible = not bd.is_empty()
+		_slot_chg_nm[i].text = String(bd.get("name", ""))
+		_slot_chg_nm[i].add_theme_color_override("font_color", Color(1, 0.35, 0.35) if bool(bd.get("broken", false)) else Color(0.95, 0.83, 0.55))
 	if bd.is_empty():
 		return
 	_slot_chg_lbl[i].text = String(bd.get("text", ""))

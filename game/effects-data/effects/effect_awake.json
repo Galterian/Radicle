@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_awake",
   "name": "Awake",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -15,7 +15,7 @@
   "duration": "channel",
   "every": {
     "behaviour": "resolver",
-    "note": "∀: the permanent stays when the channel ends and lends the target's stat (peer.mjs awakeLend); channel ticks via cast._channel_tick"
+    "note": "∀ Same as the standard effect but instead \"within 2 hexes to a free hex within 3\" it will be \"within 2 hexes to a free hex at 10 hexes away on your facing direction\""
   },
   "text": "Move yourself, an ally in contact, a building or a wall token (obstacle, labyrinth wall) within 2 hexes to a free hex within 3: click the hex (the thing that gains most goes there), or click the thing (it goes to its best hex); with no click the most beneficial move. Channel: a Harmony token on your tile every action until contact with an enemy.",
   "every_text": "Permanent — combine both Awakes into one permanent — add the target's Stat to your Stat.",

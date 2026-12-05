@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_confusion",
   "name": "Confusion",
-  "version": "1.3.0",
+  "version": "1.5.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -16,7 +16,7 @@
   "duration": "trap",
   "every": {
     "behaviour": "resolver",
-    "note": "enter trap; the afflicted enemy can only Empty Posture (peer.mjs)"
+    "note": "Confusion becomes permanent with an ability and you may cast it from the permanent ability without loosing this effect."
   },
   "text": "Set as trap on your location. Target cannot perform any basic action except Empty Posture (not even Empty Move). On trap resolve: becomes Permanent with power 20 point-buy.",
   "flags": {
@@ -24,10 +24,11 @@
       "trigger": "enter",
       "mode": "perm"
     },
-    "fixedPower": 6
+    "fixedPower": 6,
+    "everyCastFrom": true
   },
   "ui": {
-    "perm_help": "Confusion (6) — the enemy who stepped onto your trap may only Empty-Posture"
+    "perm_help": "Confusion — the enemy who stepped onto your trap may only Empty-Posture. Doubled (∀): click it to cast Confusion from it (a new trap on your hex); the permanent stays"
   },
   "standing": {
     "afflicted": {
@@ -320,10 +321,54 @@
         ]
       },
       {
-        "call": [
-          "trap_self",
-          "enter",
-          "perm"
+        "if": [
+          {
+            "var": "cast.every"
+          },
+          {
+            "seq": [
+              {
+                "if": [
+                  {
+                    "and": [
+                      {
+                        "===": [
+                          {
+                            "out": "status"
+                          },
+                          "done"
+                        ]
+                      },
+                      {
+                        "!": [
+                          {
+                            "var": "cast._channel_tick"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "note": [
+                      "∀ Confusion stands as a permanent — cast it from there"
+                    ]
+                  }
+                ]
+              },
+              {
+                "call": [
+                  "land_permanent"
+                ]
+              }
+            ]
+          },
+          {
+            "call": [
+              "trap_self",
+              "enter",
+              "perm"
+            ]
+          }
         ]
       },
       {

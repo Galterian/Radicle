@@ -19,7 +19,7 @@ extends Node
 ##   radicle   — Door push status
 ##
 ## Client → server (we send via send_cmd(kind, extra)):
-##   queue, target, lock, bonus, destroy, link, elem, rebless,
+##   queue, target, lock, bonus, destroy, link, elem, rebless, perm_cast,
 ##   phylactery, class_ability, attach, discard, archive, unarchive, uilog
 
 signal connected()
@@ -222,6 +222,11 @@ func set_elem(elem: String) -> void:
 
 func rebless(card_id: String) -> void:
 	send_cmd("rebless", {"card_id": card_id})
+
+
+## Cast the effect held under a permanent (Blessing, a doubled Confusion — 2026-12-05) without spending its card; toggle.
+func perm_cast(holder: String) -> void:
+	send_cmd("perm_cast", {"holder": holder})
 
 
 func phylactery(peer_id_val: String, perm: String) -> void:

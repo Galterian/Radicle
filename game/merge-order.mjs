@@ -75,8 +75,9 @@ export function meshZones(others, action, turn, { now = Date.now(), freshMs = 20
     if (!Array.isArray(zs)) continue;
     for (const z of zs) {
       if (!z || !Number.isInteger(z.q) || !Number.isInteger(z.r) || !(Number(z.until_turn) >= turn)) continue;
-      const k = `${z.q},${z.r}`, u = Number(z.until_turn);
-      if (!byHex.has(k) || byHex.get(k).until_turn < u) byHex.set(k, { q: z.q, r: z.r, until_turn: u });
+      const rad = Number.isInteger(z.rad) && z.rad > 0 ? Math.min(12, z.rad) : 0;   // 2026-12-05: Blizzard ∀ zone radius
+      const k = `${z.q},${z.r},${rad}`, u = Number(z.until_turn);
+      if (!byHex.has(k) || byHex.get(k).until_turn < u) byHex.set(k, { q: z.q, r: z.r, ...(rad ? { rad } : {}), until_turn: u });
     }
   }
   return [...byHex.values()].sort((a, b) => a.q - b.q || a.r - b.r);

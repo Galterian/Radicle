@@ -131,6 +131,9 @@ const castVariants = (def) => {
     ['∀', { ...b, every: true }], ['aura ∀', { ...b, aura: true }], ['instant', { ...b, is_instant: true }], ['boost 9', { ...b, boost: 9 }],
     ['step 1/3', { ...b, of: 3, step: 1, kept: null }], ['step 3/3 kept', { ...b, elements: [el[0], el[0], el[0]], of: 3, step: 3, kept: [3, 4, 5] }],
     ['step 2/2 partial kept', { ...b, of: 2, step: 2, kept: [4, null].slice(0, el.length) }], ['channel tick', { ...b, _channel_tick: true }],
+    ['facing (1,-1)', { ...b, target: null, facing: { dq: 1, dr: -1 } }], ['facing (-1,1) ∀', { ...b, target: null, every: true, facing: { dq: -1, dr: 1 } }],
+    ['∀ gather', { ...b, every: true, gather: [{ kind: 'building', owner: 'world', id: 'bld:6,0', label: 'Tower', by: 'C', from: { q: 6, r: 0 }, q: 5, r: 0, via: 'dark_matter_every' }] }],
+    ['∀ gather, no target', { ...b, target: null, every: true, gather: [{ kind: 'wall', owner: 'world', id: 'lab:0,-7', label: 'Impassable Wall', by: 'C', from: { q: 0, r: -7 }, q: 0, r: -5, via: 'dark_matter_every' }] }],
     ['salt r7', { ...b, salt: 'r7' }], ['other elements', { ...b, elements: ['elem_vitality', 'elem_harmony'] }], ['no elements', { ...b, elements: [] }],
   ];
 };
@@ -178,6 +181,8 @@ function randomCase(rnd, def) {
     kept: chance(0.4) ? null : chance(0.7) ? elems.map(() => (chance(0.4) ? null : ri(1, 6))) : [ri(1, 6)],
     ...(chance(0.15) ? { boost: ri(1, 9) } : {}), ...(chance(0.3) ? { elem: chance(0.8) ? pick(JS.ALL_ELEMS) : 'bogus' } : {}),
     ...(chance(0.05) ? { _channel_tick: true } : {}),
+    ...(chance(0.4) ? { facing: pick([[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => ({ dq, dr }))) } : {}),
+    ...(chance(0.15) ? { gather: chance(0.2) ? [] : [{ kind: 'building', owner: 'world', id: 'bld:7,0', label: 'Hut', by: me, from: { q: 7, r: 0 }, q: 4, r: 0, via: 'dark_matter_every' }] } : {}),
   };
   return { w, cast };
 }

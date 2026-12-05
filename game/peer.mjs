@@ -52,7 +52,7 @@ const Gun = ENV.NOGUN === '1' ? null : (await import('gun')).default;
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import fs from 'node:fs/promises';
-import { EFFECT_RULES, EFFECT_UI, builtinEffectEntries, playableEffects, resolveEffect, roundHalfUp10, pointBuy, pointBuyPermanent, pointBuyPermanentMin, trapDamageSum, TRAP_POWER, pickBySalt, pickHandDiscards } from './effects.mjs';
+import { EFFECT_RULES, EFFECT_UI, EFFECT_AREA, builtinEffectEntries, playableEffects, resolveEffect, roundHalfUp10, pointBuy, pointBuyPermanent, pointBuyPermanentMin, trapDamageSum, TRAP_POWER, pickBySalt, pickHandDiscards } from './effects.mjs';
 import { pickAltAction, pickManipTarget, applyManipSwap, isWildMonster, prophetPick } from './contact-prims.mjs';   // phase 6: generic primitives (were class-manipulator / class-chase)
 import * as CS from './class-state.mjs';   // class isolation phase 2: the generic class-state store (snapshot class_state_json)
 import fsSync from 'node:fs';
@@ -93,11 +93,11 @@ import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // 
 import { agendaGoal, questMet } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
 import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile } from './js/village-traps.js';
-import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, riskyCodes, safePick, RISK_RANGE, forcedPass, declaredPass, smithStock, monsterLoadout, MONSTER_DEN_ITEMS, MONSTER_WILD_ITEMS, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
+import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, riskyCodes, safePick, RISK_RANGE, forcedPass, declaredPass, smithStock, monsterLoadout, MONSTER_DEN_ITEMS, MONSTER_WILD_ITEMS, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, lootRoll, lootCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
 import { villageWanderers } from './js/villages.js';   // phase D: a test game's walked-home wanderer (trapSeekerTestHome)
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
 import { tileInRing, hexWalkableAt } from './join-plan.mjs';
-import { rollDice, placeStatBonusToken, rule24Order, TILE_TOKEN_CHOICE, tokenRetryOwed } from './effects.mjs';
+import { rollDice, placeStatBonusToken, placeBestStatToken, rule24Order, TILE_TOKEN_CHOICE, tokenRetryOwed } from './effects.mjs';
 import { effectResultsOf, plannedLossResults, naturalResults } from './effect-results.mjs';
 import { monsterDeckConfig, pickThematicEffects, pickRandomEffects, monsterDeckSeed, npcCastChoice, npcStuckCard } from './monster-deck.mjs';
 import { llmConfig, aiRoleFor, systemPrompt, userPrompt, echoesOption, askThisAction, askBanter, fixSelfAddress, BANTER_MAX_UNITS } from './llm-brain.mjs';
@@ -111,7 +111,7 @@ import { trapsInRange, clericRoute, nearestBuilding, buildSite, copyMade, shrine
 if (CLASS_ENGINE !== 'data') installClassOracle(await import('./classes-data/oracle/classes-js.mjs'));
 // Skill isolation (2026-11-22): the same for the skills' JS reference hooks (skills-data/oracle, SKILL_ENGINE=js | shadow).
 if (SKILL_ENGINE !== 'data') installSkillOracle(await import('./skills-data/oracle/skills-js.mjs'));
-import { awakePlan, AWAKE_CONFIG } from './awake.mjs';
+import { awakePlan, AWAKE_CONFIG, gatherPlan, GATHER_CONFIG } from './awake.mjs';
 import { mergeLedger, ledgerUnits, ledgerFor } from './js/world-ledger.js';
 const awakeLast = new Map();   // caster → the Awake plan of its last real (non-quiet) resolution (∀ lend)
 import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallRing, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
@@ -1104,7 +1104,7 @@ const effectUiOf = (id) => {
   if (r.everyInstant) o.every_instant = true;
   if (r.hides) o.hides = true;
   if (isLinkPerm(id)) o.link = true;
-  if (r.everyWidens) o.perm_action = 'aura'; else if (r.bonusPlans) o.perm_action = 'bonus'; else if (r.blessAttach) o.perm_action = 'bless';
+  if (r.everyWidens) o.perm_action = 'aura'; else if (r.bonusPlans) o.perm_action = 'bonus'; else if (r.blessAttach) o.perm_action = 'bless'; else if (r.everyCastFrom) o.perm_action = 'cast';
   if (u.target_hint) o.target_hint = u.target_hint;
   if (u.perm_help) o.perm_help = u.perm_help;
   if (r.summon) o.summon = true;
@@ -1684,6 +1684,10 @@ const BUILDER_MAX_STANDING = Number(ENV.BUILDER_MAX_STANDING) > 0 ? Number(ENV.B
 function villageWallMade(vh, q, r) {
   const w = villageTemplate(vh.village)?.wall || {};
   return { label: `${vh.village.name} ${w.name || 'Wall'}`, path: vh.path || '', desc: `${w.text || 'The village wall.'} Mended by the village mason.`, biome: '', kind: 'wall', blocking: true, made_by: 'village_mason', village_wall: vh.village.id };
+}
+// Creation ∀ (user 2026-12-05): "just like a Stone Quarry (size 2) building" — the feature table's rock_coast quarry.
+function quarryMade() {
+  return { label: 'Stone Quarry (size 2)', path: 'assets/Sprites/Buildings/Neutral/Stone Quarry (size 2)/Stone Quarry (size 2) - base [BRS1].png', desc: 'Stone quarry. Controlling it yields stone each turn. Raised by a doubled Creation.', biome: '', made_by: 'creation_every' };
 }
 function barricadeMade() {
   return { label: 'Barricade', path: LAB_WALL_PATHS[0], desc: 'A barricade raised by an NPC builder: nobody passes.', biome: '', kind: 'wall', blocking: true, made_by: 'npc_builder' };
@@ -2273,6 +2277,9 @@ let queuedLink = null;     // { peer_id, stat } — Spirit Link: the ally stat c
 let queuedBuild = null;    // { q, r } (null q/r = any free hex) — NPC builder: raise a Barricade with this Posture (AI skirmish)
 let queuedSiege = null;    // { q, r } — siege engine: shoot at / ram this hex with this Empty Posture (siegePlan)
 let queuedElem = null;     // element id — general_ux_tokens: the element a token-making cast should create (Artifice tile token)
+// Cast from a permanent (user 2026-12-05): the card under my Blessing (its channel, stop 'held') or under a ∀ Confusion
+// (flags.everyCastFrom, held doubled) is cast like a hand card on Posture / Empty Posture — it never leaves the holding.
+let permCast = null;          // { holder, card_id } — queued (WS perm_cast) or re-queued by endRound while its cast goes on
 let queuedPhylactery = null; // { auto: true } (2026-11-17: the resolver picks the nearest enemy's best permanent) — Phylactery holder: shatter this action
 let queuedPossessPick = null; // card_id of the archive creature my next Possess plays (UI pick; none → the strongest, possessArchivePick)
 // The Possess payload of my reveal: the archive creature the cast plays (null → the cast becomes the Phylactery).
@@ -2383,7 +2390,17 @@ const sensedTraps = () => {
 // R6 (2026-11-29): the raid line on my HUD (raidHeroTick) and the raid I march in (a villager's raid_id) — here, before
 // any handMsg / snapshot is built.
 let raidStatusLine = '', raidSnapId = '';
-const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
+// The held card a permanent of mine lets me cast (see permCast), or null.
+function permCastCard(holder) {
+  if (!holder || !entity.permanents.has(holder)) return null;
+  const r = EFFECT_RULES[holder] || {};
+  if (r.blessAttach) { const ch = entity.channels.find(x => x.holder === holder && x.stop === 'held'); return ch ? heldCards.find(c => c.card_id === ch.card_id && c.kind === 'effect') || null : null; }
+  if (r.everyCastFrom && entity.everyPerms.has(holder)) return heldCards.find(c => c.effect_id === holder && c.kind === 'effect') || null;
+  return null;
+}
+// A card of a cast: in my hand, or held under the permanent it is cast from.
+const castCardOf = (cid) => hand.find(c => c.card_id === cid) || heldCards.find(c => c.card_id === cid) || null;
+const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
 // Phase 4: a class with a `blocked` hook (Necromancer) says why its card cannot be clicked now (null = it can).
@@ -4449,7 +4466,9 @@ function buildPlan(dry) {
     queuedSkills = queuedSkills.filter(i => !bonusIds.has(hand[i]?.card_id));
     if (typeof queuedEffect === 'number' && bonusIds.has(hand[queuedEffect]?.card_id)) { queuedEffect = null; queuedEffect2 = null; queuedChain = []; }
   }
-  if (skipping) { card = null; code = 'EP'; queued = []; queuedSkills = []; queuedExtra = null; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false; casting = null; }
+  const delayEm = delayed && !petrified && !(entity.lostActions > 0) && (code === 'M' || code === 'EM') && target && typeof target === 'object';   // 2026-12-05: EM / EP
+  if (delayed && !petrified && !(entity.lostActions > 0)) console.log(`[${PEER_LABEL}] delay time: my action ${hg.round + 1} becomes an ${delayEm ? 'Empty Move' : 'Empty Posture'}`);
+  if (skipping) { card = null; code = delayEm ? 'EM' : 'EP'; queued = []; queuedSkills = []; queuedExtra = null; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false; casting = null; }
   // SKR-11 Powerful Attack (paper text, ruling 2026-11-16): after it paid off only Attack until the end of the round. Any
   // other plan is a bare Empty Posture (no card, no skill, no cast, no destroy); an Attack keeps its skills but no Battle
   // Trance second option; bonus plans must be Attacks too.
@@ -4551,10 +4570,11 @@ function buildPlan(dry) {
     // Rule 19: a cast in progress continues on any emitting action as long as
     // the player did not switch to another effect; anything else interrupts it.
     const at = chainAt(casting.entries, casting.emitted + 1);
-    const c0 = at && hand.find(c => c.card_id === at.entry.cardId);
-    const allHeld = casting.entries.every(e => hand.some(c => c.card_id === e.cardId) && (!e.every || hand.some(c => c.card_id === e.cardId2)));
+    const c0 = at && castCardOf(at.entry.cardId);
+    const allHeld = casting.entries.every(e => !!castCardOf(e.cardId) && (!e.every || !!castCardOf(e.cardId2)));
     const qc = typeof queuedEffect === 'number' ? hand[queuedEffect] : null;
-    const switched = qc?.kind === 'effect' && !casting.entries.some(e => e.cardId === qc.card_id || e.cardId2 === qc.card_id);
+    const switched = (qc?.kind === 'effect' && !casting.entries.some(e => e.cardId === qc.card_id || e.cardId2 === qc.card_id))
+      || (!!permCast && !casting.entries.some(e => e.cardId === permCast.card_id));   // 2026-12-05: a cast from a permanent picked
     if (c0 && allHeld && !trance && !switched && (casting.entries.length === 1 ? emits(c0, at.entry.every) : emitsLong)) {
       plan = casting; chainStep = casting.emitted + 1;
       // Cards joining the cast now: the element going out is their first one.
@@ -4570,6 +4590,10 @@ function buildPlan(dry) {
     }
     else { console.log(`[${PEER_LABEL}] cast of ${casting.entries.map(e => e.effectId).join('→')} interrupted after ${casting.emitted} element(s)`); casting = null; }
   }
+  // Cast from a permanent (2026-12-05): its held card, alone (no ∀ pair, no chain); the permanent must still hold it.
+  if (permCast && !permCastCard(permCast.holder) && !casting?.entries.some(e => e.cardId === permCast.card_id)) permCast = null;
+  const pcCard = !plan && !trance && permCast ? permCastCard(permCast.holder) : null;
+  if (pcCard && emits(pcCard, false)) plan = { entries: [{ cardId: pcCard.card_id, cardId2: null, effectId: pcCard.effect_id, every: false, len: castLength(pcCard, false), kept: null, fromPerm: permCast.holder }], emitted: 0, aura: queuedAura && auraEvery };
   if (!plan && !trance && typeof queuedEffect === 'number' && hand[queuedEffect]?.kind === 'effect') {
     const ec = hand[queuedEffect];
     const c2 = typeof queuedEffect2 === 'number' ? hand[queuedEffect2] : null;
@@ -4588,13 +4612,13 @@ function buildPlan(dry) {
   // Rule 24: emitting against a token replaces casting (unless Aura lets you do both).
   let destroy = null;
   if (queuedDestroy && !trance && (wants('P') || wants('EP') || optionCodes.some(x => clEmits(x)))) {   // C1 ruling 2026-11-16: Reaver A, Barbarian B, Monk M / EM
-    destroy = { stat: queuedDestroy.stat, ...(queuedDestroy.building ? { building: queuedDestroy.building } : {}), ...(queuedDestroy.class ? { class: queuedDestroy.class, elem: queuedDestroy.elem || null } : {}), ...(queuedDestroy.reanimated ? { reanimated: queuedDestroy.reanimated, elem: queuedDestroy.elem || null } : {}), ...(queuedDestroy.recast ? { recast: true } : {}), ...(queuedDestroy.untap ? { untap: true } : {}) };   // C1 reanimated: ruling 2026-11-16
+    destroy = { stat: queuedDestroy.stat, ...(queuedDestroy.perm && queuedDestroy.owner ? { perm: queuedDestroy.perm, owner: queuedDestroy.owner } : {}), ...(queuedDestroy.building ? { building: queuedDestroy.building } : {}), ...(queuedDestroy.class ? { class: queuedDestroy.class, elem: queuedDestroy.elem || null } : {}), ...(queuedDestroy.reanimated ? { reanimated: queuedDestroy.reanimated, elem: queuedDestroy.elem || null } : {}), ...(queuedDestroy.recast ? { recast: true } : {}), ...(queuedDestroy.untap ? { untap: true } : {}) };   // C1 reanimated: ruling 2026-11-16
     if (!keepsCastOnDestroy()) {
       if (casting) console.log(`[${PEER_LABEL}] cast of ${casting.entries.map(e => e.effectId).join('→')} dropped to emit against a token`);
       plan = null; casting = null;
     }
   }
-  let effectStep = 1, effectOf = 0, chainTotal = 0, chainEnd = 0, every = false, effectKept = null;
+  let effectStep = 1, effectOf = 0, chainTotal = 0, chainEnd = 0, every = false, effectKept = null, fromPerm = null;
   // Empower (user spec 2026-10-29): the permanent is spent to put two elements of this cast out in one action.
   // F2: any permanent of mine with a plan_emit program (definition `standing`); the first that answers pays.
   let empowered = false;
@@ -4608,8 +4632,9 @@ function buildPlan(dry) {
   }
   if (plan) {
     const at = chainAt(plan.entries, chainStep);
-    effectCard = hand.find(c => c.card_id === at.entry.cardId) || null;
-    effectCard2 = at.entry.every ? hand.find(c => c.card_id === at.entry.cardId2) || null : null;
+    effectCard = castCardOf(at.entry.cardId);
+    effectCard2 = at.entry.every ? castCardOf(at.entry.cardId2) : null;
+    fromPerm = at.entry.fromPerm || null;
     every = !!at.entry.every; effectStep = at.step; effectOf = at.of; chainTotal = at.total; chainEnd = at.end;
     effectKept = Array.isArray(at.entry.kept) ? [...at.entry.kept] : null;
   }
@@ -4810,6 +4835,7 @@ function buildPlan(dry) {
     clRef: clPeer.myRef(),   // CH: the ref of my foreign (player-branch) class; null with a built-in class
     effectId: effectCard?.effect_id || null,
     effectCardId: effectCard?.card_id || null,
+    effectFromPerm: fromPerm,   // 2026-12-05: cast from this permanent's held card (the wire sends no card id: nothing to route)
     effectCardId2: effectCard2?.card_id || null,
     effectEvery: every,
     effectAura: !!plan?.aura,
@@ -4866,6 +4892,12 @@ async function doPlanningEnd() {
 }
 
 // The reveal payload of a plan (myLastReveal, or my late-reveal fallback) — one wire format for both.
+// The way the caster faces (its last step, myFacing) rides on the cast (2026-12-05: Creation's walls, Creation ∀'s
+// quarry, Awake ∀'s far hex) — frozen once per plan so the wire and my own copy agree. null: the resolver falls back.
+function revealFacing(r) {
+  if (r.facing === undefined) r.facing = myFacing && Number.isInteger(myFacing.dq) ? { dq: myFacing.dq, dr: myFacing.dr } : null;
+  return r.facing;
+}
 function revealWire(r) {
   if (!r.raceFields) r.raceFields = myRaceFields();   // JOIN-RACE: fixed once per plan
   return {
@@ -4883,8 +4915,9 @@ function revealWire(r) {
       scope: r.effectScope,
       is_instant: r.effectInstant, every: r.effectEvery, aura: r.effectAura,
       step: r.effectStep, of: r.effectOf, kept: r.effectKept, summon: r.effectSummon || null,
-      attach: r.effectAttach || null, card_id: r.effectCardId || null, link: r.effectLink || null, elem: r.effectElem || null, ...(r.effectPossess ? { possess: r.effectPossess } : {}),
+      attach: r.effectAttach || null, card_id: r.effectFromPerm ? null : r.effectCardId || null, link: r.effectLink || null, elem: r.effectElem || null, ...(r.effectPossess ? { possess: r.effectPossess } : {}),
       ...(r.effectFx ? { ref: r.effectFx } : {}),   // E4: a foreign effect resolves from this ref only
+      ...(revealFacing(r) ? { facing: r.facing } : {}),
     }] : [],
     skills: r.skillIds, skill_names: r.skillNames, class_ability_tapped: false,
     destroy: r.destroy || null,
@@ -4962,6 +4995,14 @@ function fallbackSetup() {
     const bi = foes.length ? idxOf('B') : -1;
     queued = [bi >= 0 ? bi : 'EMPTY']; target = null;
     return `Dimension Out channel: ${bi >= 0 ? `Block vs ${foes[0].name || foes[0].peer_id.slice(0, 14)}` : 'Empty Posture'}`;
+  }
+  // Sanctuary (user 2026-12-05): a rest-keeping permanent (flags.invincibleWhile) stands — never an Attack / Block /
+  // Move in contact for me; the empty action goes on (the journey's Empty Move, else an Empty Posture).
+  const restPerm = [...entity.permanents].find(p => SKILL_RULES[p]?.invincibleWhile);
+  if (restPerm) {
+    const h = headingTile();
+    queued = ['EMPTY']; target = h && !foes.length ? { q: h.q, r: h.r } : null;
+    return `${data.skills[restPerm]?.name || restPerm}: ${target ? `keep walking toward (${h.q},${h.r})` : 'Empty Posture'} (no Attack / Move in my refuge)`;
   }
   if (foes.length) {
     let pick = null, why = '';
@@ -5111,7 +5152,8 @@ async function doResolution() {
       effect_id: myLastReveal.effectId, name: myLastReveal.effectName, elements: myLastReveal.effectElements || [], types: myLastReveal.effectTypes || [],
       is_permanent: myLastReveal.effectPermanent, is_damage: myLastReveal.effectDamage, is_point_buy: myLastReveal.effectPointBuy, scope: myLastReveal.effectScope,
       is_instant: myLastReveal.effectInstant, every: myLastReveal.effectEvery, aura: myLastReveal.effectAura, step: myLastReveal.effectStep, of: myLastReveal.effectOf, kept: myLastReveal.effectKept, summon: myLastReveal.effectSummon || null,
-      attach: myLastReveal.effectAttach || null, card_id: myLastReveal.effectCardId || null, link: myLastReveal.effectLink || null, elem: myLastReveal.effectElem || null, ...(myLastReveal.effectPossess ? { possess: myLastReveal.effectPossess } : {}),
+      attach: myLastReveal.effectAttach || null, card_id: myLastReveal.effectFromPerm ? null : myLastReveal.effectCardId || null, link: myLastReveal.effectLink || null, elem: myLastReveal.effectElem || null, ...(myLastReveal.effectPossess ? { possess: myLastReveal.effectPossess } : {}),
+      ...(revealFacing(myLastReveal) ? { facing: myLastReveal.facing } : {}),
     } : null });
   }
   // Optional discovery mirror: merge any reveals it has for this action.
@@ -5360,7 +5402,21 @@ async function doResolution() {
   // Aura ∀ widens a cast to everyone within 10 hexes — only while the caster really holds a doubled Aura.
   const auraEveryOf = (id) => { const ev = csvSet(view.get(id)?.every_csv); return permsOf(id).some(p => EFFECT_RULES[p]?.everyWidens && ev.has(p)); };   // F2: everyWidens
   const castBoost = new Map();          // Elementalist: extra die riding on the actor's cast this action (set in the class pre-pass)
-  const castOf = (o) => ({ actor: o.actor, effect_id: o.effect.effect_id, elements: o.effect.elements, salt: o.salt || '', target: o.target, is_instant: !!o.effect.is_instant, every: !!o.effect.every, aura: !!o.effect.aura && auraEveryOf(o.actor), step: o.effect.step ?? 1, of: o.effect.of ?? 1, kept: Array.isArray(o.effect.kept) ? o.effect.kept : null, summon: o.effect.summon || null, attach: o.effect.attach || null, card_id: o.effect.card_id || null, link: o.effect.link || null, elem: o.effect.elem || null, ...(o.effect.possess ? { possess: o.effect.possess } : {}), boost: castBoost.get(o.actor) || 0, ...(o.effect.fx ? { fx: o.effect.fx } : {}), ...awakeOf(o) });
+  // The caster's facing (2026-12-05): its reveal's (its last step), else toward its nearest enemy it sees, else east.
+  const FACINGS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  const facingFor = (o) => {
+    const f = o.effect?.facing;
+    if (f && FACINGS.some(([dq, dr]) => dq === f.dq && dr === f.dr)) return { dq: f.dq, dr: f.dr };
+    const v = view.get(o.actor);
+    if (v && Number.isInteger(v.tile_q)) {
+      const foe = [...view.keys()].sort().filter(id => id !== o.actor && lifeOf(id) > 0 && enemyOf(o.actor, id) && Number.isInteger(view.get(id)?.tile_q) && !hiddenFrom(o.actor, id))
+        .map(id => ({ id, d: distBetween(o.actor, id) })).sort((a, b) => a.d - b.d || a.id.localeCompare(b.id))[0];
+      const ff = foe ? facingOf({ q: v.tile_q, r: v.tile_r }, { q: view.get(foe.id).tile_q, r: view.get(foe.id).tile_r }) : null;
+      if (ff) return { dq: ff.dq, dr: ff.dr };
+    }
+    return { dq: 1, dr: 0 };
+  };
+  const castOf = (o) => ({ facing: facingFor(o), ...gatherOf(o), actor: o.actor, effect_id: o.effect.effect_id, elements: o.effect.elements, salt: o.salt || '', target: o.target, is_instant: !!o.effect.is_instant, every: !!o.effect.every, aura: !!o.effect.aura && auraEveryOf(o.actor), step: o.effect.step ?? 1, of: o.effect.of ?? 1, kept: Array.isArray(o.effect.kept) ? o.effect.kept : null, summon: o.effect.summon || null, attach: o.effect.attach || null, card_id: o.effect.card_id || null, link: o.effect.link || null, elem: o.effect.elem || null, ...(o.effect.possess ? { possess: o.effect.possess } : {}), boost: castBoost.get(o.actor) || 0, ...(o.effect.fx ? { fx: o.effect.fx } : {}), ...awakeOf(o) });
   // Awake (user request 2026-11-17): what moves where — game/awake.mjs judges it from this view on every peer (the
   // clicked tile, me, my allies in contact, the buildings within 2 of me, the enemies I see) → cast.awake, which
   // effects.mjs turns into a move (unit) or a building relocation. Memo per simulate() run (same view throughout).
@@ -5370,7 +5426,10 @@ async function doResolution() {
     const v = view.get(o.actor);
     if (!v || !Number.isInteger(v.tile_q)) return {};
     const picked = o.target?.kind === 'tile' && Number.isInteger(o.target.ref?.q) && Number.isInteger(o.target.ref?.r) ? o.target.ref : null;
-    const key = `${o.actor}|${picked ? `${picked.q},${picked.r}` : '-'}`;
+    // Awake ∀ (2026-12-05): to a free hex near the one 10 steps along the caster's facing.
+    const fc = o.effect?.every ? facingFor(o) : null;
+    const far = fc ? { q: v.tile_q + fc.dq * 10, r: v.tile_r + fc.dr * 10 } : null;
+    const key = `${o.actor}|${picked ? `${picked.q},${picked.r}` : '-'}|${far ? `${far.q},${far.r}` : '-'}`;
     if (!awakeMemo.has(key)) {
       const me = { id: o.actor, q: v.tile_q, r: v.tile_r };
       const units = [...view.keys()].sort().filter(id => lifeOf(id) > 0 && Number.isInteger(view.get(id)?.tile_q) && (id === o.actor || !hiddenFrom(o.actor, id)))
@@ -5384,10 +5443,33 @@ async function doResolution() {
         ...allObstacles.filter(ob => hexDist(me, ob) <= AWAKE_CONFIG.wallNear).map(ob => ({ q: ob.q, r: ob.r, owner: ob.owner, id: ob.id, label: ob.wall ? 'wall' : 'obstacle', ...(ob.dim ? { dim: true } : {}) })),
         ...discAround(me, AWAKE_CONFIG.wallNear).filter(h => isLabyrinthWallAt(MAP_SEED, h.q, h.r) && !isVillageWallAt(MAP_SEED, h.q, h.r) && !obstacleAt(h.q, h.r)).map(h => ({ q: h.q, r: h.r, lab: true, label: 'Impassable Wall' })),
       ];
-      awakeMemo.set(key, awakePlan({ me, units, buildings, walls, picked, unitFree: clear, siteFree: (q, r) => clear(q, r) && !buildingFeatureAt(MAP_SEED, q, r), hasBuilding: standing }));
+      awakeMemo.set(key, awakePlan({ me, units, buildings, walls, picked, unitFree: clear, siteFree: (q, r) => clear(q, r) && !buildingFeatureAt(MAP_SEED, q, r), hasBuilding: standing, far }));
     }
     if (!quiet) awakeLast.set(o.actor, awakeMemo.get(key));   // what this caster's Awake did (∀ lend, applied by the caster)
     return { awake: awakeMemo.get(key) };
+  }
+  // Dark Matter ∀ (user 2026-12-05): the walls and buildings 5–10 hexes from the caster come to free hexes within 5 of
+  // it (game/awake.mjs gatherPlan → cast.gather, relocated like Awake's). Villages and fortresses stay where they are.
+  // Only on the cast's last emission (the list is a 331-hex scan); memo per simulate() run.
+  const gatherMemo = new Map();
+  function gatherOf(o) {
+    if (!o.effect?.every || !EFFECT_RULES[o.effect?.effect_id]?.everyGather || !castComplete(o)) return {};
+    const v = view.get(o.actor);
+    if (!v || !Number.isInteger(v.tile_q)) return {};
+    if (!gatherMemo.has(o.actor)) {
+      const me = { id: o.actor, q: v.tile_q, r: v.tile_r }, { from } = GATHER_CONFIG;
+      const inVillage = (q, r) => !!villageHexAt(MAP_SEED, q, r);
+      const ring = discAround(me, from[1]).filter(h => hexDist(me, h) >= from[0] && !inVillage(h.q, h.r));
+      const buildings = ring.filter(h => { const f = buildingFeatureAt(MAP_SEED, h.q, h.r); return isBuildingFeature(f) && !fortressAt(MAP_SEED, h.q, h.r); })
+        .map(h => ({ q: h.q, r: h.r, label: buildingFeatureAt(MAP_SEED, h.q, h.r)?.label || 'Building' }));
+      const walls = [
+        ...allObstacles.filter(ob => hexDist(me, ob) >= from[0] && hexDist(me, ob) <= from[1] && !inVillage(ob.q, ob.r)).map(ob => ({ q: ob.q, r: ob.r, owner: ob.owner, id: ob.id, label: ob.wall ? 'wall' : 'obstacle', ...(ob.dim ? { dim: true } : {}) })),
+        ...ring.filter(h => isLabyrinthWallAt(MAP_SEED, h.q, h.r) && !isVillageWallAt(MAP_SEED, h.q, h.r) && !obstacleAt(h.q, h.r)).map(h => ({ q: h.q, r: h.r, lab: true, label: 'Impassable Wall' })),
+      ];
+      const clear = (q, r) => effCtx.isFree(q, r) && hexWalkableAt(MAP_SEED, q, r) && !labyrinthBlocks(q, r) && !allTraps.some(t => t.q === q && t.r === r) && !tileTokensAt(q, r).some(t => t.kind === 'bonus') && !buildingFeatureAt(MAP_SEED, q, r) && !inVillage(q, r);
+      gatherMemo.set(o.actor, gatherPlan({ me, buildings, walls, siteFree: clear }));
+    }
+    return { gather: gatherMemo.get(o.actor) };
   }
   const buysPerEmission = (o) => EFFECT_RULES[o.effect?.effect_id]?.damage === 'pointbuy' || !!EFFECT_RULES[o.effect?.effect_id]?.statBuy;
   const effActorsNow = new Set(revealsThisTurn.map(r => r.actor));
@@ -5970,10 +6052,16 @@ async function doResolution() {
   const pulledTokens = [];              // Force Pull: { by, token_id, owner, elem, value, item, q, r }
   const relocations = [];               // map surgery: { kind: 'token'|'trap'|'obstacle', owner, id, q, r } — applied by the owner
   const disableTriggers = [];           // { holder, caster, elem, global } — Disable permanents spent this action
+  // Disable (2026-12-05): the holder's lowest BASE stat (snapshot; tie → vitality, world, matter, will) and its elements
+  const lowStatOf = (id) => { const v = view.get(id) || {}; return ['vitality', 'world', 'matter', 'will'].map((s, i) => [s, Number(v[`stat_${s}`]) || 0, i]).sort((a, b) => a[1] - b[1] || a[2] - b[2])[0][0]; };
+  const lowStatElemsOf = (id) => { const s = lowStatOf(id); return Object.keys(ELEM_TO_STAT).filter(el => ELEM_TO_STAT[el] === s).sort(); };
+  const ev2 = (id) => holding(permsOf(id), 'cast_in').some(p => csvSet(view.get(id)?.every_csv).has(p));
   const disableUsed = new Set();
   const voidFor = new Set();            // take no damage this action (The Void)
   const roundZones = [];                // no-damage hexes created this action, {q, r}
-  const inZone = (q, r) => activeZones.some(z => z.q === q && z.r === r) || roundZones.some(z => z.q === q && z.r === r);
+  // a zone {q, r[, rad]} covers its hex, or (Blizzard ∀, 2026-12-05) every hex within rad of it
+  const inZoneOf = (z, q, r) => (z.rad > 0 ? hexDistance({ tile_q: z.q, tile_r: z.r }, { tile_q: q, tile_r: r }) <= z.rad : z.q === q && z.r === r);
+  const inZone = (q, r) => activeZones.some(z => inZoneOf(z, q, r)) || roundZones.some(z => inZoneOf(z, q, r));
   const isCounter = (r) => { const k = EFFECT_RULES[r.effect?.effect_id] || {}; return !!(k.shieldElem || k.disableElem || k.voidThisAction || k.zone); };
   // ---- class abilities, part 1 (user ruling 2026-10-30): what must be known before casts and damage ----
   // `r.classAbility = { id, target, attach, stat }` is the clicked class card; statics need no click.
@@ -6100,20 +6188,21 @@ async function doResolution() {
       for (const v of [...hurt].filter(v => v !== r.actor && enemyOf(r.actor, v) && !disableUsed.has(v)).sort()) {
         const ev = csvSet(view.get(v)?.every_csv);
         for (const pid of holding(permsOf(v), 'cast_in')) {
-          const ci = standing('cast_in', pid, null, { holder: v, caster: r.actor, effect_id: eff.effect_id, last_elem: eff.elements[eff.elements.length - 1], every: ev.has(pid) });
+          const ci = standing('cast_in', pid, null, { holder: v, caster: r.actor, effect_id: eff.effect_id, last_elem: eff.elements[eff.elements.length - 1], every: ev.has(pid), elements: [...eff.elements], low_elems: lowStatElemsOf(v) });
           if (ci) { fired = { ...ci, perm: pid }; break; }
         }
         if (fired) { holder = v; break; }
       }
       if (holder) {
         disableUsed.add(holder);
-        const elem = fired.elem;
+        const elem = fired.negate ? null : fired.elem;
         const global = fired.bar === 'all';
         disableTriggers.push({ holder, caster: r.actor, elem, global, perm: fired.perm, spend: fired.spend });
-        if (global) roundGlobalDisabled.add(elem); else { if (!roundDisabled.has(r.actor)) roundDisabled.set(r.actor, new Set()); roundDisabled.get(r.actor).add(elem); }
+        if (elem) { if (global) roundGlobalDisabled.add(elem); else { if (!roundDisabled.has(r.actor)) roundDisabled.set(r.actor, new Set()); roundDisabled.get(r.actor).add(elem); } }
         Object.assign(oc, { status: 'blocked', hits: [], tokens: [], statTokens: [], locks: [], zones: [], heals: [], permanents: [], moves: [], shieldElem: null, disableElem: null, voidFor: [] });
-        oc.notes.push(`${holder.slice(0, 8)}'s Disable bars ${elem}`);
-        if (holder === PEER_ID_STRING || r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] Disable of ${holder.slice(0, 8)} stops ${r.actor.slice(0, 8)}'s ${eff.effect_id}: ${elem} barred ${global ? 'for everyone' : 'to them'} this turn`);
+        oc.notes.push(elem ? `${holder.slice(0, 8)}'s Disable bars ${elem}` : `${holder.slice(0, 8)}'s Disable negates it`);
+        if (holder === PEER_ID_STRING || r.actor === PEER_ID_STRING) log(elem ? `[${PEER_LABEL}] Disable of ${holder.slice(0, 8)} stops ${r.actor.slice(0, 8)}'s ${eff.effect_id}: ${elem} barred ${global ? 'for everyone' : 'to them'} this turn`
+          : `[${PEER_LABEL}] Disable of ${holder.slice(0, 8)} negates ${r.actor.slice(0, 8)}'s ${eff.effect_id} (${ev2(holder) ? 'any effect, ∀' : `an element of its lowest stat ${lowStatOf(holder)}`}) — Disable is spent`);
       }
     }
     if (oc.status !== 'done') { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] cast ${eff.effect_id} ${oc.status}: ${oc.notes.join('; ')}`); continue; }
@@ -6276,7 +6365,7 @@ async function doResolution() {
       const out = [];
       const pw = permPowerOf(e);
       for (const pid of permsOfRaw(e)) if (!pid.startsWith('class_') && permStats(pid).includes(stat)) out.push({ owner: e, kind: 'perm', id: pid, power: pw[pid] || 1 });
-      for (const t of statTokensOfRaw(e)) if (t.value > 0 && ELEM_TO_STAT[t.elem] === stat) out.push({ owner: e, kind: 'stat', id: t.id, power: t.value, tok: t });
+      for (const t of statTokensOfRaw(e)) if (t.value > 0 && ELEM_TO_STAT[t.elem] === stat) out.push(t.temp ? { owner: e, kind: 'temp', id: t.id, power: t.value } : { owner: e, kind: 'stat', id: t.id, power: t.value, tok: t });
       const ev = view.get(e);
       for (const t of tileTokensAt(ev.tile_q, ev.tile_r)) if (ELEM_TO_STAT[t.elem] === stat) out.push({ owner: t.owner, kind: 'tile', id: t.id, power: t.value, tok: t });
       // Destroy order (user ruling 2026-11-14): permanents → character stat bonus tokens (Artifice, Fortress) → tile tokens.
@@ -6287,7 +6376,11 @@ async function doResolution() {
     const possessedAllies = [...view.keys()].filter(id => id !== r.actor && lifeOf(id) > 0 && distBetween(r.actor, id) <= 1 && possessorOf(id) && enemyOf(r.actor, possessorOf(id))
       && sideOf(view.get(id).alliance) === sideOf(view.get(r.actor).alliance) && permStats(possessPermFor(id)).includes(stat)).sort();
     const pa = possessedAllies[0], pap = pa ? possessPermFor(pa) : null;
-    const pick = possessedAllies.length
+    // The aimed permanent (2026-12-05): an adjacent enemy's, of the emitted stat — else the usual pick below.
+    const aimO = typeof r.destroy.owner === 'string' && typeof r.destroy.perm === 'string' && enemies.includes(r.destroy.owner) ? r.destroy.owner : null;
+    const aimC = aimO ? candidatesOf(aimO).find(c => (c.kind === 'perm' || c.kind === 'temp') && c.id === r.destroy.perm) : null;
+    if (r.destroy.perm && !aimC && r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] emit ${stat}: the aimed ${r.destroy.perm} is not on an adjacent enemy with that colour — the usual Rule 24 pick`);
+    const pick = aimC ? { e: aimO, c: [aimC] } : possessedAllies.length
       ? { e: pa, c: [{ owner: pa, kind: 'perm', id: pap, power: permPowerOf(pa)[pap] || 6 }] }
       : enemies.map(e => ({ e, c: candidatesOf(e) })).filter(x => x.c.length).sort((a, b) => a.e.localeCompare(b.e))[0];
     if (!pick) { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] emit ${stat} against a token: nothing of that colour on an adjacent enemy`); continue; }
@@ -7005,7 +7098,7 @@ async function doResolution() {
       applyHookRecords(effectHook('channel_land', {}, { channels: oc.channels || [], mine: entity.channels, self: PEER_ID_STRING, turn: hg.turn, action: hg.action }), {
         release_card: (x) => releaseHeldCard(x.card_id),
         channels: (x) => { entity.channels = x.list; },
-        hold_card: (x) => { holdCard(x.card_id); console.log(`[${PEER_LABEL}] ${x.effect_id} is blessed — it fires every action while the Blessing stands`); },
+        hold_card: (x) => { holdCard(x.card_id); console.log(`[${PEER_LABEL}] ${x.effect_id} is blessed — held under the Blessing; a click on it casts it (2026-12-05)`); },
       });
       applyHookRecords(effectHook('trap_lay', {}, { traps: oc.traps || [], self: PEER_ID_STRING, action: hg.action, count: entity.traps.length }), {
         add_trap: ({ trap: tp }) => {
@@ -7020,6 +7113,17 @@ async function doResolution() {
       entity.obstacles.push({ id: `${PEER_ID_STRING.slice(-8)}#${hg.action}#ob${entity.obstacles.length}`, q: ob.q, r: ob.r, hp: ob.hp, elem: ob.elem });
       console.log(`[${PEER_LABEL}] creation: Earth obstacle (${ob.hp} hp) at (${ob.q},${ob.r})`);
       _autosave?.markDirty();
+    }
+    // Creation ∀ (user 2026-12-05): a Stone Quarry (size 2) rises in front of the caster — 2 steps along its facing, else
+    // the free building site within 2 nearest that hex (createBuilding's rules; every peer logs it, the caster records it).
+    if (EFFECT_RULES[eff.effect_id]?.everyQuarry && eff.every) {
+      const v = view.get(actor);
+      if (v && Number.isInteger(v.tile_q)) {
+        const f = facingFor({ actor, effect: eff }), here = { q: v.tile_q, r: v.tile_r }, aim = { q: here.q + f.dq * 2, r: here.r + f.dr * 2 };
+        const site = discAround(here, 2).filter(t => hexDist(here, t) >= 1 && buildSiteFree(t)).sort((a, b) => hexDist(a, aim) - hexDist(b, aim) || a.q - b.q || a.r - b.r)[0];
+        if (site) { buildClaimed.add(`${site.q},${site.r}`); classAbilityOut.builds.push({ by: actor, q: site.q, r: site.r, made: quarryMade(), why: 'creation', random: false }); }
+        else log(`[${PEER_LABEL}] creation ∀: no free hex in front of ${actor.slice(0, 14)} for the Stone Quarry`);
+      }
     }
     for (const lk of oc.links || []) if (lk.on === PEER_ID_STRING && !quiet) {
       entity.links = entity.links.filter(l => l.stat !== lk.stat);
@@ -7750,8 +7854,8 @@ async function doResolution() {
   for (const t of disableTriggers) {
     if (t.holder !== PEER_ID_STRING) continue;
     if (t.spend) dropPermanent(t.perm);   // F2: the cast_in permanent that fired (Disable)
-    entity.disables.push({ elem: t.elem, on: t.global ? '*' : t.caster, until_turn: hg.turn });
-    console.log(`[${PEER_LABEL}] my Disable spent: ${t.elem} barred ${t.global ? 'for everyone' : `to ${t.caster.slice(0, 8)}`} this turn`);
+    if (t.elem) entity.disables.push({ elem: t.elem, on: t.global ? '*' : t.caster, until_turn: hg.turn });
+    console.log(`[${PEER_LABEL}] my Disable spent: ${t.elem ? `${t.elem} barred ${t.global ? 'for everyone' : `to ${t.caster.slice(0, 8)}`} this turn` : `${t.caster.slice(0, 8)}'s effect negated`}`);
   }
   // Effect permanents carry a point-buy die of their first element's stat (Rule 12).
   for (const id of permanentsToAdd) {
@@ -7793,11 +7897,11 @@ async function doResolution() {
       continue;
     }
     if (d.kind === 'perm') dropPermanent(d.id);
-    else if (d.kind === 'stat') entity.statTokens = entity.statTokens.filter(t => t.id !== d.id);
+    else if (d.kind === 'stat' || d.kind === 'temp') entity.statTokens = entity.statTokens.filter(t => t.id !== d.id);   // temp: gone, no discard
     else if (d.kind === 'tile') entity.tileTokens = entity.tileTokens.filter(t => t.id !== d.id);
     console.log(`[${PEER_LABEL}] my ${d.kind} ${d.id} ${d.result} by ${d.actor.slice(0, 8)} (die ${d.die} ≥ ${d.power})`);
   }
-  for (const z of roundZones) activeZones.push({ q: z.q, r: z.r, until_turn: hg.turn });
+  for (const z of roundZones) activeZones.push({ q: z.q, r: z.r, ...(Number.isInteger(z.rad) && z.rad > 0 ? { rad: Math.min(12, z.rad) } : {}), until_turn: hg.turn });
   // Effect outcomes that concern me (I am authoritative for my own entity and
   // for the tokens I placed). A Counter Spell aimed at me lowers my stat for
   // that element for the rest of the turn.
@@ -7829,8 +7933,17 @@ async function doResolution() {
     };
     if (actor === PEER_ID_STRING) for (const tk of oc.tokens) { if (!tk.consumed) placeTile(tk); }
     for (const p of oc.pulls || []) if (p.by === PEER_ID_STRING) { placeTile({ kind: 'bonus', elem: p.elem, value: p.value, q: p.q, r: p.r, item: p.item }); console.log(`[${PEER_LABEL}] force pull: ${p.item || p.elem} (${p.value}) is mine now`); }
-    for (const st of oc.statTokens) if (st.on === PEER_ID_STRING) {
-      entity.statTokens = placeStatBonusToken(entity.statTokens, { id: `${PEER_ID_STRING.slice(-8)}#${hg.action}#${entity.statTokens.length}`, stat: st.stat, elem: st.elem, value: st.value, effect_id: st.effect_id }).tokens;
+    // flags.statBonusBest (user 2026-12-05: Artifice, Mutate, Nature Embrace): a bonus from me or an ally lands on my
+    // stat with the smallest bonus (a penalty first, placeBestStatToken) — its penalties go down first, so the bonus may
+    // answer the one this very cast put on me. An enemy's Mutate keeps its stat (worst for me).
+    const bestOf = (st) => EFFECT_RULES[st.effect_id]?.statBonusBest && st.value > 0 && sideOf(view.get(actor)?.alliance) === sideOf(view.get(PEER_ID_STRING)?.alliance);
+    const myStatToks = oc.statTokens.filter(st => st.on === PEER_ID_STRING);
+    if (myStatToks.some(bestOf)) myStatToks.sort((a, b) => (a.value > 0) - (b.value > 0));
+    for (const st of myStatToks) {
+      const tok = { id: `${PEER_ID_STRING.slice(-8)}#${hg.action}#${entity.statTokens.length}`, stat: st.stat, elem: st.elem, value: st.value, effect_id: st.effect_id };
+      const pl = bestOf(st) ? placeBestStatToken(entity.statTokens, tok, entity.stats, ELEM_TO_STAT) : placeStatBonusToken(entity.statTokens, tok);
+      entity.statTokens = pl.tokens;
+      if (bestOf(st)) console.log(`[${PEER_LABEL}] ${st.effect_id}: bonus +${st.value} → ${pl.placed ? `my ${pl.stat}${pl.replaced ? ` (replaces +${pl.replaced.value})` : ''}` : `dropped — every stat already holds +${st.value} or more`}`);
     }
     // "Rest of the round" = the actions left in this turn after this one.
     for (const lk of oc.locks) if (lk.on === PEER_ID_STRING) {
@@ -8387,6 +8500,22 @@ async function doResolution() {
     const o = effectOutcomes.find(x => x.actor === actorId && !x.bonus && !x.channel && x.eff?.effect_id === eff.effect_id);
     return { effect_id: eff.effect_id, name: eff.name, step: eff.step ?? 1, of: eff.of ?? 1, status: o?.oc?.status || 'casting', rolls: o?.oc?.rolls || [] };
   };
+  // The hexes a completed cast touched (user 2026-12-05: its sprite plays over each): the units it hit / healed / locked /
+  // marked / gave a permanent, the tiles it put tokens, zones, obstacles on or moved a unit to. Never traps or peeks
+  // (secret), never a hidden unit. UI only — not hashed.
+  const fxHexesOf = (actorId, eff) => {
+    if (!eff) return null;
+    const o = effectOutcomes.find(x => x.actor === actorId && !x.bonus && !x.channel && x.eff?.effect_id === eff.effect_id);
+    if (!o || o.oc?.status !== 'done') return null;
+    const oc = o.oc, out = new Map();
+    const at = (q, r) => { if (Number.isInteger(q) && Number.isInteger(r) && out.size < 120) out.set(`${q},${r}`, [q, r]); };
+    const unit = (id) => { const p = view.get(id); if (p && Number.isInteger(p.tile_q) && !snapInvisible(peersPublic.get(id) || p)) at(p.tile_q, p.tile_r); };
+    for (const h of oc.hits || []) unit(h.victim);
+    for (const k of ['heals', 'locks', 'statTokens', 'permanents', 'links']) for (const x of oc[k] || []) unit(x.on);
+    for (const k of ['tokens', 'zones', 'obstacles', 'moves', 'pulls', 'relocations']) for (const x of oc[k] || []) at(x.q, x.r);
+    const area = EFFECT_AREA[eff.effect_id];
+    return { hexes: [...out.values()], area: area ? { radius: area.radius } : null };
+  };
   const brokenChannels = (actorId) => channelsBroken.filter(cb => cb.owner === actorId && !cb.why).map(cb => cb.effect_id);
   // What my Rule 24 emission broke this action (perm / token / class colour) — a vanishing "break" pill.
   const brokeBy = (actorId) => [...destroyOutcomes.filter(d => d.actor === actorId && (d.result === 'destroyed' || d.result === 'taken')).map(d => ({ kind: d.kind, id: d.id, owner: d.owner, result: d.result, ...(d.label ? { label: d.label } : {}) })),
@@ -8402,7 +8531,7 @@ async function doResolution() {
       actor: r.actor, action: r.action, declared: r.declared ?? r.action, skills: r.skills || [],
       effects: r.effect ? [{ effect_id: r.effect.effect_id, name: r.effect.name, elements: r.effect.elements || [] }] : [],
       emitted_element: emittedElementFor(r.actor, r),
-      cast: castOutcome(r.actor, r.effect), channel_broken: brokenChannels(r.actor), broke: brokeBy(r.actor), combo: comboDone.get(r.actor) || null, combo_step: comboStep.get(r.actor) || null,
+      cast: castOutcome(r.actor, r.effect), ...(() => { const fx = fxHexesOf(r.actor, r.effect); return fx ? { fx_hexes: fx.hexes, ...(fx.area ? { fx_area: fx.area } : {}) } : {}; })(), channel_broken: brokenChannels(r.actor), broke: brokeBy(r.actor), combo: comboDone.get(r.actor) || null, combo_step: comboStep.get(r.actor) || null,
       trance: r.trance || null, played: r.trance ? [...r.played].sort() : null,
       from_q: actor.tile_q, from_r: actor.tile_r,
       target_q: aim?.q, target_r: aim?.r,
@@ -8515,10 +8644,10 @@ async function endRound() {
     // point-buy re-emits the same element next action.
     if (complete && !retry && !returned.has(r.effectCardId)) {
       // A permanent that took hold keeps its card(s) in the holding; anything else is discarded.
-      const held = r.castStatus === 'done' && (r.effectPermanent || !!EFFECT_RULES[r.effectId]?.permanent)
+      const held = r.castStatus === 'done' && (r.effectPermanent || !!EFFECT_RULES[r.effectId]?.permanent || (r.effectEvery && !!EFFECT_RULES[r.effectId]?.everyCastFrom))   // everyCastFrom: Confusion ∀ (2026-12-05)
         && (entity.permanents.has(r.effectId) || (isPossessPerm(r.effectId) && entity.possessing?.card_id === r.effectCardId));   // Possess stands in the possessed unit's holding; its card stays mine
       const leave = held ? holdCard : dropCard;
-      leave(r.effectCardId); if (r.effectCardId2) leave(r.effectCardId2);
+      if (!r.effectFromPerm) { leave(r.effectCardId); if (r.effectCardId2) leave(r.effectCardId2); }   // cast from a permanent: its card stays there
     }
     const emitted = retry ? ch.step - 1 : ch.step;
     if (r.castKept) { const at = chainAt(ch.entries, ch.step); if (at) at.entry.kept = r.castKept; }
@@ -8553,6 +8682,7 @@ async function endRound() {
     if (why) { dropPermanent(hp); console.log(`[${PEER_LABEL}] invisibility broken: ${why} — the permanent is destroyed`); }
   }
   queued = []; queuedSkills = []; queuedExtra = null; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false; queuedDestroy = null; queuedAttach = null; queuedLink = null; queuedElem = null; queuedPhylactery = null; queuedBonus = []; queuedClassAbility = false; target = null; locked = false; myLastReveal = null; myPlayedCardIds = null;
+  permCast = null;
   if (carryOn && casting) {
     // Re-queue the rest of the plan: the active entry first, the chain after it.
     const at = chainAt(casting.entries, casting.emitted + 1);
@@ -8564,6 +8694,8 @@ async function endRound() {
       queuedEffect = ei; queuedEffect2 = ei2 >= 0 ? ei2 : null; queuedAura = !!casting.aura;
       queuedChain = casting.entries.slice(at.k + 1).map(e => idx(e.cardId)).filter(i => i >= 0);
       queued = [pi >= 0 ? pi : 'EMPTY'];
+    } else if (at?.entry.fromPerm && permCastCard(at.entry.fromPerm)?.card_id === at.entry.cardId) {   // a cast from a permanent goes on
+      permCast = { holder: at.entry.fromPerm, card_id: at.entry.cardId }; queued = [pi >= 0 ? pi : 'EMPTY'];
     } else casting = null;
   }
 
@@ -8700,6 +8832,24 @@ function npcCast(enemies, nearest) {
   const pIdx = hand.findIndex(c => c.kind === 'action' && c.code === 'P');
   const plan = (idx, aim) => { queued = [pIdx >= 0 ? pIdx : 'EMPTY']; queuedSkills = []; queuedExtra = null; queuedDestroy = null; queuedEffect = idx; queuedEffect2 = null; queuedChain = []; queuedAura = false; target = aim; npcCastAim = aim; };
   const friendSnaps = livePeers().filter(p => p && p.peer_id !== PEER_ID_STRING && (p.life ?? 0) > 0 && sideOf(p.alliance) === MY_SIDE && Number.isInteger(p.tile_q));
+  // A cast from a permanent goes on (endRound re-queued permCast); else, with no hand cast, a foe within 3 → cast the
+  // held card (Blessing / Confusion ∀, 2026-12-05) at the nearest one.
+  if (casting && permCast) {
+    const pc = castCardOf(permCast.card_id), keep = permCast;
+    const aim = npcCastAim && enemies.some(p => p.peer_id === npcCastAim) ? npcCastAim : (pc?.scope === 'target' ? nearest?.peer_id || null : null);
+    plan(null, aim); permCast = keep;
+    console.log(`[${PEER_LABEL}] ${NPC_CAST_TAG}: ${pc?.effect_id} from my ${keep.holder} goes on (${casting.emitted} emitted)`);
+    return true;
+  }
+  const permTry = () => {
+    const holder = [...entity.permanents].sort().find(h => permCastCard(h));
+    const pc = holder ? permCastCard(holder) : null;
+    if (!pc || !nearest || hexDistance(here, nearest) > 3) return false;
+    const aim = pc.scope === 'target' ? nearest.peer_id : null;
+    plan(null, aim); permCast = { holder, card_id: pc.card_id };
+    console.log(`[${PEER_LABEL}] ${NPC_CAST_TAG}: start ${pc.effect_id} from my ${holder} (its card stays)${aim ? ` at ${aim.slice(0, 14)}` : ''}`);
+    return true;
+  };
   // A cast in progress goes on (endRound re-queued its card) — still at the unit I aimed at while it stands.
   if (casting && typeof queuedEffect === 'number' && hand[queuedEffect]?.kind === 'effect') {
     const c = hand[queuedEffect];
@@ -8717,12 +8867,12 @@ function npcCast(enemies, nearest) {
     const i = hand.findIndex(c => npcStuckCard(c, entity.stats, EFFECT_RULES, MONSTER_DECK_CFG, !IS_MONSTER));
     if (i >= 0) { const [c] = hand.splice(i, 1); discard.push(c); console.log(`[${PEER_LABEL}] ${IS_MONSTER ? 'monster' : 'npc'} deck: ${c.effect_id} unusable for me — back to my discard pile`); }
   }
-  if (!hand.some(c => c.kind === 'effect')) return false;
+  if (!hand.some(c => c.kind === 'effect')) return permTry();
   const statsOf = (p) => ({ vitality: p.stat_vitality ?? 0, world: p.stat_world ?? 0, matter: p.stat_matter ?? 0, will: p.stat_will ?? 0 });
   const foes = enemies.map(p => ({ peer_id: p.peer_id, dist: hexDistance(here, p), life: p.life ?? 0, stats: statsOf(p) }));
   const friends = friendSnaps.map(p => ({ peer_id: p.peer_id, dist: hexDistance(here, p), life: p.life, lifeMax: p.life_max ?? null }));
   const ch = npcCastChoice({ hand, me: { stats: entity.stats, life: entity.life, lifeMax: entity.lifeMax, permanents: entity.permanents }, foes, friends, rules: EFFECT_RULES, cfg: MONSTER_DECK_CFG, ally: !IS_MONSTER });
-  if (!ch) return false;
+  if (!ch) return permTry();
   // No damage cast with no foe in sight; a villager casts no untargeted area next to a unit it does not count as a foe
   // (the resolver's areas hit every side — village neutrality is planning only).
   if (ch.kind === 'damage' && (!foes.length || (NPC_DEF && !IS_FOLLOWER && !ch.target
@@ -9520,12 +9670,50 @@ function smithItems(c) {
   const ids = smithStock(pool, defs, `${MAP_SEED}:smith:${c.p.village_id || c.p.peer_id}`, sha256Hex);
   return ids.map(id => ({ id, ...defs[id] }));
 }
+// 2026-12-05: the discard pile pays too (it cycles back into the deck) — with a 1-skill deck that card is mostly there,
+// and the Smith kept answering "you carry none".
 function smithSkillCard() {
-  for (const [pile, where] of [[deck, 'deck'], [hand, 'hand']]) {
+  for (const [pile, where] of [[deck, 'deck'], [discard, 'discard pile'], [hand, 'hand']]) {
     const i = pile.findIndex(x => x && x.kind === 'skill' && !x.is_trance);
     if (i >= 0) return { pile, i, where };
   }
   return null;
+}
+// Loot (user 2026-12-05): stepping onto a small world feature (world:q,r — not a village / fortress building) trashes it
+// for anything inside, once per feature per hero this game: 1–3 charges of an item half the time (charges.mjs lootRoll /
+// lootCharge) — the same item stacks, another one replaces mine only when it has more; a vanishing message every time.
+const lootedFeatures = new Set();
+function lootTick() {
+  if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.life <= 0 || !entity.tile) return;
+  const lens = worldLens(new Map([...peersPublic, [PEER_ID_STRING, { world_edits_json: JSON.stringify(entity.worldEdits || []) }]]));
+  for (const t of lens.tokensAt(entity.tile.q, entity.tile.r)) {
+    if (t.owner !== 'world' || !/^world:/.test(t.id || '') || lootedFeatures.has(t.id)) continue;
+    lootedFeatures.add(t.id);
+    lootWorldFeature({ id: t.id, tok: t });
+  }
+}
+function lootWorldFeature(d) {
+  const defs = chargeDefs(), ids = Object.keys(defs).filter(id => defs[id]?.category);
+  const roll = lootRoll(`${MAP_SEED}:loot:${d.id}`, ids, sha256Hex);
+  const where = d.tok?.item || d.label || 'the wreck';
+  if (!roll) {
+    console.log(`[${PEER_LABEL}] loot: ${where} ${d.id} — nothing inside`);
+    broadcastUI(handMsg({ loot_notice: `🔍 ${where}: you search it — nothing inside`, loot_short: `🔍 ${where}: nothing inside`, loot_ok: false }));
+    return;
+  }
+  const def = { id: roll.id, ...defs[roll.id] };
+  const { st, result, got, had } = lootCharge(myCharges, def, roll.n);
+  const nm = def.name || roll.id, act = ({ weapon: 'Attack', equipment: 'Block', special: 'Move', perk: 'Posture' })[def.category] || '';
+  const hadTxt = had ? `${chargeLabel(had)} ${had.broken ? 'broken' : had.n}` : '';
+  const text = result === 'stacked' ? `${nm} +${got} — stacked on yours (now ${st.s[def.category].n})`
+    : result === 'replaced' ? `${nm} ×${got} — replaces your ${hadTxt}`
+    : result === 'new' ? `${nm} ×${got} on your ${act} cards`
+    : `${nm} ×${roll.n} — not more than your ${hadTxt}, left behind`;
+  myCharges = st;
+  console.log(`[${PEER_LABEL}] loot: ${where} ${d.id} holds ${roll.n} ${nm} charge(s) → ${result}${had ? ` (had ${hadTxt})` : ''}`);
+  broadcastUI(handMsg({ loot_notice: `🎁 ${where}: ${text}`, loot_short: `🎁 ${text}`, loot_ok: result !== 'kept' }));
+  if (result !== 'kept') publishPublicState().catch(() => {});
+  _autosave?.markDirty();
 }
 function buyChargeFrom(c, id) {
   const d = chargeDefs()[id];
@@ -9533,7 +9721,7 @@ function buyChargeFrom(c, id) {
   if (c.dist > 2) return { text: 'Come closer — I need to see your gear. (within 2 hexes)' };
   if (circulating() - 1 < DECK_MIN) return { text: `You would drop below ${DECK_MIN} cards — I cannot take a skill from you now.` };
   const pay = smithSkillCard();
-  if (!pay) return { text: 'Pay me with a skill card — you carry none in your deck or hand.' };
+  if (!pay) return { text: 'Pay me with a skill card — you carry none in your deck, discard pile or hand (a skill on the table or in your archive does not count).' };
   const [card] = pay.pile.splice(pay.i, 1);
   const prev = myCharges.s[d.category];
   myCharges = buyCharge(myCharges, { id, ...d });
@@ -10147,7 +10335,7 @@ function testFollowerTick() {
   // a new unit (no villager of that kind out yet) gets a hire record too, so its term runs like a hire's (2026-11-30)
   if (!entity.worldEdits.slice(n0).some(e => typeof e.id === 'string' && e.id.startsWith('vrec:'))) { const label = questUnitLabel(v, 'test', 0, 0); entity.worldEdits.push({ id: `vrec:${label}`, v: v.id, by_quest: 'test', turn: hg.turn, at: hg.action }); console.log(`[${PEER_LABEL}] hire: ${label} serves me ${HIRE_TURNS_NOW} turns — until turn ${hg.turn + HIRE_TURNS_NOW} (test)`); }
 }
-setInterval(() => { try { villageTick(); questTick(); diplomacyTick(); trespassTick(); testNpcTick(); testFollowerTick(); hireTermsTick(); } catch (e) { console.warn(`[${PEER_LABEL}] village tick: ${e.message}`); } }, 5_000).unref?.();
+setInterval(() => { try { lootTick(); villageTick(); questTick(); diplomacyTick(); trespassTick(); testNpcTick(); testFollowerTick(); hireTermsTick(); } catch (e) { console.warn(`[${PEER_LABEL}] village tick: ${e.message}`); } }, 5_000).unref?.();
 // A villager (not a follower): walks back in when no hero has been near for 90 s, or leaves to follow a hero.
 let villagerHeroAt = Date.now(), villagerRecsSeen = '', siegeIdleTicks = 0;
 if (NPC_DEF && !IS_FOLLOWER) setInterval(() => {
@@ -10537,11 +10725,15 @@ function talkAnswer(c, topic) {
     // an engineer's engine (2026-11-25, ruling "one engine at a time"): not while one of mine still rolls
     const engine = x.q.rewards.some(r => r.kind === 'allies' && (r.units || []).some(u => GAMEMODELS.npcs[u]?.role === 'siege'));
     if (engine && x.ready && mySiegeEngine()) return { text: `One engine at a time — ${mySiegeEngine()} still follows you. Bring it back to the scrapyard (let it be destroyed) and I build you another.` };
+    // the quest log (2026-12-05): a quest asked of me is on my top bar until I hand it in (≤ 4)
+    const logged = !x.barter ? questLogAdd(x.id, c) : null;
+    if (logged === 'added') broadcastUI(handMsg());
+    const full = logged === 'full' ? ` (Your quest log holds ${QUEST_LOG_MAX} quests already — hand one in to follow this one too.)` : '';
     if (!x.ready) {
       if (x.barter) return { text: `${line('quest', x.q) || `Give me ${x.q.need_text}, and you shall have ${vars(x.q).reward}.`} You have nothing of the kind on you yet.` };
-      return { text: `${line('quest', x.q) || `Bring me ${x.q.need_text}.`} (${x.q.rewards.map(r => rewardWords(r, nameOf)).filter(Boolean).join(', ')})` };
+      return { text: `${line('quest', x.q) || `Bring me ${x.q.need_text}.`} (${x.q.rewards.map(r => rewardWords(r, nameOf)).filter(Boolean).join(', ')})${full}` };
     }
-    if (c.dist > 2) return { text: `You carry it! Come closer — within 2 hexes — and hand it over.` };
+    if (c.dist > 2) return { text: `You carry it! Come closer — within 2 hexes — and hand it over.${full}` };
     questBusy.add(x.id);
     const gave = completeQuest(x.q, x.id, c.p, c.v);
     if (x.q.repeatable) questBusy.delete(x.id);
@@ -10744,8 +10936,8 @@ function talkTo(npcPeerId, topic, opts = {}) {
 // bound_to), team allies that follow me (an unattended character's led_by). One command for all of them.
 const isMyFollower = (p) => !!p && p.peer_id !== PEER_ID_STRING && (p.owner_peer_id === PEER_ID_STRING || p.companion_of === PEER_ID_STRING || p.bound_to === PEER_ID_STRING || (!!p.shadow_of && p.led_by === PEER_ID_STRING));
 const myFollowers = () => livePeers().filter(p => isMyFollower(p) && (p.life ?? 0) > 0);
-function followCmdTopics() {
-  return FOLLOW_CMDS.filter(k => k !== 'follow').concat('follow').map(k => ({ id: `cmd:${k}`, ask: `${FOLLOW_CMD_ASK[k]}${followCmd === k ? ' (now)' : ''}`, ready: followCmd === k }));
+function followCmdTopics() {   // hold · fall back · follow · kill 'em all (last, where "Carry on." stood)
+  return ['hold', 'fallback', 'follow', 'kill'].filter(k => FOLLOW_CMDS.includes(k)).map(k => ({ id: `cmd:${k}`, ask: `${FOLLOW_CMD_ASK[k]}${followCmd === k ? ' (now)' : ''}`, ready: followCmd === k }));
 }
 function setFollowCmd(cmd, via = '') {
   const k = normFollowCmd(cmd), fl = myFollowers();
@@ -10778,7 +10970,8 @@ let followCmdN = 0;
 function followCmdAnswer(cmd, who) {
   const k = normFollowCmd(cmd), fl = setFollowCmd(k, who);
   const say = FOLLOW_CMD_SAY[k][followCmdN++ % FOLLOW_CMD_SAY[k].length];
-  const what = k === 'hold' ? 'stay where they stand and fight only what comes to them' : k === 'fallback' ? `get behind you when an enemy comes within ${FALLBACK_RADIUS} hexes` : 'attack the enemy near them, else follow you';
+  const what = k === 'hold' ? 'stay where they stand and fight only what comes to them' : k === 'fallback' ? `get behind you when an enemy comes within ${FALLBACK_RADIUS} hexes`
+    : k === 'kill' ? `attack the nearest enemy within ${THREAT_AREA} hexes of you (your threat area), else follow you` : 'attack the enemy near them, else follow you';
   broadcastUI(handMsg({ notice: `📣 ${FOLLOW_CMD_ASK[k]} — ${fl.length} unit${fl.length === 1 ? '' : 's'} ${what}, until you say otherwise` }));
   return { text: say, done: `cmd:${k}` };
 }
@@ -10797,6 +10990,7 @@ function followCmdPlan(cmd, owner, enemies) {
     const pi = slotOf('P'); return plan(pi >= 0 ? pi : slotOf('B'), null);
   };
   const say = (line) => { if (hg.action !== followCmdLogAt) { followCmdLogAt = hg.action; console.log(`[${PEER_LABEL}] ally command: ${cmd} — ${line}`); } };
+  if (cmd === 'kill') return killPlan(owner, byDist, near, plan, slotOf, say);
   if (cmd === 'hold') {
     if (NPC_CASTS && !near.length && byDist[0] && npcCast(enemies, byDist[0])) { say(`holding at (${me.q},${me.r}), casting at ${_nameOf(byDist[0])}`); return true; }
     say(near.length ? `holding at (${me.q},${me.r}), fighting ${_nameOf(near[0])}` : `holding at (${me.q},${me.r})`);
@@ -10816,6 +11010,26 @@ function followCmdPlan(cmd, owner, enemies) {
   const mi = slotOf('M');
   queued = mi >= 0 && via ? [mi] : ['EMPTY']; queuedSkills = []; queuedExtra = null; target = via || spot;
   say(`falling back toward (${spot.q},${spot.r}) behind ${_nameOf(owner)}, away from ${_nameOf(threats[0])}`);
+  return true;
+}
+
+// "Kill 'em all!": the nearest (to me) enemy — hostile or monster — standing within THREAT_AREA of my leader. In
+// contact: Attack it (its Attack skills ride along — the enemy is right here); else walk at it. Nobody there: follow.
+function killPlan(owner, byDist, near, plan, slotOf, say) {
+  const lead = { tile_q: owner.tile_q, tile_r: owner.tile_r };
+  const prey = byDist.find(p => hexDistance(lead, p) <= THREAT_AREA);
+  if (!prey) return false;
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  if (near.includes(prey) || _hd(me, _tq(prey)) <= 1) {
+    const a = slotOf('A');
+    say(`attacking ${_nameOf(prey)} in ${_nameOf(owner)}'s threat area`);
+    if (a >= 0) { plan(a, prey.peer_id); queuedSkills = hand.map((c, i) => c.kind === 'skill' && !c.is_trance && c.requires === 'A' ? i : -1).filter(i => i >= 0); return true; }
+    const b = slotOf('B'); return plan(b >= 0 ? b : slotOf('P'), null);
+  }
+  const via = npcStepToward(_tq(prey));
+  const mi = slotOf('M');
+  queued = mi >= 0 && via ? [mi] : ['EMPTY']; queuedSkills = []; queuedExtra = null; target = via || _tq(prey);
+  say(`going for ${_nameOf(prey)} (${Math.round(_hd(me, _tq(prey)))} hexes off) in ${_nameOf(owner)}'s threat area`);
   return true;
 }
 
@@ -10879,7 +11093,7 @@ function unitTalkMenu(u, extra = {}) {
   if (u.kind === 'follower') {
     const fl = myFollowers();
     return { ...base, title: `your follower · command: ${FOLLOW_CMD_ASK[followCmd]}`, follow_cmd: followCmd, followers: fl.length,
-      topics: [...followCmdTopics(), { id: 'bye', ask: 'Carry on.' }], ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
+      topics: followCmdTopics(), ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
   }
   const why = !parleyOk() ? 'only a hero can talk to a hero' : u.dist > TALK_RANGE ? `come within ${TALK_RANGE} hexes to talk` : '';
   return { ...base, title: `hero${u.p.team_name ? ` · team ${u.p.team_name}` : ''} · friendly`,
@@ -11591,7 +11805,28 @@ if (entity.kind === 'character' && !IS_COMPANION && !SHADOW_OF) {
   setInterval(() => tradeReconcile().catch(e => console.warn(`[${PEER_LABEL}] parley: trade reconcile failed: ${e.message}`)), 20_000).unref?.();
 }
 // → the name of the card handed over (a barter, `consume`), '' otherwise.
+// Quest log (user 2026-12-05): the quests a giver asked of me ("Bring me …"), at most QUEST_LOG_MAX — the top bar
+// guides me back to the giver's village. Handed in → gone. UI only (nothing the resolver reads); not saved.
+const QUEST_LOG_MAX = 4;
+var questLog = [];   // [{ id, v: village id, giver: name }] — var: handMsg may run before this line (no TDZ)
+function questLogAdd(qid, c) {
+  if (questLog.some(e => e.id === qid)) return 'logged';
+  if (questLog.length >= QUEST_LOG_MAX) return 'full';
+  questLog.push({ id: qid, v: c.v?.id || null, giver: String(c.p?.name || c.def?.name || '').slice(0, 60) });
+  console.log(`[${PEER_LABEL}] quest log: + ${GAMEMODELS.quests[qid]?.name || qid} (${c.v?.team || 'no village'}) — ${questLog.length}/${QUEST_LOG_MAX}`);
+  return 'added';
+}
+function questLogForUI() {
+  if (!questLog?.length || !GAMEMODELS) return [];
+  const items = archiveItems(archive, (id) => data.creatures[id]?.tags || []);
+  return questLog.map(e => {
+    const q = GAMEMODELS.quests[e.id], v = e.v ? villageById(MAP_SEED, e.v) : null;
+    if (!q) return null;
+    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: v?.q ?? null, r: v?.r ?? null, ready: questMet(q, { archive: items }) };
+  }).filter(Boolean);
+}
 function completeQuest(q, qid, giver, v) {
+  if (questLog.some(e => e.id === qid)) { questLog = questLog.filter(e => e.id !== qid); console.log(`[${PEER_LABEL}] quest log: − ${q.name || qid} (handed in)`); setTimeout(() => broadcastUI(handMsg()), 0); }
   const d = q.rewards.filter(r => r.kind === 'reputation').reduce((a, r) => a + (Number(r.value) || 0), 0);
   // a repeatable quest (a barter) gets one edit per time: vq:<id>#<n> (questsDone / villageRep read the prefix)
   const n = q.repeatable ? (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vq:${qid}#`)).length + 1 : 0;
@@ -11658,7 +11893,18 @@ function recruitFollowers(v, r, qid, giver = null, n = 0) {
   }
   return out;
 }
+// Threat area (js/renderer.js THREAT_RADIUS): an enemy goes for whoever steps within this many hexes of it.
+const THREAT_AREA = 2;
+// A unit plays no skill unless an enemy — hostile or monster — stands in its threat area (user 2026-12-05); its
+// action stays as planned. (Planning only: the reveal carries what was picked, every peer resolves that.)
 async function npcPlan() {
+  await npcPlanPick();
+  if (queuedSkills.length) {
+    const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
+    if (!npcEnemies().some(p => Number.isInteger(p.tile_q) && hexDistance(here, p) <= THREAT_AREA)) queuedSkills = [];
+  }
+}
+async function npcPlanPick() {
   mark('npcPlan');
   npcFree = false; queuedBuild = null; queuedSiege = null;
   await npcPlanRules();
@@ -12150,16 +12396,17 @@ function applyFortressOutcomes(outcomes) {
       entity.fortressBank = { id: d.id, stat: d.stat, value: d.power, bank: d.bank, turn: hg.turn, action: hg.action };
       console.log(`[${PEER_LABEL}] fortress ${d.id}: banked ${d.stat} ${d.add} → ${d.bank}/${d.power}`);
     } else if (d.result === 'destroyed') {
-      // The bonus is a character stat bonus token, the same kind Artifice makes (user ruling 2026-11-14 #2):
-      // one per element (fortressTokenElem), replaces an earlier one only if higher, Rule 24 destroys it.
+      // The bonus is a character stat bonus token (user ruling 2026-11-14 #2) and a TEMPORARY PERMANENT (2026-12-05):
+      // `temp` — it stacks with my other bonus tokens, one per stat (a bigger one replaces a smaller one), it stands in
+      // my permanent holder with its value as power, Rule 24 destroys it and it is simply gone (no discard).
       entity.fortressBank = null;
       const elem = fortressTokenElem(d.stat, ELEM_TO_STAT);
-      const pl = elem && d.bonus > 0 ? placeStatBonusToken(entity.statTokens, { id: `${PEER_ID_STRING.slice(-8)}#${hg.action}#fz${entity.statTokens.length}`, stat: d.stat, elem, value: d.bonus, effect_id: FORTRESS_TOKEN_EFFECT }) : null;
+      const pl = elem && d.bonus > 0 ? placeStatBonusToken(entity.statTokens, { id: `${PEER_ID_STRING.slice(-8)}#${hg.action}#fz${entity.statTokens.length}`, stat: d.stat, elem, value: d.bonus, effect_id: FORTRESS_TOKEN_EFFECT, temp: true, label: String(d.label || 'Fortress').slice(0, 40) }) : null;
       if (pl) entity.statTokens = pl.tokens;
       console.log(`[${PEER_LABEL}] fortress ${d.id} broken (bank ${d.bank}/${d.power}) — consumed; point-buy [${(d.dice || []).join(',')}] → ${d.stat} bonus token +${d.bonus} (${elem})${!pl ? ' — no token' : !pl.placed ? ` (kept my earlier +${pl.kept.value} ${pl.kept.effect_id || ''} token)` : pl.replaced ? ` (replaces +${pl.replaced.value})` : ''}`);
       // Tell the player what the dice did (2026-11-15: the break used to be silent on the HUD).
       const sn = d.stat[0].toUpperCase() + d.stat.slice(1);
-      broadcastUI(handMsg({ notice: `🛡 ${d.label || 'Fortress'} broken — point-buy ${(d.dice || []).length} dice [${(d.dice || []).join(', ')}]: highest ${d.bonus} → ${pl?.placed ? `a permanent ${sn} +${d.bonus} token on you` : pl?.kept ? `you keep your ${sn} +${pl.kept.value} token (higher)` : 'no token'}` }));
+      broadcastUI(handMsg({ notice: `🛡 ${d.label || 'Fortress'} broken — point-buy ${(d.dice || []).length} dice [${(d.dice || []).join(', ')}]: highest ${d.bonus} → ${pl?.placed ? `a temporary permanent: ${sn} +${d.bonus} on top of your other bonuses (power ${d.bonus})` : pl?.kept ? `you keep your ${sn} +${pl.kept.value} Fortress bonus (one per stat, higher)` : 'no token'}` }));
     }
     _autosave?.markDirty();
   }
@@ -12266,8 +12513,8 @@ let joinAbstainAction = -1;     // the action we joined in the middle of (reveal
 // zones_json of the peers already at our action (merge-order.mjs meshZones).
 function adoptMeshZones(why) {
   const got = meshZones(livePeers().filter(p => p.peer_id !== PEER_ID_STRING), hg.action, hg.turn, { roundsPerTurn: ROUNDS_PER_TURN });
-  const have = new Set(activeZones.map(z => `${z.q},${z.r}`));
-  const add = got.filter(z => !have.has(`${z.q},${z.r}`));
+  const have = new Set(activeZones.map(z => `${z.q},${z.r},${z.rad || 0}`));
+  const add = got.filter(z => !have.has(`${z.q},${z.r},${z.rad || 0}`));
   if (!add.length) return;
   activeZones.push(...add);
   console.log(`[${PEER_LABEL}] join sync: adopted ${add.length} no-damage zone hex(es) of turn ${hg.turn} (${why})`);
@@ -12895,7 +13142,8 @@ wss.on('connection', (ws) => {
             if (queuedEffect2 === -1) queuedEffect2 = null;
           }
         }
-        queuedAura = !!m.aura && queuedEffect !== null && !!everyWidener();
+        if (queuedEffect !== null) permCast = null;   // a hand effect picked: no cast from a permanent
+        queuedAura = !!m.aura && (queuedEffect !== null || !!permCast) && !!everyWidener();
         if (queuedEffect !== null && !casting) prepareSummon(hand[queuedEffect], queuedEffect2 !== null);
 
         broadcastUI(handMsg({ queued, queued_skills: queuedSkills, queued_extra: queuedExtra, queued_effect: queuedEffect, queued_effect2: queuedEffect2 }));
@@ -12943,10 +13191,13 @@ wss.on('connection', (ws) => {
         const bld = typeof m.building === 'string' && /^-?\d+,-?\d+$/.test(m.building) ? m.building : null;
         // C1 ruling 2026-11-16: a reanimated enemy unit (m.reanimated = its peer id, m.elem Harmony / Concentration).
         const rean = !cls && typeof m.reanimated === 'string' && m.reanimated !== PEER_ID_STRING ? m.reanimated : null;
-        const sameAs = (q) => !!q && q.stat === stat && (q.class || null) === cls && (q.reanimated || null) === rean && (q.building || null) === bld && !!q.recast === !!m.recast && !!q.untap === !!m.untap;
+        // 2026-12-05: the enemy permanent tapped in the roster (m.perm = its id, m.owner = its holder) — the emission aims at it.
+        const aim = !cls && !bld && !rean && typeof m.perm === 'string' && /^[^,\s]{1,120}$/.test(m.perm) && typeof m.owner === 'string' && m.owner !== PEER_ID_STRING ? { perm: m.perm, owner: m.owner.slice(0, 120) } : null;
+        const sameAs = (q) => !!q && q.stat === stat && (q.class || null) === cls && (q.reanimated || null) === rean && (q.building || null) === bld && !!q.recast === !!m.recast && !!q.untap === !!m.untap
+          && (q.perm || null) === (aim?.perm || null) && (q.owner || null) === (aim?.owner || null);
         if (!stat || sameAs(queuedDestroy)) queuedDestroy = null;
         else {
-          queuedDestroy = { stat, ...(bld ? { building: bld } : {}), ...(cls ? { class: cls, elem: typeof m.elem === 'string' ? m.elem : null } : {}), ...(rean ? { reanimated: rean, elem: typeof m.elem === 'string' ? m.elem : null } : {}), ...(m.recast && entity.classArchived ? { recast: true } : {}), ...(m.untap && entity.classTapped && !entity.classArchived ? { untap: true } : {}) };
+          queuedDestroy = { stat, ...(aim || {}), ...(bld ? { building: bld } : {}), ...(cls ? { class: cls, elem: typeof m.elem === 'string' ? m.elem : null } : {}), ...(rean ? { reanimated: rean, elem: typeof m.elem === 'string' ? m.elem : null } : {}), ...(m.recast && entity.classArchived ? { recast: true } : {}), ...(m.untap && entity.classTapped && !entity.classArchived ? { untap: true } : {}) };
           const pi = hand.findIndex(c => c.kind === 'action' && c.code === 'P');
           queued = [pi >= 0 ? pi : 'EMPTY'];
           // The emission needs the Empty slot to be a Posture: a tile target left from a walk would make it an Empty Move,
@@ -12970,18 +13221,38 @@ wss.on('connection', (ws) => {
         queuedElem = ok && queuedElem !== m.elem ? m.elem : null;
         broadcastUI(handMsg({ queued_elem: queuedElem }));
       }
+      if (m.kind === 'perm_cast') {
+        // Cast from a permanent (user 2026-12-05): toggle; picking a hand effect afterwards drops it.
+        if (locked) return;
+        const holder = typeof m.holder === 'string' ? m.holder : null;
+        const c = permCastCard(holder);
+        let notice;
+        if (permCast && permCast.holder === holder) { permCast = null; notice = 'cast from the permanent cancelled'; }
+        else if (!c) notice = `${data.effects[holder]?.name || holder || 'that permanent'} holds no effect you can cast`;
+        else {
+          permCast = { holder, card_id: c.card_id }; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false;
+          if (!queued.length) queued = ['EMPTY'];
+          if (!casting) prepareSummon(c, false);
+          notice = `✨ ${c.name} is cast from your ${data.effects[holder]?.name || holder} — its card stays there; Posture / Empty Posture emits it`;
+        }
+        console.log(`[${PEER_LABEL}] perm cast: ${permCast ? `${permCast.holder} → ${c?.effect_id}` : 'none'}`);
+        broadcastUI(handMsg({ notice, queued, queued_effect: queuedEffect, queued_effect2: queuedEffect2 }));
+      }
       if (m.kind === 'rebless') {
         // Blessing/Curse held: the effect card clicked replaces the one under it (old card to the discard pile,
         // user spec 2026-10-29). My own holding — published in channels_json, so every peer ticks the new one.
         const c = typeof m.slot === 'number' ? hand[m.slot] : null;
         const blessPerms = [...entity.permanents].filter(p => EFFECT_RULES[p]?.blessAttach);
         const old = entity.channels.find(ch => blessPerms.includes(ch.holder));
-        if (!locked && c?.kind === 'effect' && old && EFFECT_RULES[c.effect_id] && !EFFECT_RULES[c.effect_id].blessAttach) {
-          releaseHeldCard(old.card_id);
+        // 2026-12-05: an empty Blessing (cast with nothing attached) takes its first card the same way
+        const base = old || (blessPerms.length ? { on: PEER_ID_STRING, target: null, salt: '', holder: blessPerms.sort()[0] } : null);
+        if (!locked && c?.kind === 'effect' && base && EFFECT_RULES[c.effect_id] && !EFFECT_RULES[c.effect_id].blessAttach) {
+          if (old) releaseHeldCard(old.card_id);
+          if (permCast && old && permCast.card_id === old.card_id) permCast = null;
           entity.channels = entity.channels.filter(ch => ch !== old);
-          entity.channels.push({ ...old, effect_id: c.effect_id, elements: [...c.element_cost], card_id: c.card_id, startedTurn: hg.turn, startedAction: hg.action });
+          entity.channels.push({ ...base, stop: 'held', effect_id: c.effect_id, elements: [...c.element_cost], card_id: c.card_id, startedTurn: hg.turn, startedAction: hg.action });
           holdCard(c.card_id);
-          console.log(`[${PEER_LABEL}] blessing now holds ${c.name} (the old card is discarded)`);
+          console.log(`[${PEER_LABEL}] blessing now holds ${c.name}${old ? ' (the old card is discarded)' : ''} — click the Blessing to cast it`);
           publishPublicState().catch(() => {});
           broadcastUI(handMsg());
         }

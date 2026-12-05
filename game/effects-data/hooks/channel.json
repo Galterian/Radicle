@@ -1,7 +1,7 @@
 {
   "schema": "chaosd6.effect-hooks/1",
   "id": "channel",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Channels (general_ux_channeling): which channel breaks / ticks each action (channel_pass) and how a cast registers one (channel_land, Blessing replacement).",
   "subs": {
     "ch_breaks": {
@@ -573,157 +573,156 @@
                                                     {
                                                       "var": "ch.stop"
                                                     },
-                                                    "never"
+                                                    "held"
                                                   ]
                                                 },
+                                                [],
                                                 {
                                                   "if": [
                                                     {
-                                                      "!": [
+                                                      "===": [
                                                         {
-                                                          "has_perm": [
-                                                            {
-                                                              "var": "id"
-                                                            },
-                                                            {
-                                                              "or": [
-                                                                {
-                                                                  "var": "ch.holder"
-                                                                },
-                                                                "effect_blessing_curse"
-                                                              ]
-                                                            }
-                                                          ]
-                                                        }
+                                                          "var": "ch.stop"
+                                                        },
+                                                        "never"
                                                       ]
                                                     },
-                                                    [],
                                                     {
-                                                      "var": "tick"
-                                                    }
-                                                  ]
-                                                },
-                                                {
-                                                  "let": [
-                                                    {
-                                                      "res": {
-                                                        "call": [
-                                                          "ch_breaks",
-                                                          {
-                                                            "var": "id"
-                                                          },
-                                                          {
-                                                            "var": "cost"
-                                                          }
-                                                        ]
-                                                      }
-                                                    },
-                                                    {
-                                                      "concat": [
+                                                      "if": [
                                                         {
-                                                          "if": [
+                                                          "!": [
                                                             {
-                                                              "var": "res.kept"
-                                                            },
-                                                            [
-                                                              {
-                                                                "obj": {
-                                                                  "op": "kept",
-                                                                  "owner": {
-                                                                    "var": "id"
-                                                                  },
-                                                                  "effect_id": {
-                                                                    "var": "ch.effect_id"
-                                                                  }
-                                                                }
-                                                              }
-                                                            ],
-                                                            []
-                                                          ]
-                                                        },
-                                                        {
-                                                          "if": [
-                                                            {
-                                                              "var": "res.breaks"
-                                                            },
-                                                            [
-                                                              {
-                                                                "obj": {
-                                                                  "op": "break",
-                                                                  "owner": {
-                                                                    "var": "id"
-                                                                  },
-                                                                  "effect_id": {
-                                                                    "var": "ch.effect_id"
-                                                                  }
-                                                                }
-                                                              }
-                                                            ],
-                                                            {
-                                                              "and": [
+                                                              "has_perm": [
+                                                                {
+                                                                  "var": "id"
+                                                                },
                                                                 {
                                                                   "or": [
                                                                     {
-                                                                      "===": [
-                                                                        {
-                                                                          "var": "ch.stop"
-                                                                        },
-                                                                        "contact"
-                                                                      ]
+                                                                      "var": "ch.holder"
                                                                     },
-                                                                    {
-                                                                      "===": [
-                                                                        {
-                                                                          "var": "ch.effect_id"
-                                                                        },
-                                                                        "effect_awake"
-                                                                      ]
-                                                                    }
+                                                                    "effect_blessing_curse"
                                                                   ]
-                                                                },
+                                                                }
+                                                              ]
+                                                            }
+                                                          ]
+                                                        },
+                                                        [],
+                                                        {
+                                                          "var": "tick"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "let": [
+                                                        {
+                                                          "res": {
+                                                            "call": [
+                                                              "ch_breaks",
+                                                              {
+                                                                "var": "id"
+                                                              },
+                                                              {
+                                                                "var": "cost"
+                                                              }
+                                                            ]
+                                                          }
+                                                        },
+                                                        {
+                                                          "concat": [
+                                                            {
+                                                              "if": [
                                                                 {
-                                                                  "some": [
+                                                                  "var": "res.kept"
+                                                                },
+                                                                [
+                                                                  {
+                                                                    "obj": {
+                                                                      "op": "kept",
+                                                                      "owner": {
+                                                                        "var": "id"
+                                                                      },
+                                                                      "effect_id": {
+                                                                        "var": "ch.effect_id"
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                ],
+                                                                []
+                                                              ]
+                                                            },
+                                                            {
+                                                              "if": [
+                                                                {
+                                                                  "var": "res.breaks"
+                                                                },
+                                                                [
+                                                                  {
+                                                                    "obj": {
+                                                                      "op": "break",
+                                                                      "owner": {
+                                                                        "var": "id"
+                                                                      },
+                                                                      "effect_id": {
+                                                                        "var": "ch.effect_id"
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                ],
+                                                                {
+                                                                  "and": [
                                                                     {
-                                                                      "ids": []
-                                                                    },
-                                                                    {
-                                                                      "and": [
+                                                                      "or": [
                                                                         {
-                                                                          "!==": [
+                                                                          "===": [
                                                                             {
-                                                                              "var": "o"
+                                                                              "var": "ch.stop"
                                                                             },
-                                                                            {
-                                                                              "var": "id"
-                                                                            }
+                                                                            "contact"
                                                                           ]
                                                                         },
                                                                         {
-                                                                          ">": [
+                                                                          "===": [
                                                                             {
-                                                                              "life_of": [
+                                                                              "var": "ch.effect_id"
+                                                                            },
+                                                                            "effect_awake"
+                                                                          ]
+                                                                        }
+                                                                      ]
+                                                                    },
+                                                                    {
+                                                                      "some": [
+                                                                        {
+                                                                          "ids": []
+                                                                        },
+                                                                        {
+                                                                          "and": [
+                                                                            {
+                                                                              "!==": [
                                                                                 {
                                                                                   "var": "o"
+                                                                                },
+                                                                                {
+                                                                                  "var": "id"
                                                                                 }
                                                                               ]
                                                                             },
-                                                                            0
-                                                                          ]
-                                                                        },
-                                                                        {
-                                                                          "enemy_of": [
                                                                             {
-                                                                              "var": "id"
+                                                                              ">": [
+                                                                                {
+                                                                                  "life_of": [
+                                                                                    {
+                                                                                      "var": "o"
+                                                                                    }
+                                                                                  ]
+                                                                                },
+                                                                                0
+                                                                              ]
                                                                             },
                                                                             {
-                                                                              "var": "o"
-                                                                            }
-                                                                          ]
-                                                                        },
-                                                                        {
-                                                                          "<=": [
-                                                                            {
-                                                                              "dist_between": [
+                                                                              "enemy_of": [
                                                                                 {
                                                                                   "var": "id"
                                                                                 },
@@ -732,31 +731,45 @@
                                                                                 }
                                                                               ]
                                                                             },
-                                                                            1
+                                                                            {
+                                                                              "<=": [
+                                                                                {
+                                                                                  "dist_between": [
+                                                                                    {
+                                                                                      "var": "id"
+                                                                                    },
+                                                                                    {
+                                                                                      "var": "o"
+                                                                                    }
+                                                                                  ]
+                                                                                },
+                                                                                1
+                                                                              ]
+                                                                            }
                                                                           ]
-                                                                        }
+                                                                        },
+                                                                        "o"
                                                                       ]
-                                                                    },
-                                                                    "o"
+                                                                    }
                                                                   ]
+                                                                },
+                                                                [
+                                                                  {
+                                                                    "obj": {
+                                                                      "op": "contact",
+                                                                      "owner": {
+                                                                        "var": "id"
+                                                                      },
+                                                                      "effect_id": {
+                                                                        "var": "ch.effect_id"
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                ],
+                                                                {
+                                                                  "var": "tick"
                                                                 }
                                                               ]
-                                                            },
-                                                            [
-                                                              {
-                                                                "obj": {
-                                                                  "op": "contact",
-                                                                  "owner": {
-                                                                    "var": "id"
-                                                                  },
-                                                                  "effect_id": {
-                                                                    "var": "ch.effect_id"
-                                                                  }
-                                                                }
-                                                              }
-                                                            ],
-                                                            {
-                                                              "var": "tick"
                                                             }
                                                           ]
                                                         }

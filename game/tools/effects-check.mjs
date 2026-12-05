@@ -7,7 +7,7 @@ import { chargesLeft, trapsInRange, clericRoute, disabledCardMoves } from '../wo
 import { diceCount, pointBuy, resolveEffect, roundHalfUp10, trapDamageSum } from '../effects.mjs';
 import { invisibilityBreaks } from '../effects-data/oracle/effects-js.mjs';   // F9e: the JS reference (Invisibility's break rule)
 import { pickBySalt, pickHandDiscards } from '../effects.mjs';
-import { awakePlan } from '../awake.mjs';
+import { awakePlan, gatherPlan } from '../awake.mjs';
 import { possessArchivePick, phylacteryPick, releasedPossessed, releasedCompanions } from '../possess.mjs';
 import { placedBuildingsFrom } from '../js/features.js';
 import { ledgerUnits, ledgerFor } from '../js/world-ledger.js';
@@ -324,10 +324,17 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   const wk = world({ ...stats, C: M(10, 8, 16, 12) }, tiles, sides); wk.freeTilesWithin = w.freeTilesWithin;
   eq('banish fizzles when my World does not beat the target', resolveEffect(wk, bn).status, 'fizzled');
   const cr = { actor: 'C', effect_id: 'effect_creation', elements: ['elem_earth'], salt: 'cr', target: { kind: 'tile', ref: { q: 0, r: -1 } }, is_instant: false };
-  eq('creation puts a 5 hp Earth obstacle on the chosen free neighbour', resolveEffect(w, cr).obstacles, [{ by: 'C', q: 0, r: -1, hp: 5, elem: 'elem_earth' }]);
-  const auto = resolveEffect(w, { ...cr, target: null }).obstacles[0];
-  eq('creation without a tile picks the free neighbour nearest the closest enemy', [auto.hp, Math.max(Math.abs(auto.q - 1), Math.abs(auto.r), Math.abs(auto.q + auto.r - 1)) <= 1], [5, true]);
-  eq('creation onto an occupied neighbour falls back to an automatic one', resolveEffect(w, { ...cr, target: { kind: 'tile', ref: { q: 1, r: 0 } } }).obstacles.length, 1);
+  // 2026-12-05: three walls in front — the faced hex and the two beside it, the free ones (E, F, A stand on (1,0), (0,1), (-1,0)).
+  const at = (o) => o.obstacles.map(x => `${x.q},${x.r}:${x.hp}`);
+  eq('creation: the clicked hex and the free one beside it (the other is A\'s)', at(resolveEffect(w, cr)), ['1,-1:5', '0,-1:5']);
+  eq('creation: my facing (1,-1) when nothing is clicked', at(resolveEffect(w, { ...cr, target: null, facing: { dq: 1, dr: -1 } })), ['1,-1:5', '0,-1:5']);
+  eq('creation: facing (-1,1) — only (-1,1) is free there', at(resolveEffect(w, { ...cr, target: null, facing: { dq: -1, dr: 1 } })), ['-1,1:5']);
+  eq('creation: no facing → toward the closest enemy (E at 1,0)', at(resolveEffect(w, { ...cr, target: null })), ['1,-1:5']);
+  eq('creation: an occupied clicked hex still aims the walls (its free flank)', at(resolveEffect(w, { ...cr, target: { kind: 'tile', ref: { q: 1, r: 0 } } })), ['1,-1:5']);
+  const crE = resolveEffect(w, { ...cr, every: true, elements: ['elem_earth', 'elem_earth'] });
+  eq('creation ∀: no walls, the quarry is the resolver\'s', [crE.status, crE.obstacles.length, crE.notes.includes('∀ a Stone Quarry rises in front of me')], ['done', 0, true]);
+  const wf = world({ ...stats, X: M(10, 10, 10, 10), Y: M(10, 10, 10, 10) }, { ...tiles, X: { q: 1, r: -1 }, Y: { q: 0, r: -1 } }, { ...sides, X: 'player', Y: 'player' });
+  eq('creation fizzles when nothing in front is free', resolveEffect(wf, { ...cr, target: null, facing: { dq: 1, dr: -1 } }).status, 'fizzled');
   const sl = { actor: 'C', effect_id: 'effect_spirit_link', elements: ['elem_souls'], salt: 'sl', target: null, is_instant: false, link: { peer_id: 'A', stat: 'world' } };
   eq('spirit link adds the ally\'s World 12 to mine + permanent', [resolveEffect(w, sl).links, resolveEffect(w, sl).permanents], [[{ on: 'C', from: 'A', stat: 'world', value: 12 }], [{ on: 'C', id: 'effect_spirit_link' }]]);
   eq('spirit link ∀ links all four stats', resolveEffect(w, { ...sl, every: true }).links.map(l => l.stat), ['vitality', 'world', 'will', 'matter']);
@@ -363,7 +370,21 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   const far = { C: { q: 0, r: 0 }, E: { q: 6, r: 0 }, F: { q: 7, r: 0 }, A: { q: -1, r: 0 } };
   const wa = world(stats, far, sides); wa.freeTilesWithin = () => [{ q: 1, r: 0 }, { q: 0, r: 1 }];
   const ag = resolveEffect(wa, { actor: 'C', effect_id: 'effect_aging', elements: ['elem_time', 'elem_souls'], salt: 'ag', target: null, is_instant: false });
-  eq('ageing with nobody in reach raises a feature on a free tile within 2', [ag.status, ag.tokens.length, !!ag.tokens[0]?.item, ag.tokens[0]?.kind], ['done', 1, true, 'bonus']);
+  eq('ageing with nobody in reach fizzles (2026-12-05: the feature alt is gone)', [ag.status, ag.tokens.length], ['fizzled', 0]);
+  wa.tileTokensAt = (q, r) => (q === 1 && r === 0 ? [{ kind: 'bonus', elem: 'elem_fire', value: 3, item: 'Ruins' }] : []); wa.library = () => [{ effect_id: 'effect_fireball', elements: ['elem_fire'] }];
+  const ag2 = resolveEffect(wa, { actor: 'C', effect_id: 'effect_aging', elements: ['elem_time', 'elem_souls'], salt: 'ag', target: null, is_instant: false, every: true });
+  eq('ageing ∀ lays a Library card trap on the building within 10 (nobody in reach: still done)', [ag2.status, ag2.traps.length, ag2.traps[0]?.q, ag2.traps[0]?.r, ag2.traps[0]?.effect_id, ag2.traps[0]?.library], ['done', 1, 1, 0, 'effect_fireball', true]);
+  // 2026-12-05 ∀ reworks: Blizzard ∀ = one no-damage zone of radius 5 (Aura: 8); Banish ∀ = 48–50 hexes away
+  const bz = { actor: 'C', effect_id: 'effect_blizzard', elements: ['elem_air', 'elem_water'], salt: 'bz', target: null, is_instant: false, every: true, kept: [1, 1] };
+  const bzo = resolveEffect(w, bz);
+  eq('Blizzard ∀: one no-damage zone of radius 5 on my tile', bzo.status === 'done' ? bzo.zones : 'not done', [{ q: 0, r: 0, rad: 5 }]);
+  eq('Blizzard (no ∀): my tile and the 6 neighbours', resolveEffect(w, { ...bz, every: false }).zones.length, 7);
+  const wb = world(stats, w.tiles || { C: { q: 0, r: 0 }, E: { q: 1, r: 0 }, F: { q: 7, r: 0 }, A: { q: -1, r: 0 } }, sides);
+  wb.freeTilesWithin = (q, r, d) => { const o = []; for (let dq = -d; dq <= d; dq++) for (let dr = Math.max(-d, -dq - d); dr <= Math.min(d, -dq + d); dr++) if (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr) >= 2 * (d - 3)) o.push({ q: q + dq, r: r + dr }); return o; };
+  const bn = { actor: 'C', effect_id: 'effect_banish', elements: ['elem_space', 'elem_souls'], salt: 'bn', target: { kind: 'character', ref: 'E' }, is_instant: false };
+  const hd = (t) => Math.max(Math.abs(t.q), Math.abs(t.r), Math.abs(t.q + t.r));
+  const bn1 = resolveEffect(wb, bn), bn2 = resolveEffect(wb, { ...bn, every: true });
+  eq('Banish lands 18–24 away, Banish ∀ 48–50 away', [bn1.moves.length ? hd(bn1.moves[0]) >= 18 && hd(bn1.moves[0]) <= 24 : bn1.notes.join(';'), bn2.moves.length ? hd(bn2.moves[0]) >= 48 && hd(bn2.moves[0]) <= 50 : bn2.notes.join(';')], [true, true]);
   eq('ageing with an enemy in reach keeps its penalties', resolveEffect(w, { actor: 'C', effect_id: 'effect_aging', elements: ['elem_time', 'elem_souls'], salt: 'ag', target: { kind: 'character', ref: 'E' }, is_instant: false }).statTokens.length, 2);
 }
 
@@ -399,7 +420,7 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   const plan = (units, extra = {}) => {
     const occ = (q, r) => units.some(u => u.q === q && u.r === r);
     const blds = extra.buildings || [];
-    return awakePlan({ me: { id: 'C', q: units[0].q, r: units[0].r }, units, buildings: blds, picked: extra.picked || null,
+    return awakePlan({ me: { id: 'C', q: units[0].q, r: units[0].r }, units, buildings: blds, picked: extra.picked || null, far: extra.far || null,
       unitFree: extra.none ? () => false : (q, r) => !occ(q, r), siteFree: extra.none ? () => false : (q, r) => !occ(q, r) && !blds.some(b => b.q === q && b.r === r),
       hasBuilding: (q, r) => blds.some(b => b.q === q && b.r === r) });
   };
@@ -412,6 +433,19 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   eq('awake plan, no foe: the building 2 away goes next to me and my ally (+2 each)', plan([U('C', 0, 0, 'me'), U('A', 1, 0, 'ally')], { buildings: [{ q: 0, r: -2, label: 'Tower' }] }), { kind: 'building', label: 'Tower', from: { q: 0, r: -2 }, q: 1, r: -1, gain: 4, how: 'auto' });
   eq('awake plan, clicked the building: it is what moves', plan([U('C', 0, 0, 'me'), U('A', 1, 0, 'ally')], { buildings: [{ q: 0, r: -2, label: 'Tower' }], picked: { q: 0, r: -2 } }).kind, 'building');
   eq('awake plan, nothing can move → none', plan(fight, { none: true }).kind, 'none');
+  // Awake ∀ (2026-12-05): the destinations lie around the hex 10 along my facing.
+  const calm = [U('C', 0, 0, 'me'), U('A', -1, 0, 'ally')];
+  eq('awake ∀ plan: to the hex 10 along my facing (me: the shortest trip on a tie)', plan(calm, { far: { q: 10, r: 0 } }), { kind: 'unit', who: 'C', from: { q: 0, r: 0 }, q: 10, r: 0, gain: 0, how: 'auto' });
+  eq('awake ∀ plan: a clicked hex near the far one counts', plan(calm, { far: { q: 10, r: 0 }, picked: { q: 9, r: 1 } }).how, 'picked tile');
+  eq('awake ∀ plan: a clicked hex near me does not', plan(calm, { far: { q: 10, r: 0 }, picked: { q: 2, r: 0 } }).how, 'auto (picked hex not usable)');
+  eq('awake ∀ plan: the far hex taken → the nearest free one within 2 of it', (p => [p.q, p.r, Math.max(Math.abs(p.q - 10), Math.abs(p.r), Math.abs(p.q + p.r - 10))])(plan([...calm, U('X', 10, 0, 'ally')], { far: { q: 10, r: 0 } })).slice(2), [1]);
+  // Dark Matter ∀ gather (2026-12-05): 5–10 away → the free hex within 5 nearest each, nearest ones first.
+  const gp = gatherPlan({ me: { id: 'C', q: 0, r: 0 }, buildings: [{ q: 6, r: 0, label: 'Tower' }, { q: 2, r: 0, label: 'Near' }, { q: 11, r: 0, label: 'Far' }],
+    walls: [{ q: 0, r: -7, lab: true }, { q: -8, r: 0, owner: 'A', id: 'o1', label: 'obstacle' }], siteFree: (q, r) => !(q === 5 && r === 0) });
+  eq('gather: 5–10 only, nearest first, each to the free hex within 5 nearest it', gp.map(g => [g.kind, g.from ? `${g.from.q},${g.from.r}` : g.id, `${g.q},${g.r}`]),
+    [['building', '6,0', '4,0'], ['wall', '0,-7', '0,-5'], ['obstacle', 'o1', '-5,0']]);
+  eq('gather: stops when the free hexes run out', gatherPlan({ me: { id: 'C', q: 0, r: 0 }, buildings: [{ q: 6, r: 0 }, { q: 7, r: 0 }], siteFree: (q, r) => q === 1 && r === 0 }).length, 1);
+  eq('gather: capped', gatherPlan({ me: { id: 'C', q: 0, r: 0 }, buildings: Array.from({ length: 40 }, (_, i) => ({ q: 6, r: i - 20 })).filter(b => Math.max(6, Math.abs(b.r), Math.abs(6 + b.r)) <= 10), siteFree: () => true, cfg: { from: [5, 10], to: [1, 5], cap: 3 } }).length, 3);
   const bo = resolveEffect(mk(far), { ...aw, awake: { kind: 'building', label: 'Tower', from: { q: 0, r: -2 }, q: 1, r: -1, gain: 4, how: 'auto' } });
   eq('awake with a building plan → a building relocation, done', [bo.status, bo.relocations], ['done', [{ kind: 'building', owner: 'world', id: 'bld:0,-2', label: 'Tower', by: 'C', from: { q: 0, r: -2 }, q: 1, r: -1 }]]);
   eq('awake with a unit plan ignores the legacy tile rule', resolveEffect(mk(far), { ...aw, target: null, awake: { kind: 'unit', who: 'C', from: { q: 0, r: 0 }, q: 4, r: 0, gain: 4, how: 'auto' } }).moves, [{ who: 'C', q: 4, r: 0, reason: 'awakened' }]);
@@ -450,8 +484,10 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   const w = world(stats, tiles, sides, { perms: { E: ['effect_haste'] } });
   const bl = { actor: 'C', effect_id: 'effect_blessing_curse', elements: ['elem_time'], salt: 'bl', target: { kind: 'character', ref: 'E' }, is_instant: false, attach: { effect_id: 'effect_fireball', elements: ['elem_fire', 'elem_fire'], card_id: 'card-fb' } };
   const bo = resolveEffect(w, bl);
-  eq('blessing: permanent + the attached fireball as an unbreakable channel held by it', [bo.permanents, bo.channels.map(c => [c.effect_id, c.stop, c.holder, c.card_id])], [[{ on: 'C', id: 'effect_blessing_curse' }], [['effect_fireball', 'never', 'effect_blessing_curse', 'card-fb']]]);
-  eq('blessing without an attachment fizzles', resolveEffect(w, { ...bl, attach: null }).status, 'fizzled');
+  eq('blessing: permanent + the attached fireball held by it (stop held: its holder casts it, 2026-12-05)', [bo.permanents, bo.channels.map(c => [c.effect_id, c.stop, c.holder, c.card_id])], [[{ on: 'C', id: 'effect_blessing_curse' }], [['effect_fireball', 'held', 'effect_blessing_curse', 'card-fb']]]);
+  eq('blessing without an attachment stands empty (2026-12-05)', (o => [o.status, o.permanents.length, o.channels.length])(resolveEffect(w, { ...bl, attach: null })), ['done', 1, 0]);
+  const cf = { actor: 'C', effect_id: 'effect_confusion', elements: ['elem_space', 'elem_souls'], salt: 'cf', target: null, is_instant: false, every: true };
+  eq('confusion ∀: no trap, the permanent stands (cast from it)', (o => [o.status, o.traps.length, o.permanents])(resolveEffect(w, cf)), ['done', 0, [{ on: 'C', id: 'effect_confusion' }]]);
   eq('phantom flags the spawn + permanent', [resolveEffect(w, { actor: 'C', effect_id: 'effect_phantom', elements: ['elem_vitality', 'elem_souls', 'elem_space'], salt: 'ph', target: null, is_instant: false }).phantom, resolveEffect(w, { actor: 'C', effect_id: 'effect_phantom', elements: ['elem_vitality', 'elem_souls', 'elem_space'], salt: 'ph', target: null, is_instant: false }).permanents.length], [true, 1]);
   const ps = { actor: 'C', effect_id: 'effect_possess_phylactery', elements: ['elem_vitality'], salt: 'ps', target: { kind: 'character', ref: 'E' }, is_instant: false };
   // Possess (user ruling 2026-11-17): the archived creature picked in the reveal → I play it; the permanent is MINE.

@@ -70,17 +70,40 @@ export function pickHandDiscards(seed, cardIds, n, sha256Hex) {
 // Character stat bonus tokens (general_ux_tokens; Artifice, Mutate, a broken Fortress — user ruling 2026-11-14):
 // one POSITIVE token per element in a unit's holding — a new one replaces a smaller one of that element, else
 // it is dropped (penalties always stack). Pure: → { tokens (new list), placed, replaced (old token | null) }.
+// A `temp` token (2026-12-05: a broken Fortress / Keep — a temporary permanent in the holder) stacks with the others:
+// one per STAT among the temp ones, a bigger one replaces a smaller one; the per-element rule never sees it.
 export function placeStatBonusToken(tokens, tok) {
   const list = Array.isArray(tokens) ? tokens : [];
   if (!(tok?.value > 0)) return { tokens: [...list, tok], placed: true, replaced: null };
-  const same = list.find(x => x.value > 0 && x.elem === tok.elem);
+  const same = tok.temp ? list.find(x => x.temp && x.value > 0 && x.stat === tok.stat) : list.find(x => x.value > 0 && !x.temp && x.elem === tok.elem);
   if (same && same.value >= tok.value) return { tokens: list, placed: false, replaced: null, kept: same };
   return { tokens: [...list.filter(x => x !== same), tok], placed: true, replaced: same || null };
+}
+// Best-stat bonus (user 2026-12-05, flags.statBonusBest — Artifice, Mutate, Nature Embrace): the bonus goes where it
+// gains most — the stat whose biggest bonus token is smallest: a stat with a penalty first, then one with no bonus,
+// then the smallest bonus; tie → the lower base stat, then vitality / world / matter / will. It replaces that stat's
+// biggest bonus (one die, ≤ 6); temp (Fortress) tokens stack and are never weighed or replaced. No stat gains → dropped.
+// The token's element becomes one of that stat (Rule 24 answers it with that stat). Pure.
+export const BONUS_STATS = ['vitality', 'world', 'matter', 'will'];
+export function placeBestStatToken(tokens, tok, baseStats, elemToStat) {
+  const list = Array.isArray(tokens) ? tokens : [];
+  if (!(tok?.value > 0)) return placeStatBonusToken(list, tok);
+  const rows = BONUS_STATS.map((s, i) => {
+    const on = list.filter(x => !x.temp && x.stat === s);
+    const best = on.filter(x => x.value > 0).sort((a, b) => b.value - a.value)[0] || null;
+    return { s, i, best, gain: tok.value - (best?.value || 0), net: on.reduce((a, x) => a + (Number(x.value) || 0), 0), base: Number(baseStats?.[s]) || 0 };
+  }).filter(r => r.gain > 0).sort((a, b) => b.gain - a.gain || a.net - b.net || a.base - b.base || a.i - b.i);
+  const r = rows[0];
+  if (!r) return { tokens: list, placed: false, replaced: null, kept: list.filter(x => !x.temp && x.value > 0).sort((a, b) => a.value - b.value)[0] || null };
+  const els = Object.keys(elemToStat || {}).sort();
+  const elem = elemToStat?.[tok.elem] === r.s ? tok.elem : els.find(el => elemToStat[el] === r.s) || tok.elem;
+  return { tokens: [...list.filter(x => x !== r.best), { ...tok, stat: r.s, elem }], placed: true, replaced: r.best, stat: r.s };
 }
 // Rule 24 destroy target order (user ruling 2026-11-14): an emission of a stat against an adjacent enemy takes
 // 1) its permanents, 2) its character stat bonus tokens (Artifice, Fortress …), 3) the bonus tile tokens under
 // it. Stable inside a class (the caller lists them in a deterministic order).
-export const RULE24_KIND_RANK = { perm: 0, stat: 1, tile: 2 };
+// 'temp' = a temporary permanent (a broken Fortress' bonus, 2026-12-05) — ranks with the permanents.
+export const RULE24_KIND_RANK = { perm: 0, temp: 0, stat: 1, tile: 2 };
 export const rule24Order = (cands) => cands.map((c, i) => [c, i])
   .sort((a, b) => (RULE24_KIND_RANK[a[0].kind] ?? 9) - (RULE24_KIND_RANK[b[0].kind] ?? 9) || a[1] - b[1]).map(x => x[0]);
 
