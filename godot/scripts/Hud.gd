@@ -1399,6 +1399,15 @@ func show_unit_hover(e: Entity) -> void:
 	if wbc_race != "":
 		sub_bits.append("(%s)" % wbc_race)
 	_hover_sub.text = " ".join(sub_bits) if not sub_bits.is_empty() else e.kind
+	# The village ruler's crown (2026-12-06, main.js roster ros-builder): snapshot ruler_of "Governor of X; …".
+	_hover_sub.tooltip_text = ""
+	var pid := _peer_id_for_entity(e)
+	for raw in _server_peers:
+		if typeof(raw) == TYPE_DICTIONARY and String(raw.get("peer_id", "")) == pid and pid != "" and String(raw.get("ruler_of", "")) != "":
+			var titles := String(raw.get("ruler_of", ""))
+			_hover_sub.text = "👑 %s · %s" % [titles.split("; ")[0].split(" of ")[0], _hover_sub.text]
+			_hover_sub.tooltip_text = "%s (chosen at 90 %% relationship)" % titles
+			break
 	_hover_hp.text = "hp %d/%d · %s%s" % [e.life, e.life_max, e.faction, " · dead" if not e.alive else ""]
 	_hover_hp.add_theme_color_override("font_color", Color(0.9, 0.4, 0.4) if not e.alive else Color(0.65, 0.9, 0.65))
 	# V/W/M/Wi stat strip. The browser renders four little pills; the Godot

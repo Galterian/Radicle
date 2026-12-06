@@ -40,6 +40,9 @@ export const KINDS = {
   lib: ['lib', 'chaosd6.agenda-lib/1', /^agenda_[a-z0-9_]+$/],
   // Smith charges (user 2026-11-29): an item a Smith charges a hero with (game/charges.mjs runs it in the resolver)
   charge: ['charges', 'chaosd6.charge/1', /^chg_[a-z0-9_]+$/],
+  // NPC behaviour (user 2026-12-06): a model per race, 4 patterns per race (one per village team), 16 personalities (one
+  // per alignment step) — the direction the 8B combines into each NPC's behaviour, interests, goods and quizzes
+  behaviour: ['behaviours', 'chaosd6.behaviour/1', /^beh_[a-z0-9_]+$/],
 };
 // A charge item's category (the action card that spends it) and the engine kinds (game/charges.mjs CHARGE_KINDS —
 // tools/charges-check.mjs keeps the two lists equal).
@@ -118,7 +121,7 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
   for (const [kind, [, schema, re]] of Object.entries(KINDS)) for (const [id, d] of Object.entries(m[kind])) {
     if (![schema].flat().includes(d.schema)) e(id, `schema "${d.schema}" ≠ ${[schema].flat().join(' | ')}`);
     if (!re.test(id)) e(id, `id must match ${re}`);
-    if (kind !== 'lib' && kind !== 'village' && typeof d.name !== 'string') e(id, 'missing name');
+    if (kind !== 'lib' && kind !== 'village' && !(kind === 'behaviour' && d.kind === 'race') && typeof d.name !== 'string') e(id, 'missing name');
   }
   const sprite = (id, p) => { if (assetFile && p && !assetFile(String(p).replace(/^assets\//, ''))) e(id, `missing sprite ${p}`); };
   for (const [id, c] of Object.entries(m.charge || {})) {   // Smith charges (2026-11-29)
@@ -380,6 +383,47 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
       }
     }
   }
+  // NPC behaviour (2026-12-06): one race model per race, 4 patterns per race, 16 personalities — step k anchored at the
+  // k-th race alignment (sorted), so a race's step is its rank and its NPCs draw from steps k−2..k+2 (behaviour.js)
+  if (Object.keys(m.behaviour || {}).length) {
+    const B = Object.values(m.behaviour), str = (x, n) => typeof x === 'string' && x.length > 0 && x.length <= n;
+    const strs = (x, n) => Array.isArray(x) && x.length > 0 && x.every(y => str(y, n));
+    const unit = (x) => Number.isFinite(x) && x >= 0 && x <= 1;
+    for (const b of B) {
+      const id = b.id;
+      if (b.kind === 'race') {
+        if (!m.race[b.race]) e(id, `race ${b.race} unknown`);
+        if (!str(b.summary, 300)) e(id, 'summary: 1..300 chars');
+        for (const k of ['values', 'fears', 'wants', 'asks', 'quiz_themes', 'interview']) if (!strs(b[k], 120)) e(id, `${k}: a list of short lines`);
+        if (!str(b.speech?.tone, 200) || !strs(b.speech?.phrases, 90) || !strs(b.speech?.emoji, 8)) e(id, 'speech: tone, phrases, emoji');
+        if (!strs(b.trade?.likes, 90) || !strs(b.trade?.offers, 90)) e(id, 'trade: likes, offers');
+        if (!strs(b.intrigue?.trusts, 90) || !strs(b.intrigue?.distrusts, 90) || !str(b.intrigue?.on_lie, 200)) e(id, 'intrigue: trusts, distrusts, on_lie');
+      } else if (b.kind === 'pattern') {
+        if (!m.race[b.race]) e(id, `race ${b.race} unknown`);
+        if (!str(b.summary, 300) || !str(b.quirk, 200)) e(id, 'summary, quirk');
+        if (!(strs(b.priorities, 60) && b.priorities.length === 3)) e(id, 'priorities: 3 short lines');
+        if (!['den', 'village', 'both', 'rarely'].includes(b.raid_bias)) e(id, 'raid_bias: den|village|both|rarely');
+        if (!['open', 'wary', 'scheming', 'warlike'].includes(b.diplomacy)) e(id, 'diplomacy: open|wary|scheming|warlike');
+        if (!(Number.isInteger(b.trust_start) && b.trust_start >= -5 && b.trust_start <= 5)) e(id, 'trust_start: an integer −5..5 (percent)');
+        if (!unit(b.gullibility) || !unit(b.curiosity)) e(id, 'gullibility, curiosity: 0..1');
+        if (!strs(b.dialogue_hooks, 60) || !strs(b.goods_bias, 60)) e(id, 'dialogue_hooks, goods_bias');
+      } else if (b.kind === 'personality') {
+        if (!(Number.isInteger(b.step) && b.step >= 1 && b.step <= 16)) e(id, 'step: 1..16');
+        if (!str(b.summary, 300) || !strs(b.traits, 40) || !strs(b.asks, 60) || !strs(b.likes_in_others, 60) || !strs(b.hates_in_others, 60)) e(id, 'summary, traits, asks, likes / hates');
+        if (!unit(b.honesty) || !unit(b.gullibility) || !unit(b.curiosity)) e(id, 'honesty, gullibility, curiosity: 0..1');
+        if (!['calm', 'touchy', 'volatile'].includes(b.temper)) e(id, 'temper: calm|touchy|volatile');
+        if (!str(b.speech?.style, 200) || !strs(b.speech?.emoji, 8)) e(id, 'speech: style, emoji');
+      } else e(id, 'kind: race|pattern|personality');
+    }
+    for (const r of Object.keys(m.race)) {
+      if (B.filter(b => b.kind === 'race' && b.race === r).length !== 1) err.push(`behaviours: ${r} needs exactly one race model`);
+      if (B.filter(b => b.kind === 'pattern' && b.race === r).length !== 4) err.push(`behaviours: ${r} needs 4 patterns`);
+    }
+    const P = B.filter(b => b.kind === 'personality').sort((a, b) => a.step - b.step);
+    const anchors = Object.values(m.race).map(r => r.alignment_pct).sort((a, b) => a - b);
+    if (P.length !== 16 || P.some((b, i) => b.step !== i + 1)) err.push('behaviours: 16 personalities, steps 1..16 once each');
+    else if (anchors.length === 16 && P.some((b, i) => b.alignment_pct !== anchors[i])) err.push(`behaviours: personality alignment_pct must be the race alignments in order (${anchors.join(',')})`);
+  }
   return err;
 }
 
@@ -400,6 +444,14 @@ export function compileCatalog(m) {
     creatures: creaturesCollection(m),
     quests: Object.fromEntries(Object.entries(m.quest).map(([id, q]) => [id, pick(q, ['name', 'race', 'giver', 'need_text', 'need', 'consume', 'rewards', 'repeatable'])])),
     charges: Object.fromEntries(Object.entries(m.charge || {}).map(([id, c]) => [id, { ...pick(c, ['name', 'category', 'kind', 'charges', 'text']), resources: c.card.resources }])),
+    // NPC behaviour (2026-12-06, js/behaviour.js): race models by race, the 4 patterns of a race (id order), the 16
+    // personalities (step order)
+    behaviours: (() => {
+      const B = Object.values(m.behaviour || {}).sort((a, b) => (a.id < b.id ? -1 : 1)), strip = ({ schema, version, kind, ...x }) => x;
+      return { races: Object.fromEntries(B.filter(b => b.kind === 'race').map(b => [b.race, strip(b)])),
+        patterns: Object.fromEntries(Object.keys(m.race).sort().map(r => [r, B.filter(b => b.kind === 'pattern' && b.race === r).map(strip)])),
+        personas: B.filter(b => b.kind === 'personality').sort((a, b) => a.step - b.step).map(strip) };
+    })(),
   };
 }
 

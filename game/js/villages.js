@@ -466,6 +466,32 @@ export const startRelation = (v, heroAlign, top = START_RELATION_TOP) =>
 // e.g. the quest giver that also guards the wall, the trader that is also the diplomat).
 export const npcHasRole = (n, role) => !!n && (n.role === role || (Array.isArray(n.roles) && n.roles.includes(role)));
 export const npcRolesOf = (n) => n ? [n.role, ...(Array.isArray(n.roles) ? n.roles : [])].filter(Boolean) : [];
+// ---- what heroes told a village (user 2026-12-06, npc-mind.mjs) ----
+// `vinf:<vid>:<subject>` { v, d, claim, lie, ver } in a hero's edits: what it told village vid (villageRep adds d).
+// Two heroes told it opposite claims on one subject → a verifiable one costs the liar its gain + INFORM_CONTRA, an
+// unverifiable one costs both their gains. → Map heroId → Δ (≤ 0)
+export const INFORM_CONTRA = 5;
+export function informAdjust(ledger, vid) {
+  const by = new Map();
+  for (const u of ledger || []) {
+    let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
+    for (const e of Array.isArray(edits) ? edits : []) {
+      if (typeof e?.id !== 'string' || e.v !== vid || !e.id.startsWith(`vinf:${vid}:`)) continue;
+      const subject = e.id.slice(`vinf:${vid}:`.length);
+      (by.get(subject) || by.set(subject, []).get(subject)).push({ hero: u.peer_id, e });
+    }
+  }
+  const out = new Map(), add = (h, d) => out.set(h, (out.get(h) || 0) + d);
+  for (const list of by.values()) {
+    if (new Set(list.map(x => x.hero)).size < 2 || new Set(list.map(x => String(x.e.claim))).size < 2) continue;
+    for (const { hero, e } of list) {
+      const gain = Math.max(0, Number(e.d) || 0);
+      if (e.ver) { if (e.lie) add(hero, -(gain + INFORM_CONTRA)); }
+      else add(hero, -gain);
+    }
+  }
+  return out;
+}
 export function villageRep(seed, v, heroId, ledger, heroRace = '') {
   const rp = v?.reputation || {};
   let rep = startRelation(v, heroAlignment(ledger, heroId, heroRace));
@@ -480,10 +506,12 @@ export function villageRep(seed, v, heroId, ledger, heroRace = '') {
     else if (e.id.startsWith('vdip:') && (e.v === v.id || e.v2 === v.id)) rep += Number(e.d) || 0;   // I led its diplomat there / theirs here
     else if (e.id.startsWith('vspy:') && e.v === v.id) rep += DIPLOMACY_STEP;   // I led its diplomat to spy (2026-11-25): the client thanks me, the target never knows
     else if (e.id.startsWith('vhome:') && e.v === v.id) rep += Number(e.d) || 0;   // I walked one of its wanderers home
-    else if (e.id.startsWith('vraid:') && e.v === v.id) rep += Number(e.d) || 0;   // I joined its raid and survived the success (+10, 2026-11-29)
+    else if (e.id.startsWith('vraid:') && e.v === v.id) rep += Number(e.d) || 0;
+    else if ((e.id.startsWith('vinf:') || e.id.startsWith('vquiz:')) && e.v === v.id) rep += Number(e.d) || 0;   // I told it news / took its quiz (2026-12-06)   // I joined its raid and survived the success (+10, 2026-11-29)
     else if (e.id.startsWith('vtwr:') && e.v === v.id && e.first) rep += rp.building_broken ?? -5;   // I attacked one of its towers (once per tower)
     else if (e.gone) { const m = /^bld:(-?\d+),(-?\d+)$/.exec(e.id); if (m && villageHexAt(seed, Number(m[1]), Number(m[2]))?.village?.id === v.id) rep += rp.building_broken ?? -5; }
   }
+  rep += informAdjust(ledger, v.id).get(heroId) || 0;   // caught in a contradiction (2026-12-06)
   return Math.max(0, Math.min(100, rep));
 }
 // The quests a hero has done in a village (ids), from its own `vq:` edits.
@@ -507,7 +535,7 @@ export function diplomacyLedger(ledger) {
   const out = new Map();
   for (const u of ledger || []) {
     let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
-    for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && /^v(dip|spy|ally|rdip):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
+    for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && /^v(dip|spy|ally|rdip|intel):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
   }
   return out;
 }

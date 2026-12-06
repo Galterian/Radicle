@@ -489,14 +489,51 @@ function startAgent(peerId, port, attempt = 0) {
     // Rule 21 effect-damage path in the resolver. A Summoning needs no enemy
     // in reach — start it whenever one is in sight.
     // SWARM_PREFER_EFFECT=<id> (tools/effect-gen-test.mjs): the effect under test goes first and is cast 90 % of the time.
-    const PREFER = process.env.SWARM_PREFER_EFFECT || '';
-    const prefIdx = PREFER ? a.hand.findIndex(c => isEffect(c) && c.effect_id === PREFER) : -1;
-    const effIdx = prefIdx >= 0 ? prefIdx : a.hand.findIndex(isEffect);
+    // 2026-12-06: a comma list (the first one in hand wins).
+    const PREFS = (process.env.SWARM_PREFER_EFFECT || '').split(',').map(s => s.trim()).filter(Boolean);
+    // Scenario hooks (2026-12-06, tools/out/_run_s.sh) for the paths the normal picks never reach — only for a
+    // SWARM_PREFER_EFFECT effect. SWARM_EVERY=1: a second copy in hand goes along (the ∀ pair, WS queue effect2).
+    // Possess ∀ / Resurrect ∀ wait for their pair + a reason (my summon within 2 / a fallen creature within 10) and
+    // are kept out of the normal casts meanwhile.
+    const twinOf = (i) => process.env.SWARM_EVERY === '1' ? a.hand.findIndex((c, j) => j !== i && isEffect(c) && c.effect_id === a.hand[i].effect_id) : -1;
+    const castPair = (i, tgt, why) => {
+      const p = slotOf('P'), j = twinOf(i);
+      send({ kind: 'queue', slots: [p >= 0 ? p : 'EMPTY'], skills: [], extra: null, effect: i, ...(j >= 0 ? { effect2: j } : {}) });
+      a.effectsCast = (a.effectsCast || 0) + 1;
+      if (tgt) send({ kind: 'target', target: tgt });
+      send({ kind: 'lock' });
+      log(`  ${peerId} scenario: ${a.hand[i].effect_id}${j >= 0 ? ' ∀' : ''} — ${why}`);
+    };
+    const held = new Set();
+    const sIdxs = PREFS.length && !a.casting ? a.hand.map((c, i) => isEffect(c) && PREFS.includes(c.effect_id) ? i : -1).filter(i => i >= 0) : [];
+    for (const sIdx of sIdxs) {
+      const id = a.hand[sIdx].effect_id, R = EFFECT_RULES[id] || {}, pair = twinOf(sIdx) >= 0;
+      const hx = (p) => ({ q: p.tile_q, r: p.tile_r });
+      const alive = [...a.peers.values()].filter(p => p.peer_id !== peerId && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q));
+      if (R.vision && (!near || dist(near) > 1) && Math.random() < 0.7) { castPair(sIdx, null, 'no enemy in reach (Vision quest)'); return; }
+      if (R.squeeze && near && dist(near) <= 1 && Math.random() < 0.9) {
+        const reach = process.env.SWARM_EVERY === '1' && pair ? (R.everySqueeze || 1) : 1;
+        const t = enemies.find(e => dist(e) <= 1 && alive.some(o => o.peer_id !== e.peer_id && hexDistance(hx(o), hx(e)) <= reach)) || near;
+        castPair(sIdx, t.peer_id, t === near ? 'adjacent enemy' : 'an enemy with a unit beside it (squeeze)'); return;
+      }
+      if (R.everyPossessSummon) {
+        const mine = alive.find(p => (p.owner_peer_id === peerId || p.companion_of === peerId) && dist(p) <= R.everyPossessSummon);
+        if (pair && mine) { castPair(sIdx, null, `my summon ${mine.name || mine.peer_id.slice(0, 12)} within ${R.everyPossessSummon}`); return; }
+        held.add(id);
+      }
+      if (R.resurrect && R.everyReviveRange) {
+        const dead = [...a.peers.values()].find(p => p.peer_id !== peerId && p.creature_id && (p.life ?? 1) <= 0 && Number.isInteger(p.tile_q) && dist(p) <= R.everyReviveRange);
+        if (pair && dead) { castPair(sIdx, dead.peer_id, `fallen ${dead.name || dead.creature_id} ${dist(dead)} hexes off`); return; }
+        held.add(id);
+      }
+    }
+    const prefIdx = PREFS.length ? a.hand.findIndex(c => isEffect(c) && PREFS.includes(c.effect_id) && !held.has(c.effect_id)) : -1;
+    const effIdx = prefIdx >= 0 ? prefIdx : a.hand.findIndex(c => isEffect(c) && !held.has(c.effect_id));
     // Stat buys (Summoning, Golems, Elementals): start whenever an enemy is in sight.
     // Resurrect only with a fallen unit or an ally next to me (else it has nothing to aim at).
     const nextToMe = [...a.peers.values()].filter(p => p.peer_id !== peerId && Number.isInteger(p.tile_q) && dist(p) <= 1);
     const canRaise = nextToMe.some(p => (p.life ?? 1) <= 0 || (sideOf(p.alliance) === sideOf(me.alliance) && p.life > 0));
-    const sumIdx = a.hand.findIndex(c => isEffect(c) && (c.effect_types || []).includes('stat_buy') && (!EFFECT_RULES[c.effect_id]?.resurrect || canRaise));
+    const sumIdx = a.hand.findIndex(c => isEffect(c) && (c.effect_types || []).includes('stat_buy') && !held.has(c.effect_id) && (!EFFECT_RULES[c.effect_id]?.resurrect || canRaise));
     if (sumIdx >= 0 && near && Math.random() < 0.5) {
       const p = slotOf('P');
       const dead = nextToMe.find(p => (p.life ?? 1) <= 0);

@@ -10226,7 +10226,7 @@ setInterval(() => {
 // unseen and strikes once my hero stands within 2 of the foe too — or after AMBUSH_WAIT actions next to it.
 const WANDERER_CLOAK = Number(ENV.WANDERER_CLOAK ?? 10), AMBUSH_RANGE = 15, AMBUSH_WAIT = 3;
 const AMBUSHER = NPC_DEF?.role === 'ambusher';
-const WANDERER_HOSTILE_TEST = DIM_PRIVATE && ENV.TEST_WANDERER_HOSTILE === '1';   // test games: every wanderer counts every hero a foe
+const WANDERER_HOSTILE_TEST = (DIM_PRIVATE || /^Swarm-/.test(DIM_NAME)) && ENV.TEST_WANDERER_HOSTILE === '1';   // test games: every wanderer counts every hero a foe
 const hidingNow = () => !!hidingPerm(entity.permanents);
 let cloakSaid = -1, ambushWaited = 0, ambushLog = '';
 // A running Invisibility cast goes on (my follow step would break it — Rule 19).
@@ -10636,7 +10636,7 @@ function rulerAnswer(c, topic) {
 // on a den or a village near by. They are neutral to heroes (villageNeutral) unless one's standing with the rival bands
 // fell under 40 (rvrel edits: "Stand and fight!", talks) — then they fight it. A hero may talk a band into its village
 // raid (rvj:) or ride with it (rvme:, +10 when the band wins). A band leaves after RIVAL.life_turns.
-const RIVAL_OVER = DIM_PRIVATE && /^\d+$/.test(ENV.RIVAL_EVERY || '') ? { ...RIVAL, every: Math.max(2, Number(ENV.RIVAL_EVERY)), life_turns: Math.min(RIVAL.life_turns, Math.max(6, Number(ENV.RIVAL_EVERY) * 4)) } : RIVAL;   // test games: sooner, shorter
+const RIVAL_OVER = (DIM_PRIVATE || /^Swarm-/.test(DIM_NAME)) && /^\d+$/.test(ENV.RIVAL_EVERY || '') ? { ...RIVAL, every: Math.max(2, Number(ENV.RIVAL_EVERY)), life_turns: Math.min(RIVAL.life_turns, Math.max(6, Number(ENV.RIVAL_EVERY) * 4)) } : RIVAL;   // test games: sooner, shorter
 const RIVALS_OFF = ENV.RIVALS === '0';
 const rivalChars = () => Object.keys(data.characters || {}).filter(id => !!data.characters[id]?.data).sort();   // data.characters holds the active versions already
 const rivalSpawning = new Set();

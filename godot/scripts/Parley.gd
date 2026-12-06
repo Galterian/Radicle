@@ -263,6 +263,8 @@ func _render_card() -> void:
 	var sub := _s(talk, "title") if who != "" else ("%s%s" % [_s(talk, "role"), (" · %s" % _s(talk.get("village", {}) if typeof(talk.get("village", {})) == TYPE_DICTIONARY else {}, "team")) if typeof(talk.get("village", null)) == TYPE_DICTIONARY else ""])
 	if sub != "":
 		_card_box.add_child(_lbl(sub, 11, Color(0.7, 0.78, 0.9), true))
+	if who == "rival":   # a rival band's hero (2026-12-06, main.js talkCardOf / peer.mjs rivalTopics)
+		_card_box.add_child(_lbl("🏴 A rival band of heroes. They leave you be unless your standing with the rival bands falls under 40 % — talk them into your raid, ride with them (+10 % when they win), or challenge them.", 11, Color(0.85, 0.8, 0.7), true))
 	var d: Variant = talk.get("dist", null)
 	if d != null:
 		_card_box.add_child(_lbl("%d hexes away" % int(d), 11, Color(0.7, 0.7, 0.75)))
