@@ -4,10 +4,10 @@
   "effects": {
     "repo": "chaosD6-Effects",
     "rid": "z9X3fYPnz8QZnBmfnCaoY73zeKRZ",
-    "commit": "82b59031462db4cf1ed8e1438b476cc7639aff50",
+    "commit": "fc5afc042d6f1bb895937da0c7343ff6e4676821",
     "dirty": false,
     "files": 82,
-    "tree_sha256": "1033cd957452225c3813b76e85ebd9d615b488bbbca766cde190dd6536b5b474"
+    "tree_sha256": "6662a4132a68ba75c59e6be0a5c15572351002699d6fce7ac5a80fabbe08586a"
   },
   "skills": {
     "repo": "chaosD6-Skills",
@@ -20,9 +20,9 @@
   "classes": {
     "repo": "chaosD6-Classes",
     "rid": "zBCekM1pp1DM1WcVZFFXWH3FGXsi",
-    "commit": "64b4500607830a528186330619d7dd7e6a3243fe",
+    "commit": "eaf74a5450544087fbc1166edd366bde8ccec0cd",
     "dirty": false,
     "files": 39,
-    "tree_sha256": "0004b3a2fc43a9281206d28acfe6607508c8a0710b4d1457ff89b4d5e88d189a"
+    "tree_sha256": "8b35902fdaeb3549772ebff2e57bfd03308bdbca1b0c3b89951ae925b00eae58"
   }
 }

@@ -16,7 +16,7 @@ const ok = (c, msg) => { n++; if (!c) { fails++; console.log(`FAIL ${msg}`); } }
 const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), `${msg}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
 
 // ---- ally commands
-eq(FOLLOW_CMDS, ['follow', 'hold', 'fallback'], 'three commands');
+eq(FOLLOW_CMDS, ['follow', 'hold', 'fallback', 'kill', 'patrol'], 'five commands (+ kill 2026-12-05, + patrol 2026-12-06)');
 eq([normFollowCmd('hold'), normFollowCmd('fallback'), normFollowCmd(''), normFollowCmd('x'), normFollowCmd(undefined)], ['hold', 'fallback', 'follow', 'follow', 'follow'], 'unknown → follow');
 eq(FOLLOW_CMD_ASK.hold, 'Hold the line!', 'ask text');
 {

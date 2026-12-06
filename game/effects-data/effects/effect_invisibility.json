@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_invisibility",
   "name": "Invisibility",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -16,13 +16,14 @@
   "duration": "permanent",
   "every": {
     "behaviour": "resolver",
-    "note": "∀ 'until you deal damage' is handled by peer.mjs (invisibleNow)"
+    "note": "Your allies within 2 hexes gain an Invisibility permanent as well (temporary: when it is destroyed no card goes to their discard pile). Yours holds until you deal damage."
   },
   "text": "Point-buy permanent: put it in your permanents holder. While it stands you may move around the map and you are not visible to enemies (only to your allies, other invisible characters, the Vision effect and the Cleric's class skill): they cannot target you and monsters do not see you. Once you start casting a spell, or use Attack or Block, the permanent is destroyed. Untargeted area effects (Meteor Shower) still reach you.",
   "every_text": "Permanent until you make damage.",
   "flags": {
     "permanent": true,
-    "hides": true
+    "hides": true,
+    "everyShareAllies": 2
   },
   "bot": {
     "ai": false
@@ -470,6 +471,119 @@
       {
         "call": [
           "land_permanent"
+        ]
+      },
+      {
+        "if": [
+          {
+            "and": [
+              {
+                "var": "cast.every"
+              },
+              {
+                "===": [
+                  {
+                    "out": "status"
+                  },
+                  "done"
+                ]
+              },
+              {
+                "!": [
+                  {
+                    "var": "cast._channel_tick"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "map": [
+              {
+                "sort": [
+                  {
+                    "filter": [
+                      {
+                        "peers": []
+                      },
+                      {
+                        "and": [
+                          {
+                            "!==": [
+                              {
+                                "var": "id"
+                              },
+                              {
+                                "var": "me"
+                              }
+                            ]
+                          },
+                          {
+                            "!": [
+                              {
+                                "enemy_of": [
+                                  {
+                                    "var": "me"
+                                  },
+                                  {
+                                    "var": "id"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            ">": [
+                              {
+                                "life_of": [
+                                  {
+                                    "var": "id"
+                                  }
+                                ]
+                              },
+                              0
+                            ]
+                          },
+                          {
+                            "<=": [
+                              {
+                                "dist": [
+                                  {
+                                    "var": "me"
+                                  },
+                                  {
+                                    "var": "id"
+                                  }
+                                ]
+                              },
+                              2
+                            ]
+                          }
+                        ]
+                      },
+                      "id"
+                    ]
+                  }
+                ]
+              },
+              {
+                "emit": [
+                  "permanents",
+                  {
+                    "obj": {
+                      "on": {
+                        "var": "a"
+                      },
+                      "id": {
+                        "var": "effect_id"
+                      }
+                    }
+                  }
+                ]
+              },
+              "a"
+            ]
+          }
         ]
       },
       {

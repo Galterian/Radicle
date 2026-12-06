@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_mutate",
   "name": "Mutate",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,13 +15,15 @@
   "kind": "stat_token",
   "duration": "permanent",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "Becomes a permanent with this ability: its holder casts the effect from it without losing it (peer.mjs permCast)."
   },
   "text": "Choose an element: put the lowest element token upside-down as a penalty, then put the highest element token as a permanent bonus. May target yourself, ally, or enemy.",
   "flags": {
     "scope": "self_or_enemy",
     "swapTokens": true,
-    "statBonusBest": true
+    "statBonusBest": true,
+    "everyCastFrom": true
   },
   "bot": {
     "defence": true
@@ -309,6 +311,51 @@
       {
         "call": [
           "prelude"
+        ]
+      },
+      {
+        "if": [
+          {
+            "and": [
+              {
+                "var": "cast.every"
+              },
+              {
+                "!": [
+                  {
+                    "var": "cast._channel_tick"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "seq": [
+              {
+                "note": [
+                  "∀ it stands as a permanent — cast it from there"
+                ]
+              },
+              {
+                "emit": [
+                  "permanents",
+                  {
+                    "obj": {
+                      "on": {
+                        "var": "me"
+                      },
+                      "id": {
+                        "var": "effect_id"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "return": null
+              }
+            ]
+          }
         ]
       },
       {
@@ -672,5 +719,8 @@
         ]
       }
     ]
+  },
+  "ui": {
+    "perm_help": "Doubled (∀): it becomes a permanent — click it to cast Mutate from it; the permanent stays."
   }
 }

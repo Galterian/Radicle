@@ -628,6 +628,40 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 // llm-brain.mjs cleanSay — one printable line; never trust a peer's string). The caps sit above what the senders put
 // out (60 / 90), and an over-long line is cut at a word, never with '…' (user 2026-12-05: the full text shows).
 const SPEECH_MS = 4500;
+// Conversation pacing (user 2026-12-06 "make the balloons wait the others before popup — more like a conversation
+// than simultaneous talking"): every balloon (reveal shouts, banter scenes) goes through ONE queue; the next pops up
+// SPEECH_GAP_MS after the one before it is gone. A line that waited longer than SPEECH_STALE_MS is dropped (an old
+// shout means nothing three actions later); the queue holds SPEECH_QUEUE_MAX lines, shouts give way to banter.
+// `onShow` runs when the line pops up (log line, 💬 strip); a speaker that fell or left meanwhile is skipped.
+const SPEECH_GAP_MS = 350, SPEECH_STALE_MS = 20000, SPEECH_QUEUE_MAX = 8;
+const speechQ = { busyUntil: 0, items: [], timer: 0 };
+function sayBalloon(id, text, duration = SPEECH_MS, { onShow = null, kind = 'shout' } = {}) {
+  if (!id || !text) return;
+  if (speechQ.items.length >= SPEECH_QUEUE_MAX) {
+    const i = speechQ.items.findIndex(x => x.kind === 'shout');
+    if (i < 0 && kind === 'shout') return;
+    speechQ.items.splice(i < 0 ? 0 : i, 1);
+  }
+  speechQ.items.push({ id, text, duration, onShow, kind, queuedAt: Date.now() });
+  pumpSpeech();
+}
+function pumpSpeech() {
+  clearTimeout(speechQ.timer); speechQ.timer = 0;
+  const now = Date.now();
+  if (now < speechQ.busyUntil) { speechQ.timer = setTimeout(pumpSpeech, speechQ.busyUntil - now); return; }
+  while (speechQ.items.length) {
+    const it = speechQ.items.shift();
+    if (now - it.queuedAt > SPEECH_STALE_MS) continue;
+    const e = state.entities?.find(p => p.peer_id === it.id);
+    if (!e || !(e.life > 0) || isGone(e)) continue;   // fell or left meanwhile: its line is skipped
+    (state.ui.speech ||= {})[it.id] = { text: it.text, startAt: performance.now(), duration: it.duration };
+    try { it.onShow?.(e); } catch {}
+    rendererRef?.render?.();
+    speechQ.busyUntil = now + it.duration + SPEECH_GAP_MS;
+    if (speechQ.items.length) speechQ.timer = setTimeout(pumpSpeech, it.duration + SPEECH_GAP_MS);
+    return;
+  }
+}
 function cleanSayUI(s, max = 160) {
   if (typeof s !== 'string') return '';
   const t = s.replace(/[\u0000-\u001f\u007f<>`]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1616,8 +1650,12 @@ function updateGuidePills() {
   const where = (t) => { const d = Math.round(hexDistanceQR(here, t)); return d <= 2 ? 'here' : `${compass(here, t)}, ${d} hexes`; };
   const items = [];
   if (here) for (const v of guideVillages(me).slice(1)) items.push({ cls: 'village far', key: `v:${v.id}`, text: `🏘 ${v.team} (${v.race_name}) — ${v.dist <= (v.clear_radius ?? 9) ? 'here' : where(v)}`, title: `${v.team} — click: walk towards it`, to: v });
-  for (const x of (state.questLog || []).slice(0, 4)) {
+  for (const x of (state.questLog || []).slice(0, 6)) {
     const at = Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : null;
+    if (x.kind === 'effect') {   // Vision (2026-12-06): where an effect card lies
+      items.push({ cls: 'quest', key: `q:${x.id}`, text: `🔮 Vision: ${x.name}${here && at ? ` — ${where(at)}` : ''}`, title: `${x.name} lies in the ${x.where || 'building'} at (${x.q},${x.r})${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.where || x.name, race_name: 'Vision' } : null });
+      continue;
+    }
     const head = `📜 ${x.team ? `${x.team.replace(/ (Village|Outpost)$/, '')}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}`;
     items.push({ cls: `quest${x.ready ? ' ready' : ''}`, key: `q:${x.id}`, text: `${head}${here && at ? ` — ${where(at)}` : ''}`, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${at ? ' — click: walk towards the village' : ''}`, to: at });
   }
@@ -1830,7 +1868,7 @@ function renderRoster() {
     })();
     const team = teamLabel(e);
     const teamClass = /Team|You/.test(team) ? 'team-own' : team === 'Monster' || team === 'Enemy' ? 'team-foe' : 'team-ally';
-    row.innerHTML = `<button type="button" class="ros-filter" title="filter the event log on this peer${activeFilter === e.peer_id ? ' (currently active)' : ''}" data-filter="1">⛬</button>${thumb}<span class="txt"><span class="nm">${escHtml(e.name)}</span><span class="ros-tags">${alignmentTagHtml(e)}${comboTagHtml(e)}${e.team_name ? `<span class="team-name" title="profile team">${escHtml(e.team_name)} team</span>` : ''}<span class="team" title="ally"></span>${unattendedTagsHtml(e)}</span>
+    row.innerHTML = `<button type="button" class="ros-filter" title="filter the event log on this peer${activeFilter === e.peer_id ? ' (currently active)' : ''}" data-filter="1">⛬</button>${thumb}<span class="txt"><span class="nm">${escHtml(e.name)}</span><span class="ros-tags">${e.ruler_of ? `<span class="ros-builder" title="${escHtml(e.ruler_of)} (chosen at 90 % relationship)">👑 ${escHtml(String(e.ruler_of).split('; ')[0].split(' of ')[0])}</span>` : ''}${alignmentTagHtml(e)}${comboTagHtml(e)}${e.team_name ? `<span class="team-name" title="profile team">${escHtml(e.team_name)} team</span>` : ''}<span class="team" title="ally"></span>${unattendedTagsHtml(e)}</span>
       <span class="st">${escHtml(srcTag)} · hp ${e.life}/${e.life_max || e.lifeMax} · ${headQR}${escHtml(tier)}</span>
       <span class="stats">
         ${pill('v', 'vitality', 'Vitality', 'stat_vitality')}
@@ -2365,6 +2403,7 @@ function tokenLines(q, r) {
   for (const p of state.entities) { try { for (const t of JSON.parse(p.tile_tokens_json || '[]')) if (t.q === q && t.r === r) out.push({ t, by: p }); } catch {} }
   try { for (const t of worldFeatures()) if (t.q === q && t.r === r) out.push({ t, by: null }); } catch {}
   return out.map(({ t, by }) => ({ t, text: t.world ? `${t.item || 'World item'} — ${nm(t.elem)} +${t.value} while you stand here`
+    : t.kind === 'defence' ? `Defence token +${t.value / 10} HP (cumulative; a hit on this hex is cut by it, then it is used up)${by?.name ? ` — by ${by.name}` : ''}`
     : `${nm(t.elem)} ${t.kind === 'shield' ? 'shield' : 'bonus'} ${t.kind === 'shield' ? '' : '+'}${t.value}${t.druid ? ' (Druid stone)' : ''}${by?.name ? ` — by ${by.name}` : ''}` }));
 }
 function objectAt(q, r) {
@@ -2499,6 +2538,7 @@ function talkableUnit(e) {
   const me = state.myPeerId;
   if (!e || !me || e.peer_id === me || !(e.life > 0)) return false;
   if (e.npc_id) return true;
+  if (e.rival_party && !e.owner_peer_id) return true;   // a rival band (2026-12-06): talk them into a raid, ride with them, or challenge them
   if (e.owner_peer_id === me || e.companion_of === me || e.bound_to === me || (e.shadow_of && e.led_by === me)) return true;   // a unit I lead: commands
   return !!e.character_id && !e.owner_peer_id && !e.shadow_of && sameSide(e);   // another player's hero, not hostile: parley
 }
@@ -2557,6 +2597,11 @@ function gmProposalTick() {
 setInterval(() => { try { gmProposalTick(); } catch { /* not in a game yet */ } }, 2000);
 function talkCardOf(t) {
   const e = state.entities.find(p => p.peer_id === t.npc);
+  if (t.who === 'rival') {   // a rival band's hero (2026-12-06, peer.mjs rivalTopics)
+    const lines = ['🏴 A rival band of heroes. They leave you be unless your standing with the rival bands falls under 40 % — talk them into your raid, ride with them (+10 % when they win), or challenge them.'];
+    if (t.answer?.text) lines.push(`You: “${t.answer.ask}”\n${t.name || 'They'}: “${t.answer.text}”`);
+    return { label: t.name || e?.name || 'Rival', kind: t.title || 'rival band', path: '', q: e?.tile_q, r: e?.tile_r, id: '', desc: lines.join('\n\n'), talk: t };
+  }
   if (t.who === 'follower' || t.who === 'hero') {   // Phase C: my follower's commands / a friendly hero's parley (peer.mjs unitTalkMenu)
     const lines = [t.who === 'follower'
       ? `One command for every unit you lead (${t.followers ?? '?'} now) — it holds until you change it. Hold the line: they stay put. Full back: when enemies come near they get behind you. Follow my lead: they attack the enemy near them, else follow you.`
@@ -3551,8 +3596,8 @@ function connect() {
           state._saidKeys ||= new Set();
           if (text && !state._saidKeys.has(key)) {
             state._saidKeys.add(key); if (state._saidKeys.size > 500) state._saidKeys = new Set([...state._saidKeys].slice(-100));
-            (state.ui.speech ||= {})[env.actor_peer_id] = { text, startAt: performance.now(), duration: SPEECH_MS };
-            logUI(`💬 ${peerShort(env.actor_peer_id)}: “${text}”`, 'evt', { peerId: env.actor_peer_id });
+            const who = env.actor_peer_id;
+            sayBalloon(who, text, SPEECH_MS, { onShow: () => logUI(`💬 ${peerShort(who)}: “${text}”`, 'evt', { peerId: who }) });   // queued: one balloon at a time
           }
         }
         // Fold commit/reveal/state_hash/push into one row per (actor, turn, round).
@@ -3998,18 +4043,12 @@ function playBanter(lines) {
   const ok = (Array.isArray(lines) ? lines : []).filter(l => typeof l?.peer_id === 'string')
     .map(l => ({ id: l.peer_id, text: cleanSayUI(l.text, 160) })).filter(l => l.text).slice(0, 8);
   if (!ok.length) return;
-  let at = 0;
+  // 2026-12-06: through the conversation queue — each line waits until the one before it is gone (was 70 % overlap)
+  let at = Math.max(0, speechQ.busyUntil - Date.now());
   for (const l of ok) {
     const dur = banterMs(l.text);
-    setTimeout(() => {
-      const e = state.entities.find(p => p.peer_id === l.id);
-      if (!e || !(e.life > 0) || isGone(e)) return;   // fell or left meanwhile: its line is skipped
-      (state.ui.speech ||= {})[l.id] = { text: l.text, startAt: performance.now(), duration: dur };
-      logUI(`💬 ${peerShort(l.id)}: “${l.text}”`, 'evt', { peerId: l.id });
-      banterStrip(e, l.text);
-      rendererRef?.render?.();
-    }, at);
-    at += Math.round(dur * 0.7);
+    sayBalloon(l.id, l.text, dur, { kind: 'banter', onShow: (e) => { logUI(`💬 ${peerShort(l.id)}: “${l.text}”`, 'evt', { peerId: l.id }); banterStrip(e, l.text); } });
+    at += dur + SPEECH_GAP_MS;
   }
   b.playingUntil = Date.now() + at + 3000;
 }

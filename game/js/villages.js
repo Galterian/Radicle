@@ -160,7 +160,7 @@ function halfTemplate(id, t) {
       : rs.post === 'gate' ? R2 + 1 : rs.post === 'wall' ? R2 - 1 : rs.post === 'outside' ? Math.max(R2 + 1, n - R1 + R2) : Math.min(R2 - 1, Math.ceil(n / 2));
     return { ...rs, at: toDist(rs.at, d) };
   });
-  if (t.wanderers?.ring) out.wanderers = { ...t.wanderers, ring: t.wanderers.ring.map(x => Math.ceil(x / 2)) };
+  // (the wanderers' ring is no longer halved, 2026-12-05: the template's 30–50 hexes hold in every layout)
   if (t.reputation?.threat_radius) out.reputation = { ...t.reputation, threat_radius: Math.round(t.reputation.threat_radius / 2) };
   const towerB = towerBuildingOf(t.race);
   const towers = [], engines = [];
@@ -507,7 +507,7 @@ export function diplomacyLedger(ledger) {
   const out = new Map();
   for (const u of ledger || []) {
     let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
-    for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && /^v(dip|spy|ally):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
+    for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && /^v(dip|spy|ally|rdip):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
   }
   return out;
 }
@@ -556,3 +556,24 @@ export function brokenHexes(edits) {
   return new Set([...gone].filter(([k, at]) => !(fixed.get(k) >= at)).map(([k]) => k));
 }
 export const standingOf = (rep, rp) => rep < rp.hostile ? 'hostile' : rep >= rp.ally_all ? 'ally' : rep >= rp.enter ? 'welcome' : 'stranger';
+// The village's ruler (user 2026-12-06: "at 90 % the village chooses you as its Major/King/Governor/Ruler …"): a hero
+// whose relationship reached `reputation.ruler` writes `vrule:<vid>` { v, race, turn } in its own world edits (once);
+// the ruler is the earliest claim (turn, then peer id) whose author still stands at ≥ ruler — one who fell below is
+// deposed and the next claimant rules. `race` = the claimant's WBC3 race (its relationship needs it). Pure.
+// → { peer_id, turn, race, title } | null
+export const rulerTitle = (v) => cat?.races?.[v?.race]?.ruler_title || 'Ruler';
+export function rulerClaims(v, ledger) {
+  const out = [];
+  for (const u of ledger || []) {
+    let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
+    const e = (Array.isArray(edits) ? edits : []).find(x => x?.id === `vrule:${v.id}`);
+    if (e) out.push({ peer_id: u.peer_id, turn: Number.isInteger(e.turn) ? e.turn : 0, race: typeof e.race === 'string' ? e.race : '' });
+  }
+  return out.sort((a, b) => a.turn - b.turn || (a.peer_id < b.peer_id ? -1 : 1));
+}
+export function villageRuler(seed, v, ledger) {
+  const need = v?.reputation?.ruler;
+  if (!Number.isFinite(need)) return null;
+  for (const c of rulerClaims(v, ledger)) if (villageRep(seed, v, c.peer_id, ledger, c.race) >= need) return { ...c, title: rulerTitle(v) };
+  return null;
+}

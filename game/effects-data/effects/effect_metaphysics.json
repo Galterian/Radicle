@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_metaphysics",
   "name": "Metaphysics",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,14 +15,15 @@
   "kind": "surgery",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "All enemies and allies within 3 hexes around the enemy are squeezed on the target."
   },
-  "text": "Damage by changing the mass of the subject's body. + Unite two unknown tiles into one tile. If you beat the creature's stats, you may unite known tiles.",
+  "text": "Damage by changing the mass of the subject's body. You may squeeze the enemy with another enemy or ally nearby (once damage is done to this unit it is done to all the squeezed ones).",
   "flags": {
     "damage": "delta",
     "scope": "target",
-    "tileTarget": true,
-    "surgery": "unite"
+    "squeeze": 1,
+    "everySqueeze": 3
   },
   "card": {
     "name": "Metaphysics",
@@ -73,7 +74,7 @@
       "effect_mind_blast"
     ],
     "logic": {
-      "description": "Reworked 2026-10-29 (unite). With an enemy in contact: delta damage (Space, Earth). With no enemy in reach: the left-clicked visible tile receives the nearest trap / building / artefact from around me (within 1 hex of me; the owner moves it at resolution).",
+      "description": "Reworked 2026-10-29 (unite). With an enemy in contact: delta damage (Space, Earth). With no enemy in reach: the left-clicked visible tile receives the nearest trap / building / artefact from around me (within 1 hex of me; the owner moves it at resolution). 2026-12-06 (user): no tile surgery any more — the squeeze (links kind squeeze, peer.mjs: the caster's squeezes_json until the end of the turn; every action the damage the target takes is added to each squeezed unit, before the Death Ward pass). The plain cast squeezes the target with the first other enemy next to it (an ally is never picked: \"may\"); ∀ squeezes every other unit within 3 of the target, allies included. The units stay on their hexes.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -291,87 +292,286 @@
         ]
       },
       {
-        "if": [
+        "call": [
+          "require_recipients"
+        ]
+      },
+      {
+        "map": [
           {
-            "and": [
-              {
-                "call": [
-                  "e2c_surgery_ok"
-                ]
-              },
-              {
-                "!": [
-                  {
-                    "len": [
-                      {
-                        "call": [
-                          "enemies_within",
-                          1
-                        ]
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
+            "var": "recipients"
           },
           {
             "call": [
-              "e2c_move_one",
-              "unite"
+              "hit",
+              {
+                "var": "def"
+              },
+              [
+                {
+                  "obj": {
+                    "kind": "main",
+                    "sum": {
+                      "call": [
+                        "main_delta",
+                        {
+                          "var": "def"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
             ]
-          }
+          },
+          "def"
         ]
       },
       {
         "if": [
           {
-            "!": [
+            "and": [
               {
                 "len": [
                   {
-                    "out": "relocations"
+                    "var": "recipients"
                   }
+                ]
+              },
+              {
+                "===": [
+                  {
+                    "out": "status"
+                  },
+                  "done"
                 ]
               }
             ]
           },
           {
-            "seq": [
+            "let": [
               {
-                "call": [
-                  "require_recipients"
-                ]
+                "d0": {
+                  "at": [
+                    {
+                      "var": "recipients"
+                    },
+                    0
+                  ]
+                }
               },
               {
-                "map": [
+                "let": [
                   {
-                    "var": "recipients"
-                  },
-                  {
-                    "call": [
-                      "hit",
-                      {
-                        "var": "def"
-                      },
-                      [
+                    "w": {
+                      "if": [
                         {
-                          "obj": {
-                            "kind": "main",
-                            "sum": {
-                              "call": [
-                                "main_delta",
+                          "var": "cast.every"
+                        },
+                        {
+                          "sort": [
+                            {
+                              "filter": [
                                 {
-                                  "var": "def"
-                                }
+                                  "peers": []
+                                },
+                                {
+                                  "and": [
+                                    {
+                                      "!==": [
+                                        {
+                                          "var": "id"
+                                        },
+                                        {
+                                          "var": "me"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "!==": [
+                                        {
+                                          "var": "id"
+                                        },
+                                        {
+                                          "var": "d0"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      ">": [
+                                        {
+                                          "life_of": [
+                                            {
+                                              "var": "id"
+                                            }
+                                          ]
+                                        },
+                                        0
+                                      ]
+                                    },
+                                    {
+                                      "<=": [
+                                        {
+                                          "dist": [
+                                            {
+                                              "var": "d0"
+                                            },
+                                            {
+                                              "var": "id"
+                                            }
+                                          ]
+                                        },
+                                        3
+                                      ]
+                                    }
+                                  ]
+                                },
+                                "id"
                               ]
                             }
-                          }
+                          ]
+                        },
+                        {
+                          "slice": [
+                            {
+                              "sort": [
+                                {
+                                  "filter": [
+                                    {
+                                      "peers": []
+                                    },
+                                    {
+                                      "and": [
+                                        {
+                                          "!==": [
+                                            {
+                                              "var": "id"
+                                            },
+                                            {
+                                              "var": "me"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "!==": [
+                                            {
+                                              "var": "id"
+                                            },
+                                            {
+                                              "var": "d0"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          ">": [
+                                            {
+                                              "life_of": [
+                                                {
+                                                  "var": "id"
+                                                }
+                                              ]
+                                            },
+                                            0
+                                          ]
+                                        },
+                                        {
+                                          "<=": [
+                                            {
+                                              "dist": [
+                                                {
+                                                  "var": "d0"
+                                                },
+                                                {
+                                                  "var": "id"
+                                                }
+                                              ]
+                                            },
+                                            1
+                                          ]
+                                        },
+                                        {
+                                          "enemy_of": [
+                                            {
+                                              "var": "me"
+                                            },
+                                            {
+                                              "var": "id"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    "id"
+                                  ]
+                                }
+                              ]
+                            },
+                            0,
+                            1
+                          ]
                         }
                       ]
-                    ]
+                    }
                   },
-                  "def"
+                  {
+                    "seq": [
+                      {
+                        "map": [
+                          {
+                            "var": "w"
+                          },
+                          {
+                            "emit": [
+                              "links",
+                              {
+                                "obj": {
+                                  "kind": "squeeze",
+                                  "on": {
+                                    "var": "d0"
+                                  },
+                                  "with": {
+                                    "var": "x"
+                                  },
+                                  "by": {
+                                    "var": "me"
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "x"
+                        ]
+                      },
+                      {
+                        "if": [
+                          {
+                            "len": [
+                              {
+                                "var": "w"
+                              }
+                            ]
+                          },
+                          {
+                            "note": [
+                              "squeeze: ",
+                              {
+                                "len": [
+                                  {
+                                    "var": "w"
+                                  }
+                                ]
+                              },
+                              " unit(s) take the damage ",
+                              {
+                                "var": "d0"
+                              },
+                              " takes until the end of the turn"
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
                 ]
               }
             ]

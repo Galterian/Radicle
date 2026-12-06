@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_sound_wave",
   "name": "Sound wave",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -18,11 +18,11 @@
   "every": {
     "behaviour": "none"
   },
-  "text": "Damage from a distance. Deal damage with sound at some place.",
+  "text": "Damage from a distance: deal damage with sound up to 5 hexes away.",
   "flags": {
     "damage": "delta",
     "scope": "target",
-    "range": 2
+    "range": 5
   },
   "bot": {
     "tags": [
@@ -339,7 +339,7 @@
         "call": [
           "targets",
           "target",
-          2,
+          5,
           true
         ]
       },

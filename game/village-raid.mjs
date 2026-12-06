@@ -22,7 +22,8 @@ import { homeLabel } from './village-life.mjs';
 const dist = (a, b) => (Math.abs(a.q - b.q) + Math.abs(a.r - b.r) + Math.abs(a.q + a.r - b.q - b.r)) / 2;
 // Defaults; a village template's `raid` block (GameModels) overrides them.
 export const RAID = {
-  den_radius: 50, cooldown_turns: 30, wait_turns: 25, max_turns: 150, respawn_turns: 50, max_party: 6, reward: 10,
+  den_radius: 50, cooldown_turns: 50, wait_turns: 25,   // cooldown 50 (user 2026-12-05: a raid once per 50 turns; was 30)
+  max_turns: 150, respawn_turns: 50, max_party: 6, reward: 10,
   ally_price: 10, ally_units: 3, ally_radius: 150,
   party_roles: ['quest_giver', 'storyteller', 'smith', 'wizard', 'engineer', 'wanderer'],   // the leader first
 };

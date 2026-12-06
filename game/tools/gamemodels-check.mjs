@@ -117,7 +117,7 @@ for (let s = 0; s < 40; s++) {
   { const first = villageResidents(seed, o).map(rs => rs.name.split(',')[0]).slice(0, cat.races[o.race].person_names.length);
     assert.equal(new Set(first).size, first.length, `${seed}: two villagers share a name (${first})`); }
   for (const rs of villageResidents(seed, o)) assert.ok(!villageHexAt(seed, rs.q, rs.r)?.def && !villageHexAt(seed, rs.q, rs.r)?.wall, 'a resident never starts on a building or the wall');
-  for (const w of villageWanderers(seed, o)) { const d = dist(w, o); assert.ok(d >= 50 && d <= 100, `wanderer ${d} out`); }
+  for (const w of villageWanderers(seed, o)) { const d = dist(w, o); assert.ok(d >= 30 && d <= 50, `wanderer ${d} out`); }   // 2026-12-05: 30–50
   assert.equal(nearestVillage(seed, 0, 0).id, o.id);
   assert.ok(villagesNear(seed, 0, 0, 300).length >= 1);
 }
@@ -326,7 +326,15 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
     assert.equal(cat.races[race].alignment_pct, pct, `${race} ${pct}%`);
     const vt = Object.values(cat.villages).find(v => v.race === race && !v.size), roles = vt.residents.map(r => cat.npcs[r.npc]);
     // the 11-unit village (user 2026-11-29): 10 residents + 1 wanderer, cap 20, roles merged into one NPC each
-    assert.equal(vt.cap, 20); assert.equal(vt.residents.length, 10, `${race}: 10 residents`); assert.equal(vt.wanderers.npcs.length, 1, `${race}: 1 wanderer`);
+    assert.equal(vt.cap, 20); assert.equal(vt.residents.length, 10, `${race}: 10 residents`); assert.equal(vt.wanderers.npcs.length, 2, `${race}: 2 wanderers`);   // 2026-12-05: two per village
+    // wanderer rogues (2026-12-06): two different wanderers, Rogues with Invisibility first in the deck (a wild deck keeps
+    // the first 4 effects); the 2nd walked home is the ambusher (Rogue, Invisibility), whose barter trades an Invisibility
+    const [w1, w2] = vt.wanderers.npcs;
+    assert.notEqual(w1, w2, `${race}: two different wanderers`);
+    for (const w of [w1, w2]) assert.ok(cat.npcs[w].unit.classes?.includes('class_rogue') && cat.npcs[w].unit.deck_effects[0] === 'effect_invisibility', `${race}: ${w} a Rogue, Invisibility first`);
+    const amb = Object.entries(cat.npcs).find(([, n]) => n.rescued_from === w2);
+    assert.ok(amb && amb[1].role === 'ambusher' && amb[1].unit.classes?.includes('class_rogue') && amb[1].unit.deck_effects.includes('effect_invisibility'), `${race}: the 2nd wanderer walked home is a Rogue ambusher`);
+    assert.ok((amb[1].quests || []).some(q => cat.quests[q]?.consume && cat.quests[q].rewards.some(r => r.kind === 'effect' && r.id === 'effect_invisibility')), `${race}: the ambusher trades an Invisibility`);
     const count = (f) => roles.filter(f).length;
     assert.deepEqual([count(n => n.role === 'dragon'), count(n => n.role === 'builder'), count(n => n.repairs && n.builds), count(n => n.role === 'fighter'), vt.residents.filter(r => r.post === 'gate').length, vt.residents.filter(r => r.post === 'wall').length],
       [1, 1, 1, 0, 1, 1], `${race}: 1 dragon, 1 builder (for hire + repairs), no fighters, 1 gate unit, the quest giver on the wall`);
@@ -353,6 +361,15 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   // (a hero of no known race: 50 % good → starts at 65 − |50 − 70| / 2 = 55 with the Empire, 65 − 50 / 2 = 40 with the High Elves)
   assert.equal(V.villageRep('s', emV, 'peer:s', spied), 70, 'the spy\'s client: +5 per mission'); assert.equal(V.villageRep('s', { ...he, reputation: cat.villages.vil_high_elves.reputation }, 'peer:s', spied), 40, 'the target never knows');
   assert.equal(V.villageRep('s', emV, 'peer:w', [led([{ id: 'vhome:x_w0', v: em.id, d: 5 }], 'peer:w')]), 60, 'a wanderer walked home');
+  // the ruler (2026-12-06): allies at 80, ruler at 90; the earliest claim still standing at ≥ 90 rules; the race's title
+  assert.equal(emV.reputation.ally_all, 80); assert.equal(emV.reputation.ruler, 90); assert.equal(V.rulerTitle(emV), 'Governor');
+  { const claim = (id, turn, d) => led([{ id: 'vq:a', v: em.id, d }, { id: `vrule:${em.id}`, v: em.id, race: '', turn }], id);
+    assert.equal(V.villageRuler('s', emV, [claim('peer:b', 9, 40), claim('peer:a', 4, 40)])?.peer_id, 'peer:a', 'the earliest claim rules');
+    assert.equal(V.villageRuler('s', emV, [claim('peer:b', 9, 40), claim('peer:a', 4, 30)])?.peer_id, 'peer:b', 'one fallen under 90 is deposed (55 + 30 = 85)');
+    assert.equal(V.villageRuler('s', emV, [claim('peer:b', 4, 40), claim('peer:a', 4, 40)])?.peer_id, 'peer:a', 'a tie: the smaller peer id');
+    assert.equal(V.villageRuler('s', emV, [led([{ id: 'vq:a', v: em.id, d: 40 }], 'peer:c')]), null, 'no claim, no ruler');
+    const rd = [led([{ id: `vrdip:${V.pairKey(he.id, em.id)}#1`, v: em.id, v2: he.id, d: -5 }], 'peer:r')];
+    assert.equal(V.villageRelation(he, em, V.diplomacyLedger(rd)), 35, "the ruler's enmity: −5"); }
   // the hero's alignment: its race + its deeds; neutrality of villages at war
   assert.equal(V.heroAlignment([], 'peer:x', 'Undead'), 0); assert.equal(V.heroAlignment([], 'peer:x', ''), 50); assert.equal(V.heroAlignment([], 'peer:x', 'High Elves'), 100);
   assert.equal(V.heroAlignment([led([{ id: 'valign:hit:a', d: -5 }, { id: 'valign:hit:b', d: -5 }, { id: 'valign:quest:q', d: 5 }], 'peer:x')], 'peer:x', 'Empire'), 65);
@@ -486,7 +503,8 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   assert.equal(V.towerTarget(tw, [T('peer:b', 11, -3, 0)]), null, 'the dead');
   // R6 raids
   const cfg = R.raidCfg(v);
-  assert.equal(cfg.cooldown_turns, 30); assert.equal(cfg.respawn_turns, 50); assert.equal(cfg.max_party, 6);
+  assert.equal(cfg.cooldown_turns, 50); assert.equal(cfg.respawn_turns, 50);   // a raid per 50 turns (2026-12-05)
+  assert.equal(cfg.max_party, 6);
   assert.equal(R.raidCfg(v, { wait_turns: 2, den_radius: undefined }).wait_turns, 2); assert.equal(R.raidCfg(v, { den_radius: undefined }).den_radius, 50);
   const units = L.villageUnits(seed, v, { turn: 100, founded: 0, gone: new Map(), broken: new Set() });
   assert.equal(R.villageFull(seed, v, units, new Map()), true, 'every resident slot alive');

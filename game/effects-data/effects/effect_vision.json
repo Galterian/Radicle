@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_vision",
   "name": "Vision",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -14,15 +14,14 @@
   "kind": "scouting",
   "duration": "instant",
   "every": {
-    "behaviour": "none",
-    "note": "paper ∀ (take a Library effect) not modelled"
+    "behaviour": "resolver",
+    "note": "If an enemy is nearby, look at its hand (stat vs stat); else the location of an effect you have in hand, 20–50 hexes away, as a quest with guidance."
   },
-  "text": "Look at any unknown tile from the tileset or look at the enemy's hand (stat vs stat).",
-  "every_text": "Take a chosen effect from the Dimension Library and put into your discard pile.",
+  "text": "If an enemy is nearby, look at the enemy's hand (stat vs stat); else a random effect card's location 20–30 hexes away is shown as a quest with guidance.",
+  "every_text": "If an enemy is nearby, look at its hand (stat vs stat); else the location of an effect you have in hand (20–50 hexes away) as a quest with guidance.",
   "flags": {
     "scope": "target",
-    "vision": true,
-    "tileTarget": true
+    "vision": true
   },
   "card": {
     "name": "Vision",
@@ -71,7 +70,7 @@
       "effect_super_sense"
     ],
     "logic": {
-      "description": "Implemented 2026-10-29 (scout). A left-clicked tile → the map around it is revealed to me and a popup names what lies there (units, traps, obstacles, tokens). An enemy in contact instead → if my World beats theirs, they show me their hand (popup with the card names; the peek travels as an evt_peek envelope to me only). ∀ library leg: not implemented.",
+      "description": "Implemented 2026-10-29 (scout). A left-clicked tile → the map around it is revealed to me and a popup names what lies there (units, traps, obstacles, tokens). An enemy in contact instead → if my World beats theirs, they show me their hand (popup with the card names; the peek travels as an evt_peek envelope to me only). ∀ library leg: not implemented. 2026-12-06 (user): no tile look any more — with nobody in reach the outcome is a quest peek (peeks kind quest, every) and the caster's peer (UI only, nothing the resolver reads) picks a dungeon / building trap holding an effect card 20–30 hexes away (∀: one holding an effect in my hand, 20–50) — a 🔮 pill in the guide bar walks there.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -242,89 +241,101 @@
         ]
       },
       {
-        "if": [
+        "let": [
           {
-            "===": [
-              {
-                "var": "cast.target.kind"
-              },
-              "tile"
-            ]
+            "tgt": {
+              "at": [
+                {
+                  "var": "recipients"
+                },
+                0
+              ]
+            },
+            "el": {
+              "at": [
+                {
+                  "var": "elems"
+                },
+                0
+              ]
+            }
           },
           {
-            "seq": [
+            "if": [
               {
-                "emit": [
-                  "peeks",
+                "!": [
                   {
-                    "obj": {
-                      "by": {
-                        "var": "me"
-                      },
-                      "kind": "tile",
-                      "q": {
-                        "var": "cast.target.ref.q"
-                      },
-                      "r": {
-                        "var": "cast.target.ref.r"
-                      }
-                    }
+                    "var": "tgt"
                   }
                 ]
               },
               {
-                "set": [
-                  "recipients",
-                  []
-                ]
-              }
-            ]
-          },
-          {
-            "let": [
-              {
-                "tgt": {
-                  "at": [
-                    {
-                      "var": "recipients"
-                    },
-                    0
-                  ]
-                },
-                "el": {
-                  "at": [
-                    {
-                      "var": "elems"
-                    },
-                    0
-                  ]
-                }
-              },
-              {
-                "if": [
+                "seq": [
                   {
-                    "!": [
+                    "emit": [
+                      "peeks",
                       {
-                        "var": "tgt"
+                        "obj": {
+                          "by": {
+                            "var": "me"
+                          },
+                          "kind": "quest",
+                          "every": {
+                            "if": [
+                              {
+                                "var": "cast.every"
+                              },
+                              true,
+                              false
+                            ]
+                          }
+                        }
                       }
                     ]
                   },
                   {
+                    "note": [
+                      "no enemy in reach — Vision shows where an effect card lies"
+                    ]
+                  }
+                ]
+              },
+              {
+                "<=": [
+                  {
                     "call": [
-                      "fizzle",
-                      "nobody in reach and no tile"
+                      "my_stat",
+                      {
+                        "var": "el"
+                      }
                     ]
                   },
                   {
-                    "<=": [
+                    "stat_of": [
                       {
-                        "call": [
-                          "my_stat",
-                          {
-                            "var": "el"
-                          }
-                        ]
+                        "var": "tgt"
                       },
+                      {
+                        "var": "el"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "seq": [
+                  {
+                    "put": [
+                      "status",
+                      "fizzled"
+                    ]
+                  },
+                  {
+                    "note": [
+                      {
+                        "var": "tgt"
+                      },
+                      " keeps their hand hidden (World ",
                       {
                         "stat_of": [
                           {
@@ -334,62 +345,34 @@
                             "var": "el"
                           }
                         ]
-                      }
-                    ]
-                  },
-                  {
-                    "seq": [
+                      },
+                      " ≥ mine ",
                       {
-                        "put": [
-                          "status",
-                          "fizzled"
+                        "call": [
+                          "my_stat",
+                          {
+                            "var": "el"
+                          }
                         ]
                       },
-                      {
-                        "note": [
-                          {
-                            "var": "tgt"
-                          },
-                          " keeps their hand hidden (World ",
-                          {
-                            "stat_of": [
-                              {
-                                "var": "tgt"
-                              },
-                              {
-                                "var": "el"
-                              }
-                            ]
-                          },
-                          " ≥ mine ",
-                          {
-                            "call": [
-                              "my_stat",
-                              {
-                                "var": "el"
-                              }
-                            ]
-                          },
-                          ")"
-                        ]
-                      }
+                      ")"
                     ]
-                  },
+                  }
+                ]
+              },
+              {
+                "emit": [
+                  "peeks",
                   {
-                    "emit": [
-                      "peeks",
-                      {
-                        "obj": {
-                          "by": {
-                            "var": "me"
-                          },
-                          "kind": "hand",
-                          "of": {
-                            "var": "tgt"
-                          }
-                        }
+                    "obj": {
+                      "by": {
+                        "var": "me"
+                      },
+                      "kind": "hand",
+                      "of": {
+                        "var": "tgt"
                       }
-                    ]
+                    }
                   }
                 ]
               }

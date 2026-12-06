@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_light_darkness",
   "name": "Light / Darkness",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -15,9 +15,9 @@
   "duration": "channel",
   "every": {
     "behaviour": "resolver",
-    "note": "∀ instant (peer.mjs EVERY_INSTANT); channel ticks via cast._channel_tick"
+    "note": "Becomes a permanent with this instant Light/Darkness ability: when an enemy in contact attacks you, the instant is cast by itself and no one around you takes damage (the permanent is spent)."
   },
-  "text": "Until end of round, no one may deal damage to adjacent tiles and your tile. Channel: draw Fire token every action.",
+  "text": "Until the end of the turn, no one may deal damage to the adjacent tiles and your tile. Channel: draw a Fire token every action.",
   "every_text": "Instant.",
   "flags": {
     "zone": "no_damage",
@@ -28,7 +28,7 @@
     "channel": {
       "stop": "break"
     },
-    "everyInstant": true
+    "everyGuard": true
   },
   "bot": {
     "names": [
@@ -37,7 +37,7 @@
     "defence": true
   },
   "ui": {
-    "perm_help": "Light / Darkness (channel) — the no-damage zone around you is renewed every action while you keep the channel"
+    "perm_help": "Light / Darkness — no damage on your hex and around it until the end of the turn. Doubled: the first enemy Attack in contact casts it again by itself (then it is spent)"
   },
   "card": {
     "name": "Light / Darkness",

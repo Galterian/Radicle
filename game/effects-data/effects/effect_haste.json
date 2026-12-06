@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_haste",
   "name": "Haste",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -16,16 +16,14 @@
   "duration": "permanent",
   "every": {
     "behaviour": "resolver",
-    "note": "bonus action / extra card handled by peer.mjs (bonusAllowance)"
+    "note": "A passive permanent: whenever you play Empty Posture or Empty Move, it counts as a Move in combat."
   },
-  "text": "Draw an additional card and gain +1 bonus action per Haste you cast.",
+  "text": "A passive permanent: whenever you play Empty Posture or Empty Move, it counts as a Posture in combat.",
   "every_text": "Draw an additional card each round.",
   "flags": {
     "permanent": true,
-    "draw": 1,
-    "bonusPlans": 1,
-    "bonusOncePerTurn": true,
-    "everyHandSize": 1
+    "emptyAs": "P",
+    "everyEmptyAs": "M"
   },
   "card": {
     "name": "Haste",
@@ -322,12 +320,6 @@
         ]
       },
       {
-        "put": [
-          "draw",
-          1
-        ]
-      },
-      {
         "call": [
           "land_permanent"
         ]
@@ -338,5 +330,8 @@
         ]
       }
     ]
+  },
+  "ui": {
+    "perm_help": "Haste — your Empty Posture / Empty Move fights as a Posture (doubled: as a Move); it still emits / steps as the Empty card"
   }
 }

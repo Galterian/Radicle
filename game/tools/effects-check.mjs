@@ -402,15 +402,21 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
     return w;
   };
   const meta = { actor: 'C', effect_id: 'effect_metaphysics', elements: ['elem_space', 'elem_earth'], salt: 'mp', target: { kind: 'tile', ref: { q: 2, r: 2 } }, is_instant: false };
-  const mo = resolveEffect(mk(far), meta);
-  eq('metaphysics (no enemy adjacent) moves the Sacred Land next to me onto the chosen tile', [mo.status, mo.relocations, mo.hits.length], ['done', [{ kind: 'token', owner: 'A', id: 'f1', label: 'Sacred Land', by: 'C', q: 2, r: 2 }], 0]);
-  eq('metaphysics with an enemy adjacent deals damage, no surgery', [resolveEffect(mk(tiles), { ...meta, target: { kind: 'character', ref: 'E' } }).hits.length, resolveEffect(mk(tiles), meta).relocations.length], [1, 0]);
+  // Metaphysics 2026-12-06: damage + the squeeze (links kind squeeze).
+  const mph = { ...meta, target: { kind: 'character', ref: 'E' } };
+  const mo = resolveEffect(mk(tiles), mph), mo2 = resolveEffect(mk(tiles), { ...mph, every: true });
+  eq('metaphysics hits the enemy and squeezes it with the enemy next to it', [mo.hits.length, mo.links], [1, [{ kind: 'squeeze', on: 'E', with: 'F', by: 'C' }]]);
+  eq('metaphysics ∀ squeezes every other unit within 3 of it, allies too', mo2.links.map(l => l.with), ['A', 'F']);
+  eq('metaphysics with nobody in reach fizzles', [resolveEffect(mk(far), mph).status, resolveEffect(mk(far), mph).links.length], ['fizzled', 0]);
   const dis = { ...meta, effect_id: 'effect_disruption', elements: ['elem_souls', 'elem_harmony'] };
   eq('disruption moves the trap under the far enemy onto the chosen tile', resolveEffect(mk(far), dis).relocations, [{ kind: 'trap', owner: 'E', id: 't9', label: 'effect_poison', q: 2, r: 2 }]);
-  const mb = { actor: 'C', effect_id: 'effect_mind_blast', elements: ['elem_concentration'], salt: 'mb', target: { kind: 'tile', ref: { q: 5, r: 0 } }, is_instant: false, step: 1, of: 1, kept: [4] };
-  const mbo = resolveEffect(mk(far), mb);
-  eq('mind blast switches me with the enemy on the chosen tile and carries its trap over', [mbo.moves.map(m => [m.who, m.q, m.r]), mbo.relocations.map(r => [r.kind, r.q, r.r]), mbo.hits.length], [[['C', 5, 0], ['E', 0, 0]], [['trap', 0, 0]], 0]);
-  eq('mind blast on an enemy target keeps its point-buy damage leg', resolveEffect(mk(tiles), { ...mb, target: { kind: 'character', ref: 'E' } }).hits.length, 1);
+  // Mind Blast 2026-12-06: the buildings of the two tiles switch; ∀ with the resolver's pick (cast.bswap).
+  const mb = { actor: 'C', effect_id: 'effect_mind_blast', elements: ['elem_concentration'], salt: 'mb', target: { kind: 'character', ref: 'E' }, is_instant: false, step: 1, of: 1, kept: [4] };
+  const mbo = resolveEffect(mk(tiles), mb);
+  eq('mind blast hits, takes the same damage and switches the two tiles\' buildings', [mbo.hits.length, mbo.hits[0]?.selfDamageEqual, mbo.moves.length, mbo.relocations.map(r => [r.kind, r.a.q, r.a.r, r.b.q, r.b.r, r.via])], [1, true, 0, [['bswap', 0, 0, 1, 0, 'mind_blast']]]);
+  const mbe = resolveEffect(mk(far), { ...mb, every: true, of: 2, step: 2, bswap: { q: 3, r: 1, label: 'Mill' } });
+  eq('mind blast ∀ switches with the best building within 5 — nobody in reach, the cast still completes', [mbe.status, mbe.relocations.map(r => [r.b.q, r.b.r, r.via]), mbe.notes.includes('nobody in reach — the cast still completes')], ['done', [[3, 1, 'mind_blast_every']], true]);
+  eq('mind blast with nobody in reach fizzles', resolveEffect(mk(far), mb).status, 'fizzled');
   const aw = { actor: 'C', effect_id: 'effect_awake', elements: ['elem_harmony'], salt: 'aw', target: { kind: 'tile', ref: { q: 3, r: 0 } }, is_instant: false };
   eq('awake moves the adjacent ally first', resolveEffect(mk(far), aw).moves, [{ who: 'A', q: 3, r: 0, reason: 'awakened' }]);
   eq('awake without an adjacent ally moves me', resolveEffect(mk({ ...far, A: { q: -4, r: 0 } }), aw).moves[0].who, 'C');
@@ -536,7 +542,8 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   eq('companion release: never myself', releasedCompanions(cv(''), 'peer:O-sum1'), ['peer:O-sum2']);
   const vi = { actor: 'C', effect_id: 'effect_vision', elements: ['elem_time'], salt: 'vi', target: { kind: 'character', ref: 'E' }, is_instant: false };
   eq('vision: World 14 beats 10 → peek at E\'s hand', resolveEffect(w, vi).peeks, [{ by: 'C', kind: 'hand', of: 'E' }]);
-  eq('vision on a tile reveals the map there', resolveEffect(w, { ...vi, target: { kind: 'tile', ref: { q: 4, r: 4 } } }).peeks, [{ by: 'C', kind: 'tile', q: 4, r: 4 }]);
+  { const wf = world(stats, { C: { q: 0, r: 0 }, E: { q: 6, r: 0 }, F: { q: 0, r: 6 }, A: { q: -1, r: 0 } }, sides), o1 = resolveEffect(wf, { ...vi, target: null }), o2 = resolveEffect(wf, { ...vi, target: null, every: true });
+    eq('vision with no enemy in reach: a quest peek (∀ flagged), the cast completes (2026-12-06)', [o1.status, o1.peeks, o2.peeks], ['done', [{ by: 'C', kind: 'quest', every: false }], [{ by: 'C', kind: 'quest', every: true }]]); }
   eq('vision against a higher World fizzles', resolveEffect(world({ ...stats, C: M(12, 8, 16, 12) }, tiles, sides), vi).status, 'fizzled');
 }
 
@@ -675,7 +682,8 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   eq('fossil pick: tie → Earth', tileTokenElem({ effect_id: 'effect_fossilization' }, 'elem_earth', ms(12, 12)), 'elem_earth');
   eq('fossil pick: clicked Vitality', tileTokenElem({ effect_id: 'effect_fossilization', elem: 'elem_vitality' }, 'elem_earth', ms(1, 20)), 'elem_vitality');
   eq('fossil pick: clicked Fire is not offered → stat rule', tileTokenElem({ effect_id: 'effect_fossilization', elem: 'elem_fire' }, 'elem_earth', ms(1, 20)), 'elem_earth');
-  eq('other effects untouched (Ice Blast water)', tileTokenElem({ effect_id: 'effect_ice_blast', elem: 'elem_vitality' }, 'elem_water', ms(20, 1)), 'elem_water');
+  eq('Ice Blast: Vitality not offered → water (tie)', tileTokenElem({ effect_id: 'effect_ice_blast', elem: 'elem_vitality' }, 'elem_water', ms(20, 1)), 'elem_water');
+  eq('Ice Blast: clicked Fire (2026-12-06)', tileTokenElem({ effect_id: 'effect_ice_blast', elem: 'elem_fire' }, 'elem_water', ms(1, 1)), 'elem_fire');
   const tiles = { C: { q: 0, r: 0 }, E: { q: 1, r: 0 } };
   const sides = { C: 'a', E: 'b' };
   let landedV = null, landedLock = 0;

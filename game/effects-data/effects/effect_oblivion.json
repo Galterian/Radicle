@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_oblivion",
   "name": "Oblivion",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -16,7 +16,7 @@
   "duration": "permanent",
   "every": {
     "behaviour": "resolver",
-    "note": "the lock holds while the caster's permanent stands (peer.mjs planning filter)"
+    "note": "Range up to 3. The lock holds while the caster's permanent stands."
   },
   "text": "Target cannot play an action for the rest of the round; next rounds may play only Empty Posture (may destroy the permanent).",
   "flags": {
@@ -25,7 +25,8 @@
     "lockNextTurn": true,
     "permanent": true,
     "permTurns": 1,
-    "lockWhileStanding": true
+    "lockWhileStanding": true,
+    "everyRange": 3
   },
   "bot": {
     "tags": [
@@ -433,7 +434,15 @@
         "call": [
           "targets",
           "target",
-          1,
+          {
+            "if": [
+              {
+                "var": "cast.every"
+              },
+              3,
+              1
+            ]
+          },
           false
         ]
       },

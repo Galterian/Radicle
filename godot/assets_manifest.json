@@ -1,6 +1,6 @@
 {
-  "generated": "2026-12-04T21:50:48.249Z",
-  "total_bytes": 631779392,
+  "generated": "2026-12-06T09:57:42.957Z",
+  "total_bytes": 631850347,
   "count": 4154,
   "missing": 0,
   "entries": [
@@ -16436,7 +16436,7 @@
     },
     {
       "path": "assets/gamemodels/catalog.json",
-      "size": 2078207,
+      "size": 2100192,
       "src": "code"
     },
     {
@@ -20291,7 +20291,7 @@
     },
     {
       "path": "data/classes.json",
-      "size": 590430,
+      "size": 595374,
       "src": "code"
     },
     {
@@ -20376,7 +20376,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_aging.json",
-      "size": 10467,
+      "size": 10968,
       "src": "code"
     },
     {
@@ -20386,17 +20386,17 @@
     },
     {
       "path": "game/effects-data/effects/effect_artifice.json",
-      "size": 15574,
+      "size": 15601,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_aura.json",
-      "size": 8826,
+      "size": 8886,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_awake.json",
-      "size": 26985,
+      "size": 27023,
       "src": "code"
     },
     {
@@ -20411,17 +20411,17 @@
     },
     {
       "path": "game/effects-data/effects/effect_banish.json",
-      "size": 23696,
+      "size": 24450,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_blessing_curse.json",
-      "size": 10616,
+      "size": 11375,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_blizzard.json",
-      "size": 9028,
+      "size": 10138,
       "src": "code"
     },
     {
@@ -20431,27 +20431,27 @@
     },
     {
       "path": "game/effects-data/effects/effect_confusion.json",
-      "size": 9375,
+      "size": 10648,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_creation.json",
-      "size": 21332,
+      "size": 28278,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_dark_matter.json",
-      "size": 12482,
+      "size": 14862,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_delay_time.json",
-      "size": 8591,
+      "size": 8707,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_disable.json",
-      "size": 9340,
+      "size": 10009,
       "src": "code"
     },
     {
@@ -20536,27 +20536,27 @@
     },
     {
       "path": "game/effects-data/effects/effect_haste.json",
-      "size": 9366,
+      "size": 9475,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_ice_blast.json",
-      "size": 12948,
+      "size": 14913,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_inner_fire.json",
-      "size": 7821,
+      "size": 7963,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_invisibility.json",
-      "size": 14862,
+      "size": 18162,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_light_darkness.json",
-      "size": 8463,
+      "size": 8649,
       "src": "code"
     },
     {
@@ -20571,17 +20571,17 @@
     },
     {
       "path": "game/effects-data/effects/effect_metaphysics.json",
-      "size": 10169,
+      "size": 18809,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_meteor_shower.json",
-      "size": 8769,
+      "size": 10058,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_mind_blast.json",
-      "size": 11077,
+      "size": 15981,
       "src": "code"
     },
     {
@@ -20591,17 +20591,17 @@
     },
     {
       "path": "game/effects-data/effects/effect_mutate.json",
-      "size": 21908,
+      "size": 23217,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_nature_embrace.json",
-      "size": 8287,
+      "size": 9604,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_oblivion.json",
-      "size": 12703,
+      "size": 12861,
       "src": "code"
     },
     {
@@ -20611,32 +20611,32 @@
     },
     {
       "path": "game/effects-data/effects/effect_phantom.json",
-      "size": 7523,
+      "size": 8057,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_poison.json",
-      "size": 9944,
+      "size": 9999,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_possess_phylactery.json",
-      "size": 15699,
+      "size": 18971,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_potion_brew.json",
-      "size": 10118,
+      "size": 11404,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_resurrect_death_ward.json",
-      "size": 13423,
+      "size": 13945,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_shield.json",
-      "size": 8366,
+      "size": 8312,
       "src": "code"
     },
     {
@@ -20646,7 +20646,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_sound_wave.json",
-      "size": 10048,
+      "size": 10053,
       "src": "code"
     },
     {
@@ -20661,7 +20661,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_summoning.json",
-      "size": 12125,
+      "size": 12588,
       "src": "code"
     },
     {
@@ -20701,7 +20701,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_vision.json",
-      "size": 11029,
+      "size": 11020,
       "src": "code"
     },
     {

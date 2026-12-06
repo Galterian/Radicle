@@ -284,6 +284,26 @@ export const RULE_KEYS = {
   everyQuarry: (v) => typeof v === 'boolean',
   everyGather: (v) => typeof v === 'boolean',
   everyCastFrom: (v) => typeof v === 'boolean',
+  // 2026-12-06: Haste passive (EP / EM fights as …), Light/Darkness ∀ guard, Oblivion ∀ reach, Invisibility ∀ shared.
+  emptyAs: (v) => ['A', 'B', 'M', 'P'].includes(v),
+  everyEmptyAs: (v) => ['A', 'B', 'M', 'P'].includes(v),
+  everyGuard: (v) => typeof v === 'boolean',
+  everyRange: (v, c) => Number.isInteger(v) && v >= 1 && v <= c.range,
+  everyShareAllies: (v) => Number.isInteger(v) && v >= 1 && v <= 5,
+  // 2026-12-06: Ice Blast defence token (tenths of HP) and ∀ lock.
+  defenceToken: (v) => Number.isInteger(v) && v >= 1 && v <= 10,
+  everyLock: (v) => Number.isInteger(v) && v >= 1 && v <= 2,
+  // 2026-12-06: Mind Blast building switch (∀: within N).
+  buildingSwap: (v) => v === true,
+  everyBuildingSwap: (v) => Number.isInteger(v) && v >= 1 && v <= 10,
+  // 2026-12-06: Metaphysics squeeze (∀: within N of the target).
+  squeeze: (v) => Number.isInteger(v) && v >= 1 && v <= 3,
+  everySqueeze: (v) => Number.isInteger(v) && v >= 1 && v <= 5,
+  // 2026-12-06: Resurrect ∀ raises a fallen creature within N.
+  everyReviveRange: (v) => Number.isInteger(v) && v >= 2 && v <= 10,
+  // 2026-12-06: Phantom ∀ starts holding a permanent; Possess ∀ plays a summon of mine within N.
+  everyStartPerm: (v, c, E) => typeof v === 'string' && (!E || !!E[v]),
+  everyPossessSummon: (v) => Number.isInteger(v) && v >= 1 && v <= 3,
   permTurns: (v) => Number.isInteger(v) && v >= 1 && v <= 3,
   hides: (v) => typeof v === 'boolean',
   everyOutlastsChannel: (v) => typeof v === 'boolean',
@@ -516,8 +536,9 @@ export const STANDING_CALIBRATED = Object.freeze({
   'afflicted:d385ee9b1bd913bd': 'effect_confusion',
   'adjacent_lost:b6b9016e7f84dbd4': 'effect_delay_time',   // 2026-12-05: ∀ → 2 (2nd + 3rd action)
   'cast_in:4c71aa07a1c069a2': 'effect_disable',   // 2026-12-05: lowest-stat elements (∀ any) → negate
+  'cast_in:b34480abeb094a8a': 'effect_shield',   // 2026-12-06: no emission / Concentration → negate, spent
   'plan_emit:d338b1e174f46963': 'effect_empower',
-  'combat_out:591729279035e099': 'effect_inner_fire',
+  'combat_out:92b21ff2328b0ea3': 'effect_inner_fire',   // 2026-12-06: ∀ 3
   'breaks:59808c0d42541c97': 'effect_invisibility',
   'afflicted:7d2fa1dc7c03ac98': 'effect_sleep',
   'damage_in:935f5f2ba211437b': 'effect_super_sense',

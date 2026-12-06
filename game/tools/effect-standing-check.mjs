@@ -41,14 +41,14 @@ eq('they are schema chaosd6.effect/2', withStanding.filter(d => d.schema !== 'ch
 eq('their hooks = the reference\'s hooks', Object.fromEntries(withStanding.map(d => [d.id, Object.keys(d.standing).sort()]).sort()), Object.fromEntries(Object.entries(ST.STANDING_JS).map(([id, h]) => [id, Object.keys(h).sort()]).sort()));
 eq('STANDING_HOOKS = effect-engine STANDING_HOOK_NAMES', Object.keys(ST.STANDING_HOOKS), [...DE.STANDING_HOOK_NAMES]);
 const flagged = (k) => Object.keys(FX.EFFECT_RULES).filter(id => FX.EFFECT_RULES[id][k] !== undefined).sort();
-eq('everyInstant = the old EVERY_INSTANT set', flagged('everyInstant'), ['effect_emotions_bombard', 'effect_light_darkness', 'effect_teleportation', 'effect_the_void']);
+eq('everyInstant = the old EVERY_INSTANT set', flagged('everyInstant'), ['effect_emotions_bombard', 'effect_poison', 'effect_teleportation', 'effect_the_void']);   // 2026-12-06: Light/Darkness ∀ → guard, Poison ∀ → instant
 eq('permTurns = the old PERM_TURNS table', Object.fromEntries(flagged('permTurns').map(id => [id, FX.EFFECT_RULES[id].permTurns])), { effect_balefire: 1, effect_oblivion: 1 });
 eq('lockWhileStanding / everyPermanent / keepsCastOnDestroy / everyWidens / sensesTraps / hides', ['lockWhileStanding', 'everyPermanent', 'keepsCastOnDestroy', 'everyWidens', 'sensesTraps', 'hides'].map(flagged),
-  [['effect_oblivion'], ['effect_shield'], ['effect_aura'], ['effect_aura'], ['effect_super_sense'], ['effect_invisibility']]);
+  [['effect_oblivion'], [], ['effect_aura'], ['effect_aura'], ['effect_super_sense'], ['effect_invisibility']]);
 eq('F7 naturalKind flags = oracle natural-kinds-js.mjs NATURAL_KINDS (the JS reference)', Object.fromEntries(flagged('naturalKind').map(id => [id, FX.EFFECT_RULES[id].naturalKind])), Object.fromEntries(Object.entries(NP.NATURAL_KINDS).sort()));
 eq('F7 natural kinds are the primitives, contact kinds among them', [flagged('naturalKind').every(id => NP.NATURAL_KIND_NAMES.includes(FX.EFFECT_RULES[id].naturalKind)), NP.CONTACT_KINDS.every(k => NP.NATURAL_KIND_NAMES.includes(k))], [true, true]);
 eq('F7 everyOutlastsChannel / ignoresZones', ['everyOutlastsChannel', 'ignoresZones'].map(flagged), [['effect_awake'], ['effect_blizzard']]);
-eq('F4 bonus flags', [flagged('bonusPlans').map(id => [id, FX.EFFECT_RULES[id].bonusPlans]), ...['bonusOncePerTurn', 'bonusOneEmission', 'everyHandSize'].map(flagged)], [[['effect_balefire', 9], ['effect_haste', 1]], ['effect_haste'], ['effect_balefire'], ['effect_haste']]);
+eq('F4 bonus flags', [flagged('bonusPlans').map(id => [id, FX.EFFECT_RULES[id].bonusPlans]), ...['bonusOncePerTurn', 'bonusOneEmission', 'everyHandSize'].map(flagged)], [[['effect_balefire', 9]], [], ['effect_balefire'], []]);   // 2026-12-06: Haste is a passive permanent (emptyAs)
 eq('F5 summon flags', Object.fromEntries(flagged('summon').map(id => [id, FX.EFFECT_RULES[id].summon.kind])), { effect_elementals_air: 'elemental', effect_elementals_earth: 'elemental', effect_elementals_water: 'elemental', effect_golems_air: 'golem', effect_golems_earth: 'golem', effect_golems_water: 'golem', effect_resurrect_death_ward: 'resurrect', effect_summoning: 'library' });
 eq('F7 naturalKind() reads the definitions (installed by effects.mjs)', [NP.naturalKind('effect_mists'), NP.naturalKind('effect_fireball'), NP.isContactNatural('effect_love'), NP.isContactNatural('effect_petrify')], ['no_attack', null, true, false]);
 eq('answers(): data engine sees the same hooks as the reference', Object.keys(ST.STANDING_JS).flatMap(id => ST.STANDING_HOOK_NAMES.filter(h => ST.answers(id, h)).map(h => `${id}.${h}`)).sort(),
@@ -65,7 +65,7 @@ console.log(`-- 2. identity: data programs vs the JS reference (${N} argument se
     combat_out: () => ({ holder: pick(ids), code: pick(['A', 'B', 'EP', 'M']), dmg: pick([0, 1, 1, 2, 3]), every: R() < 0.3 }),
     damage_in: () => ({ holder: pick(ids), attacker: pick(ids), amount: pick([0, 1, 2, 5]), source: pick(['action', 'effect', 'trap']), every: R() < 0.3 }),
     cast_in: () => ({ holder: pick(ids), caster: pick(ids), effect_id: pick(['effect_fireball', 'effect_lightning']), last_elem: pick(['elem_fire', 'elem_air', 'elem_time']), every: R() < 0.5,
-      elements: pick([['elem_fire'], ['elem_air', 'elem_water'], ['elem_time', 'elem_souls']]), low_elems: pick([['elem_vitality'], ['elem_souls', 'elem_time', 'elem_space'], ['elem_air', 'elem_water', 'elem_earth', 'elem_fire']]) }),
+      elements: pick([['elem_fire'], ['elem_air', 'elem_water'], ['elem_time', 'elem_souls']]), low_elems: pick([['elem_vitality'], ['elem_souls', 'elem_time', 'elem_space'], ['elem_air', 'elem_water', 'elem_earth', 'elem_fire']]), holder_elem: pick([null, 'elem_concentration', 'elem_fire']) }),
     adjacent_lost: () => ({ holder: pick(ids), victim: pick(ids), every: R() < 0.3 }),
     plan_emit: () => { const of = 1 + Math.floor(R() * 4); return { holder: pick(ids), step: 1 + Math.floor(R() * of), of, every: R() < 0.3 }; },
     afflicted: () => ({ holder: pick(ids), victim: pick(ids), in_contact: R() < 0.5, every: R() < 0.3 }),
@@ -152,7 +152,7 @@ console.log('-- 6. bot / ui blocks (F8): validated, read by monster-deck / effec
   const subs = defs.get('effect_shield').$subs;
   const v = (d) => DE.validateEffectDef(d, subs);
   eq('the bundled Shield (bot block) validates', v(base), []);
-  eq('bot on /1 is refused', v({ ...base, schema: 'chaosd6.effect/1', card: undefined }), ['bot needs schema chaosd6.effect/2']);
+  eq('bot on /1 is refused', v({ ...base, schema: 'chaosd6.effect/1', card: undefined, standing: undefined, ui: undefined }), ['bot needs schema chaosd6.effect/2']);
   eq('unknown bot / ui keys and bad values are refused', [v({ ...base, bot: { fly: true } }), v({ ...base, bot: { names: ['(('] } }), v({ ...base, bot: { ai: true } }), v({ ...base, ui: { colour: 'red' } })].map(e => e.length > 0), [true, true, true, true]);
   eq('EFFECT_BOT / EFFECT_UI = the definitions', [Object.keys(FX.EFFECT_BOT).length, Object.keys(FX.EFFECT_UI).length], [[...defs.values()].filter(d => d.bot).length, [...defs.values()].filter(d => d.ui).length]);
   eq('ai: false on the effects bots cannot drive', Object.keys(FX.EFFECT_BOT).filter(id => FX.EFFECT_BOT[id].ai === false).sort(), ['effect_aura', 'effect_emotions_bombard', 'effect_invisibility']);

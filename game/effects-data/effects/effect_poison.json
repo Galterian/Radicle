@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_poison",
   "name": "Poison",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -16,7 +16,7 @@
   "duration": "trap",
   "every": {
     "behaviour": "resolver",
-    "note": "trap springs in peer.mjs (targeted, Σ max(0, 20 − stat) /10)"
+    "note": "Instant: doubled, it is cast as an instant (any action, at once); the trap is laid the same."
   },
   "text": "Leave this card as a trap on your tile after casting.",
   "flags": {
@@ -25,7 +25,8 @@
     "trap": {
       "trigger": "targeted",
       "mode": "damage"
-    }
+    },
+    "everyInstant": true
   },
   "card": {
     "name": "Poison",

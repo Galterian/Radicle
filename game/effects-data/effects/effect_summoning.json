@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_summoning",
   "name": "Summoning",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,10 +15,10 @@
   "duration": "cast",
   "every": {
     "behaviour": "resolver",
-    "note": "∀ binds a creature in view (cast.summon.bind, prepared by peer.mjs prepareSummon)"
+    "note": "Only when a monster stands within 10 hexes: a new summoned creature just like it is summoned instead of a random one."
   },
   "text": "Perform summoning of your archived creature or Library's top creature until Stat spent is rounded to the creature's Stats. On destruction: creature returns to your archives.",
-  "every_text": "Summon unknown creature from the tileset.",
+  "every_text": "Only when a monster stands within 10 hexes: a new summoned creature just like it instead of a random one.",
   "flags": {
     "permanent": true,
     "statBuy": true,
@@ -82,7 +82,7 @@
       "effect_elementals_air"
     ],
     "logic": {
-      "description": "Implemented stat buy (channeling). Summons the caster archived creature (or the Library top creature); the need is that creature stat sum (cast.need). Every emission banks the caster stat behind the element going out (card elements round-robin) until the bank is at least the need (creature stat sum); no dice, so nothing fails — a low stat only takes longer. The creature appears as the caster ally on completion and the card stays as a permanent with FIXED power 6 (Rule 24: the destroyer needs a 6); on destruction the creature vanishes and its card goes to the owner archive. The ∀ double cast instead binds an unknown creature in view: it must still be alive, visible and within 10 hexes at completion, otherwise the cast fizzles.",
+      "description": "Implemented stat buy (channeling). Summons the caster archived creature (or the Library top creature); the need is that creature stat sum (cast.need). Every emission banks the caster stat behind the element going out (card elements round-robin) until the bank is at least the need (creature stat sum); no dice, so nothing fails — a low stat only takes longer. The creature appears as the caster ally on completion and the card stays as a permanent with FIXED power 6 (Rule 24: the destroyer needs a 6); on destruction the creature vanishes and its card goes to the owner archive. The ∀ double cast instead binds an unknown creature in view: it must still be alive, visible and within 10 hexes at completion, otherwise the cast fizzles. 2026-12-06 (user): ∀ no longer binds the monster — the nearest enemy creature within 10 is copied (hooks/summon.json summon_plan: its creature_id / name / stat sum, no bind), a fresh companion of mine; no monster within 10 → the plain Summoning. The Summoner class casts it from its class card on a click (peer.mjs classCastCard / permCast, no card in hand).",
       "prerequisites": [
         {
           "id": "action_may_cast",

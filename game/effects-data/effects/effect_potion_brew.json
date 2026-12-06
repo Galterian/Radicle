@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_potion_brew",
   "name": "Potion brew",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -14,14 +14,16 @@
   "kind": "stat_token",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "Becomes a permanent with this ability: its holder casts the effect from it without losing it (peer.mjs permCast)."
   },
   "text": "Create a distributive potion; the target puts an element token over their hero as a permanent bonus until someone destroys it by point-buy.",
   "flags": {
     "scope": "self_or_ally",
     "statBonus": [
       "elem_vitality"
-    ]
+    ],
+    "everyCastFrom": true
   },
   "bot": {
     "tags": [
@@ -343,6 +345,51 @@
         ]
       },
       {
+        "if": [
+          {
+            "and": [
+              {
+                "var": "cast.every"
+              },
+              {
+                "!": [
+                  {
+                    "var": "cast._channel_tick"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "seq": [
+              {
+                "note": [
+                  "∀ it stands as a permanent — cast it from there"
+                ]
+              },
+              {
+                "emit": [
+                  "permanents",
+                  {
+                    "obj": {
+                      "on": {
+                        "var": "me"
+                      },
+                      "id": {
+                        "var": "effect_id"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "return": null
+              }
+            ]
+          }
+        ]
+      },
+      {
         "call": [
           "targets",
           "self_or_ally",
@@ -375,5 +422,8 @@
         ]
       }
     ]
+  },
+  "ui": {
+    "perm_help": "Doubled (∀): it becomes a permanent — click it to brew the potion from it; the permanent stays."
   }
 }

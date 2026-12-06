@@ -59,6 +59,10 @@ export function invisibilityBreaks(rv, opts = {}, self = 'effect_invisibility') 
 //   sensesTraps        → while it stands, its holder knows the traps on the six tiles around it
 //   altTrap            → with nobody in reach, the attached card becomes an 'enter' trap on a random free tile within 10 (Space Bending)
 //   tileTokenChoice: [elem, …] → its bonus tile token may be any of these (the cast's elem, else my higher stat)
+//   defenceToken: n → a defence token of n tenths of HP on the caster's tile (adds up; cuts a hit by round(Σ/10))
+//   everyLock: n → ∀: each recipient also loses n actions
+//   squeeze: n → the target is squeezed with the first other enemy within n of it (links kind squeeze); everySqueeze: n → ∀ everyone within n
+//   buildingSwap → the buildings of my tile and the target's tile switch (relocation kind 'bswap'); everyBuildingSwap: n → ∀ with cast.bswap
 //   tokenRetryKeeps    → a failed token roll keeps the lock + tokens bought; the retry emission buys the owed ones
 
 // EFFECT_RULES_JS — the hand-written flags of the JS reference engine (resolveEffectJs). The game reads EFFECT_RULES =
@@ -67,34 +71,34 @@ export const EFFECT_RULES_JS = {
   // damage
   effect_fireball:      { damage: 'delta', scope: 'target', tileToken: { kind: 'fire', elem: 'elem_fire' } },
   effect_lightning:     { damage: 'delta', scope: 'target', lock: 1 },
-  effect_sound_wave:    { damage: 'delta', scope: 'target', range: 2 },
+  effect_sound_wave:    { damage: 'delta', scope: 'target', range: 5 },
   effect_super_force:   { damage: 'delta', scope: 'target', push: 1 },
   effect_throw:         { damage: 'delta', scope: 'target', pullToken: true },   // Force Smash / Pull: steal an adjacent bonus tile token instead when one is in reach
-  effect_metaphysics:   { damage: 'delta', scope: 'target', tileTarget: true, surgery: 'unite' },    // no enemy adjacent: move a nearby feature / trap onto the chosen free tile
+  effect_metaphysics:   { damage: 'delta', scope: 'target', squeeze: 1, everySqueeze: 3 },   // 2026-12-06: the squeeze (links kind squeeze), peer.mjs    // no enemy adjacent: move a nearby feature / trap onto the chosen free tile
   effect_disruption:    { damage: 'delta', scope: 'target', tileTarget: true, surgery: 'split' },    // no enemy adjacent: move any visible trap (even under an enemy) onto the chosen free tile
   effect_awake:         { tileTarget: true, surgery: 'awake', permanent: true, channel: { stop: 'break' }, everyOutlastsChannel: true },   // (the extra "until contact" stop is keyed on effect_awake in peer.mjs — the validator only bounds stop 'break') move me / an ally in contact / a building or wall within 2 — clicked tile or the most beneficial spot within 10 (game/awake.mjs → cast.awake); channel: a Harmony token each action until contact; ∀ = the permanent stays + the target's stat (peer.mjs)
   effect_balefire:      { damage: 'delta', scope: 'target', permanent: true, fixedPower: 6, draw: 5, completesWithoutTarget: true, permTurns: 1, bonusPlans: 9, bonusOneEmission: true },   // Balefire(6): +5 cards, every card an instant until the end of my next turn
-  effect_poison:        { damage: 'delta', scope: 'target', trap: { trigger: 'targeted', mode: 'damage' } },   // + the card stays as a trap under me
+  effect_poison:        { damage: 'delta', scope: 'target', trap: { trigger: 'targeted', mode: 'damage' }, everyInstant: true },   // + the card stays as a trap under me
   effect_space_bending: { damage: 'delta', scope: 'target', lock: 1, altTrap: true },                          // nobody in reach → a random trap within 10
   effect_turn_life:     { damage: 'delta', scope: 'target', healIfNoTarget: true },
   effect_earthquake:    { damage: 'delta', scope: 'all_enemies', naturalKind: 'turn_tick' },
   effect_harm:          { damage: 'pointbuy', scope: 'target', permanent: true, selfShieldTokens: ['elem_vitality'], channel: { stop: 'break' } },
-  effect_mind_blast:    { damage: 'pointbuy', scope: 'target', selfDamageEqual: true, tileTarget: true, surgery: 'switch' },   // with a tile chosen: swap everything on my tile with everything on it
+  effect_mind_blast:    { damage: 'pointbuy', scope: 'target', selfDamageEqual: true, buildingSwap: true, everyBuildingSwap: 5 },   // 2026-12-06: the two tiles' buildings switch (∀: cast.bswap)
   effect_drain:         { damage: 'pointbuy', scope: 'target', healDealt: true },
-  effect_meteor_shower: { damage: 'pointbuy', scope: 'everyone', range: 10 },   // every unit within 10 hexes — me, allies, enemies
+  effect_meteor_shower: { damage: 'pointbuy', scope: 'everyone', range: 10, everyCastFrom: true },   // every unit within 10 hexes — me, allies, enemies
   effect_blizzard:      { damage: 'pointbuy', scope: 'all_enemies', zone: 'no_damage', ignoresZones: true, everyZone: { radius: 5, aura: 8 } },   // ∀: one zone of radius 5 (Aura holder: 8)   // its damage passes the no-damage zones (its own too)
-  effect_ice_blast:     { damage: 'pointbuy', scope: 'target', selfTileTokens: ['elem_water', 'elem_fire'], selfShieldTokens: ['elem_water'] },
+  effect_ice_blast:     { damage: 'pointbuy', scope: 'target', selfTileTokens: ['elem_water'], tileTokenChoice: ['elem_water', 'elem_fire'], defenceToken: 6, everyLock: 1 },   // 2026-12-06
   effect_dark_matter:   { damage: 'pointbuy', scope: 'target', selfShieldTokens: ['elem_space', 'elem_fire'], everyGather: true },   // ∀ (2026-12-05): walls / buildings 5–10 away come within 5 (cast.gather)
   // stat tokens
   effect_aging:          { scope: 'target', statPenalty: ['elem_time', 'elem_souls'], everyFeatureTrap: 10 },   // ∀ (2026-12-05): a Library card trap on a building within 10   // nobody in reach → a random building / artefact on a free tile within 2
   effect_combustion:     { scope: 'target', statPenalty: ['elem_harmony'], permanent: true, channel: { stop: 'break' } },
-  effect_mutate:         { scope: 'self_or_enemy', swapTokens: true, statBonusBest: true },   // on me: best for me; on an enemy: worst for them
-  effect_nature_embrace: { scope: 'self', swapTokens: true, statBonusBest: true },
-  effect_potion_brew:    { scope: 'self_or_ally', statBonus: ['elem_vitality'] },
+  effect_mutate:         { scope: 'self_or_enemy', swapTokens: true, statBonusBest: true, everyCastFrom: true },   // on me: best for me; on an enemy: worst for them
+  effect_nature_embrace: { scope: 'self', swapTokens: true, statBonusBest: true, everyCastFrom: true },
+  effect_potion_brew:    { scope: 'self_or_ally', statBonus: ['elem_vitality'], everyCastFrom: true },
   effect_artifice:       { scope: 'self', statBonus: ['elem_earth'], tileTarget: true, altTileToken: true, statBonusBest: true },   // with a tile (mine / adjacent): an element bonus token there instead
   // locks
   effect_fossilization: { scope: 'target', lockRestOfTurn: true, selfTileTokens: ['elem_earth'], selfShieldTokens: ['elem_earth'], tileTokenChoice: ['elem_earth', 'elem_vitality'], tokenRetryKeeps: true },
-  effect_oblivion:      { scope: 'target', lockRestOfTurn: true, lockNextTurn: true, permanent: true, permTurns: 1, lockWhileStanding: true },  // the lock holds while the caster's permanent stands
+  effect_oblivion:      { scope: 'target', lockRestOfTurn: true, lockNextTurn: true, permanent: true, permTurns: 1, lockWhileStanding: true, everyRange: 3 },  // the lock holds while the caster's permanent stands
   // permanents read as flags elsewhere
   effect_inner_fire:       { permanent: true },
   effect_summoning:        { permanent: true, statBuy: true, fixedPower: 6, summon: { kind: 'library', label: 'Summoning' } },   // stat buy of Souls → a creature of mine (peer.mjs spawns it)
@@ -104,16 +108,16 @@ export const EFFECT_RULES_JS = {
   effect_elementals_air:   { permanent: true, statBuy: true, fixedPower: 6, summon: { kind: 'elemental', label: 'Elementals', need: 30 } },   // Harmony, Concentration in turn → an elemental (need 30)
   effect_elementals_water: { permanent: true, statBuy: true, fixedPower: 6, summon: { kind: 'elemental', label: 'Elementals', need: 30 } },
   effect_elementals_earth: { permanent: true, statBuy: true, fixedPower: 6, summon: { kind: 'elemental', label: 'Elementals', need: 30 } },
-  effect_resurrect_death_ward: { permanent: true, statBuy: true, fixedPower: 6, resurrect: true, summon: { kind: 'resurrect', label: 'Resurrect' } },   // Vitality → raise the dead unit next to me / spawn an archived creature / Death Ward an ally
-  effect_invisibility:     { permanent: true, hides: true },   // point-buy permanent: hidden from enemies until I Attack / Block / start a cast (standing breaks, F3)
+  effect_resurrect_death_ward: { permanent: true, statBuy: true, fixedPower: 6, resurrect: true, summon: { kind: 'resurrect', label: 'Resurrect' }, everyReviveRange: 10 },   // Vitality → raise the dead unit next to me / spawn an archived creature / Death Ward an ally
+  effect_invisibility:     { permanent: true, hides: true, everyShareAllies: 2 },   // point-buy permanent: hidden from enemies until I Attack / Block / start a cast (standing breaks, F3)
   effect_emotions_bombard: { permanent: true, everyInstant: true },
   effect_aura:             { permanent: true, keepsCastOnDestroy: true, everyWidens: true },
-  effect_haste:            { permanent: true, draw: 1, bonusPlans: 1, bonusOncePerTurn: true, everyHandSize: 1 },
+  effect_haste:            { permanent: true, emptyAs: 'P', everyEmptyAs: 'M' },   // 2026-12-06: passive — my EP / EM fights as P (∀: M), peer.mjs
   // defence
-  effect_shield:         { shieldElem: true, everyPermanent: true },                        // ∀: becomes a permanent
+  effect_shield:         { permanent: true },   // 2026-12-06: negates the next enemy cast on me (standing cast_in) while I emit nothing / Concentration
   effect_disable:        { permanent: true },   // sits on me; fires by itself when an enemy effect is about to hurt me (peer.mjs), ∀: bars everyone
   effect_the_void:       { voidThisAction: true, selfTileTokens: ['elem_concentration'], permanent: true, channel: { stop: 'break' }, everyInstant: true },
-  effect_light_darkness: { zone: 'no_damage', selfTileTokens: ['elem_fire'], permanent: true, channel: { stop: 'break' }, everyInstant: true },
+  effect_light_darkness: { zone: 'no_damage', selfTileTokens: ['elem_fire'], permanent: true, channel: { stop: 'break' }, everyGuard: true },   // ∀ 2026-12-06: casts itself on an Attack in contact (peer.mjs)
   // traps (Rule 2/4): the card waits under me; the owner holds the fired perm-traps (Sleep, Confusion) at fixed power 6
   effect_traps_mastery:  { permanent: true, trapAttach: true, fixedPower: 6 },
   effect_sleep:          { trap: { trigger: 'enter', mode: 'perm' }, fixedPower: 6 },       // afflicted enemy cannot cast while in contact with me
@@ -127,10 +131,10 @@ export const EFFECT_RULES_JS = {
   effect_empower:        { permanent: true },                                     // spent to emit two elements of one cast in one action (peer.mjs planning)
   effect_spirit_link:    { permanent: true, spiritLink: true, naturalKind: 'link' },                   // an ally's stat is added to mine while it stands (∀: all four)
   effect_blessing_curse: { permanent: true, blessAttach: true },                  // the attached effect fires every action while this stands (an unbreakable channel)
-  effect_phantom:        { permanent: true, phantom: true },                      // a copy of me (stats + deck) fights for me; it falls at the first point of damage
-  effect_possess_phylactery: { permanent: true, scope: 'self', possess: true, fixedPower: 6 },   // user 2026-11-17: play a creature from my archive (cast.possess) while it stands; empty archive → the Phylactery permanent (click: shatter the nearest enemy's best permanent)
+  effect_phantom:        { permanent: true, phantom: true, everyStartPerm: 'effect_invisibility' },                      // a copy of me (stats + deck) fights for me; it falls at the first point of damage
+  effect_possess_phylactery: { permanent: true, scope: 'self', possess: true, fixedPower: 6, everyPossessSummon: 2 },   // user 2026-11-17: play a creature from my archive (cast.possess) while it stands; empty archive → the Phylactery permanent (click: shatter the nearest enemy's best permanent)
   // scouting
-  effect_vision:         { scope: 'target', vision: true, tileTarget: true },     // a tile: reveal the map around it; an enemy: beat their World (Time) → see their hand
+  effect_vision:         { scope: 'target', vision: true },   // 2026-12-06: an enemy → its hand; nobody → a quest peek (peer.mjs visionQuest)     // a tile: reveal the map around it; an enemy: beat their World (Time) → see their hand
   effect_super_sense:    { permanent: true, sensesTraps: true },                                     // see the traps around me; the permanent is spent to evade one point of damage (peer.mjs)
   // monster natural permanents (user rulings 2026-11-15, rule_monster_natural_permanents): never cast — a monster
   // starts with 2 copies of power 6 standing; what they do lives in peer.mjs hooks + game/natural-perms.mjs.
@@ -179,6 +183,7 @@ export function resolveEffectJs(ctx, cast) {
     if (tokKept) return;
     if (rule.lock) out.locks.push({ on: defId, n: lockN, by: me, effect_id: cast.effect_id });
     if (rule.lockRestOfTurn) out.locks.push({ on: defId, restOfTurn: true, nextTurn: !!rule.lockNextTurn, by: me, effect_id: cast.effect_id });
+    if (cast.every && rule.everyLock) out.locks.push({ on: defId, n: rule.everyLock, by: me, effect_id: cast.effect_id });   // Ice Blast ∀ (2026-12-06)
   };
   const myStat = (el) => ctx.statFor(me, el);
   const emptied = (status) => ({ ...out, status, hits: [], tokens: [], statTokens: [], locks: [], zones: [], heals: [], permanents: [], moves: [], shieldElem: null, disableElem: null, voidFor: [], draw: 0, summon: null, channels: [], traps: [], obstacles: [], links: [], pulls: [], relocations: [], peeks: [], possess: null, phantom: false });
@@ -203,10 +208,17 @@ export function resolveEffectJs(ctx, cast) {
     out.kept = kept;
     if (!complete) return emptied('casting');
   }
+  // ∀ "becomes a permanent with this ability" (2026-12-06, flags.everyCastFrom; Confusion has its own trap branch):
+  // nothing else happens now — the holder casts the effect from the permanent (peer.mjs permCast).
+  if (cast.every && rule.everyCastFrom && !rule.trap && !cast._channel_tick) {
+    out.notes.push('∀ it stands as a permanent — cast it from there');
+    out.permanents.push({ on: me, id: cast.effect_id });
+    return out;
+  }
 
   // Targets. Aura (Rule: every effect you cast becomes mass) widens a single target.
   const aura = ctx.hasPerm(me, 'effect_aura');
-  const range = rule.range || 1;
+  const range = (cast.every && rule.everyRange) || rule.range || 1;   // everyRange: Oblivion ∀ reaches 3 (2026-12-06)
   const alive = (id) => ctx.lifeOf(id) > 0;
   const declared = cast.target?.kind === 'character' ? cast.target.ref : null;
   // Invisibility (user ruling 2026-11-14): an invisible unit is hidden from its ENEMIES only (allies still
@@ -266,8 +278,8 @@ export function resolveEffectJs(ctx, cast) {
     if (sm.bind && !(alive(sm.bind) && visible(sm.bind) && ctx.dist(me, sm.bind) <= 10)) { out.status = 'fizzled'; out.notes.push('the creature is gone'); return out; }
     // Resurrect: the dead unit must still lie next to me; a Death Ward needs its ally alive next to me.
     if (sm.revive) {
-      const life = ctx.lifeOf(sm.revive), d = ctx.dist(me, sm.revive);
-      if (!(life <= 0 && d <= 1)) { out.status = 'fizzled'; out.notes.push(`nothing to raise here (${sm.revive} life ${life}, ${d} away)`); return out; }
+      const life = ctx.lifeOf(sm.revive), d = ctx.dist(me, sm.revive);   // ∀ Resurrect reaches 10 (2026-12-06)
+      if (!(life <= 0 && d <= (cast.every ? 10 : 1))) { out.status = 'fizzled'; out.notes.push(`nothing to raise here (${sm.revive} life ${life}, ${d} away)`); return out; }
       out.notes.push(`raise ${sm.revive} (life ${life}, ${d} away)`);
     }
     if (sm.ward && !(alive(sm.ward) && !ctx.enemyOf(me, sm.ward) && ctx.dist(me, sm.ward) <= 1)) { out.status = 'fizzled'; out.notes.push('no ally to ward'); return out; }
@@ -399,6 +411,25 @@ export function resolveEffectJs(ctx, cast) {
     for (const g of cast.gather) out.relocations.push(g);
     out.notes.push(`∀ dark matter gathers ${cast.gather.length} walls / buildings within 5`);
   }
+  // Mind Blast (2026-12-06, flags.buildingSwap): the buildings of my tile and the target's switch (peer.mjs buildingSwap);
+  // ∀ my building switches with the most beneficial one within N (the resolver's pick, cast.bswap; none → the plain switch).
+  // Metaphysics (2026-12-06, flags.squeeze): the target is squeezed with the first other enemy within N of it (∀: every
+  // other unit within everySqueeze) — the damage it takes is done to them as well until the end of the turn (peer.mjs).
+  if (rule.squeeze && recipients.length && out.status === 'done') {
+    const d0 = recipients[0];
+    const near = (rad) => [...ctx.peers()].filter(id => id !== me && id !== d0 && ctx.lifeOf(id) > 0 && ctx.dist(d0, id) <= rad);
+    const w = cast.every && rule.everySqueeze ? near(rule.everySqueeze).sort() : near(rule.squeeze).filter(id => ctx.enemyOf(me, id)).sort().slice(0, 1);
+    for (const x of w) out.links.push({ kind: 'squeeze', on: d0, with: x, by: me });
+    if (w.length) out.notes.push(`squeeze: ${w.length} unit(s) take the damage ${d0} takes until the end of the turn`);
+  }
+  const bswapped = !!(cast.every && rule.everyBuildingSwap && cast.bswap);
+  if (bswapped) {
+    out.relocations.push({ kind: 'bswap', owner: 'world', by: me, a: { q: myTile.q, r: myTile.r }, b: { q: cast.bswap.q, r: cast.bswap.r }, via: 'mind_blast_every' });
+    out.notes.push(`∀ mind blast switches my building with the ${cast.bswap.label} at (${cast.bswap.q},${cast.bswap.r})`);
+  } else if (rule.buildingSwap && recipients.length && out.status === 'done') {
+    const t = ctx.tileOf(recipients[0]);
+    if (t) out.relocations.push({ kind: 'bswap', owner: 'world', by: me, a: { q: myTile.q, r: myTile.r }, b: { q: t.q, r: t.r }, via: 'mind_blast' });
+  }
   if (rule.damage && !surgeryDone && !out.pulls.length && !(rule.pullToken && out.notes.some(n => n.startsWith('pull failed')))) {
     const healAlly = rule.healIfNoTarget && declared && declared !== me && alive(declared) && !ctx.enemyOf(me, declared) && ctx.dist(me, declared) <= 1 ? declared : null;
     if (healAlly) recipients = [];
@@ -419,7 +450,7 @@ export function resolveEffectJs(ctx, cast) {
         out.traps.push({ by: me, q: pick.q, r: pick.r, effect_id: card.effect_id, elements: [...card.elements], card_id: card.card_id || null, library: !card.card_id, power: TRAP_POWER, trigger: 'enter', mode: 'damage', holder: null });
         out.notes.push(`trap ${card.effect_id} laid at (${pick.q},${pick.r})`);
       }
-    } else if (!recipients.length && !rule.trap && !rule.completesWithoutTarget && !gathered) {
+    } else if (!recipients.length && !rule.trap && !rule.completesWithoutTarget && !gathered && !bswapped) {
       out.status = 'fizzled'; out.notes.push('nobody in reach');
     } else if (!recipients.length) out.notes.push(rule.trap ? 'nobody in reach — the trap is set' : 'nobody in reach — the cast still completes');
     for (const defId of recipients) {
@@ -534,6 +565,8 @@ export function resolveEffectJs(ctx, cast) {
     if (v > 0) out.tokens.push({ kind, elem: el, value: v, q: myTile.q, r: myTile.r });
   });
   if (keepTok && tokFailed) out.kept = newKept;
+  // defenceToken (Ice Blast 2026-12-06): a defence token worth N tenths of HP on my tile (cumulative, peer.mjs defenceCut).
+  if (rule.defenceToken) out.tokens.push({ kind: 'defence', elem: 'elem_water', value: rule.defenceToken, q: myTile.q, r: myTile.r });
   if (rule.zone === 'no_damage' && cast.every && rule.everyZone) out.zones.push({ q: myTile.q, r: myTile.r, rad: aura ? rule.everyZone.aura : rule.everyZone.radius });   // Blizzard ∀ (2026-12-05)
   else if (rule.zone === 'no_damage') {
     out.zones.push({ q: myTile.q, r: myTile.r });
@@ -633,17 +666,19 @@ export function resolveEffectJs(ctx, cast) {
   // is the Phylactery (peer.mjs: one click shatters the nearest enemy's best permanent, then it is spent).
   if (rule.possess) {
     const pk = cast.possess;
-    if (pk && typeof pk.creature_id === 'string' && pk.creature_id) {
+    const pb = pk && typeof pk.bind === 'string' && pk.bind ? pk.bind : null;
+    if (cast.every && pb && ctx.lifeOf(pb) > 0 && !ctx.enemyOf(me, pb) && ctx.dist(me, pb) <= 2) {   // ∀ (2026-12-06): a summon of mine
+      out.possess = { bind: pb }; out.notes.push(`∀ possess my summon ${pb}`);
+    } else if (pk && typeof pk.creature_id === 'string' && pk.creature_id) {
       out.possess = { creature: { creature_id: pk.creature_id, card_id: typeof pk.card_id === 'string' ? pk.card_id : null, name: typeof pk.name === 'string' ? pk.name : null } };
       out.notes.push(`possess ${pk.creature_id} from my archive`);
     } else { out.possess = { phylactery: true }; out.notes.push('no creature in my archive — the Phylactery'); }
   }
   // Vision: a tile → the map around it is revealed to me; an enemy in reach → my World (Time) must beat theirs to see their hand.
   if (rule.vision) {
-    if (cast.target?.kind === 'tile') { out.peeks.push({ by: me, kind: 'tile', q: cast.target.ref.q, r: cast.target.ref.r }); recipients = []; }
-    else {
+    {
       const tgt = recipients[0];
-      if (!tgt) { out.status = 'fizzled'; out.notes.push('nobody in reach and no tile'); }
+      if (!tgt) { out.peeks.push({ by: me, kind: 'quest', every: !!cast.every }); out.notes.push('no enemy in reach — Vision shows where an effect card lies'); }
       else if (myStat(elems[0]) <= ctx.statFor(tgt, elems[0])) { out.status = 'fizzled'; out.notes.push(`${tgt} keeps their hand hidden (World ${ctx.statFor(tgt, elems[0])} ≥ mine ${myStat(elems[0])})`); }
       else out.peeks.push({ by: me, kind: 'hand', of: tgt });
     }
@@ -665,6 +700,9 @@ export function resolveEffectJs(ctx, cast) {
   // behaviour but the card is already in front of the caster — don't double-land it.
   // Every permanent lands on the caster (Possess too since 2026-11-17: it stands in my holding).
   if (rule.permanent && out.status === 'done' && !cast._channel_tick) out.permanents.push({ on: me, id: cast.effect_id });
+  // Invisibility ∀ (2026-12-06): my allies within N get the permanent too (no card of theirs — it is temporary).
+  if (rule.everyShareAllies && cast.every && out.status === 'done' && !cast._channel_tick)
+    for (const a of [...ctx.peers()].filter(id => id !== me && !ctx.enemyOf(me, id) && ctx.lifeOf(id) > 0 && ctx.dist(me, id) <= 2).sort()) out.permanents.push({ on: a, id: cast.effect_id });
   // Register the channel on the original cast; the tick path never re-emits one.
   if (rule.channel && out.status === 'done' && !cast._channel_tick) {
     out.channels.push({

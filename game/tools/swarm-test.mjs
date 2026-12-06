@@ -98,7 +98,8 @@ const classProfile = (cid) => {
     _profiles.set(cid, { recs, data: d?.data || {},
       trapAware: hooks.has('step') || hooks.has('dungeon_step') || recs.has('disable_traps'),
       wantsContact: hooks.has('contact') || hooks.has('combat_in'),
-      places: recs.has('copy_building') || recs.has('build') });   // a tile click where a building rises
+      places: recs.has('copy_building') || recs.has('build'),
+      castsFrom: d?.flags?.local?.op === 'grant' });   // 2026-12-06: Summoner — the click casts Summoning from the class   // a tile click where a building rises
   }
   return _profiles.get(cid);
 };
@@ -192,6 +193,8 @@ function startAgent(peerId, port, attempt = 0) {
     else if (pf.trapAware) { const t = foeTraps.find(t => t.d >= 1 && t.d <= 8) || buildingsNear(seed, here, 8).find(b => b.d >= 1); if (t) { out.goal = { q: t.q, r: t.r }; out.goalP = 0.5; } }
     if (needs === 'monster_near' && (!wild.length || dist(wild[0]) > (D.lure_range ?? 10))) { const w = wild.find(p => dist(p) <= 25); if (w) { out.goal = { q: w.tile_q, r: w.tile_r }; out.goalP = 0.6; } }
     if ((needs === 'enemy_near' || pf.wantsContact) && enemies[0] && dist(enemies[0]) > 1) { out.goal = { q: enemies[0].tile_q, r: enemies[0].tile_r }; out.goalP = 0.8; }
+    // Summoner (2026-12-06): its Summoning is cast from the class — keep emitting (Empty Posture) while it goes on.
+    if (pf.castsFrom && a.permCast === cid) { queue('EMPTY', skillsFor('P')); send({ kind: 'lock' }); out.act = true; return out; }
     // Readiness.
     if (cs.kind === 'passive' || cs.kind === 'static') return out;   // fires by itself
     if (cs.archived) { skipClass(cid, 'archived'); return out; }
@@ -238,6 +241,7 @@ function startAgent(peerId, port, attempt = 0) {
       send({ kind: 'lock' });
       out.act = true; return out;
     }
+    if (pf.castsFrom) { useClass(cid); queue('EMPTY', skillsFor('P')); send({ kind: 'lock' }); out.act = true; return out; }
     // Everything else (no needs the bot can check) — just click.
     useClass(cid); return out;
   };
@@ -602,7 +606,7 @@ function startAgent(peerId, port, attempt = 0) {
     const m = JSON.parse(e.data);
     if (m.kind === 'hello') { a.me = m.peer_id; a.hand = m.hand || []; if (m.map) { a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); } for (const p of m.peers || []) a.peers.set(p.peer_id, p); log(`  ${peerId} hello: map ${a.map.size()} hexes / ${a.map.blockCount()} blocks`); }
     if (m.kind === 'map') { if (m.map.seed !== a.map.seed) a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); }
-    if (m.kind === 'hand') { if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.banned && typeof m.banned === 'object') a.banned = m.banned; a.risky = m.risky && typeof m.risky === 'object' ? m.risky : null; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
+    if (m.kind === 'hand') { if (m.perm_cast !== undefined) a.permCast = m.perm_cast || null; if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.banned && typeof m.banned === 'object') a.banned = m.banned; a.risky = m.risky && typeof m.risky === 'object' ? m.risky : null; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
     if (m.kind === 'talk' && m.who === 'hero' && m.npc === a.parleyWith) {   // Phase C: one parley topic, then done
       // the first menu comes before their node told us its archive (p_trade "asking…"): ask again, up to 3 times
       const waiting = (m.topics || []).some(t => t.id === 'p_trade' && /^asking/.test(t.disabled || ''));

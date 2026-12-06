@@ -31,7 +31,7 @@ const BRANCHES = {
   effect_creation: { chosen: (o, c) => c.target?.kind === 'tile' && o.obstacles.some(x => x.q === c.target.ref.q && x.r === c.target.ref.r), auto: (o, c) => c.target?.kind !== 'tile' && o.obstacles.length, three: (o) => o.obstacles.length === 3, quarry: (o, c) => c.every && has(o, 'Stone Quarry'), fizzled: fz('no free hex in front') },
   effect_spirit_link: { one: (o) => o.links.length === 1, all: (o) => o.links.length === 4, defaultVitality: (o, c) => o.links.length === 1 && o.links[0].stat === 'vitality' && c.link?.stat !== 'vitality', fizzled: fz('no ally to link') },
   effect_phantom: { phantom: (o) => o.phantom === true && o.permanents.length === 1, blocked: (o) => o.status === 'blocked' && !o.phantom },
-  effect_vision: { tile: (o) => o.peeks.some(p => p.kind === 'tile'), hand: (o) => o.peeks.some(p => p.kind === 'hand'), hidden: (o) => has(o, 'keeps their hand hidden'), nobody: fz('nobody in reach and no tile') },
+  effect_vision: { quest: (o) => o.peeks.some(p => p.kind === 'quest' && !p.every), quest_every: (o) => o.peeks.some(p => p.kind === 'quest' && p.every), hand: (o) => o.peeks.some(p => p.kind === 'hand'), hidden: (o) => has(o, 'keeps their hand hidden') },   // 2026-12-06: no tile look; nobody → a quest peek
   // 2026-11-17: Possess plays an archived creature (cast.possess) or becomes the Phylactery; the permanent is always mine.
   effect_possess_phylactery: { creature: (o, c) => !!o.possess?.creature && o.permanents.length === 1 && o.permanents[0].on === c.actor, phylactery: (o, c) => o.possess?.phylactery === true && o.permanents.length === 1 && o.permanents[0].on === c.actor,
     blocked: (o) => o.status === 'blocked' && !o.possess },

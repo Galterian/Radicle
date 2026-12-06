@@ -925,21 +925,22 @@ export function createRenderer(canvas, state) {
       if (!inView(tx, ty)) continue;
       ctx.beginPath();
       ctx.rect(tx - 7, ty - 7, 14, 14);
-      ctx.fillStyle = t.kind === 'shield' ? '#0b0d12' : (ELEM_COLOR[t.elem] || '#ccc');
+      const hollow = t.kind === 'shield' || t.kind === 'defence';
+      ctx.fillStyle = hollow ? '#0b0d12' : (ELEM_COLOR[t.elem] || '#ccc');
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = ELEM_COLOR[t.elem] || '#ccc';
       ctx.stroke();
-      ctx.fillStyle = t.kind === 'shield' ? (ELEM_COLOR[t.elem] || '#ccc') : '#0b0d12';
+      ctx.fillStyle = hollow ? (ELEM_COLOR[t.elem] || '#ccc') : '#0b0d12';
       ctx.font = 'bold 10px ui-monospace, Consolas, monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(String(t.value), tx, ty + 4);
+      ctx.fillText(t.kind === 'defence' ? String(t.value / 10) : String(t.value), tx, ty + 4);   // defence: HP (2026-12-06)
       if (!t.world) {
         const letter = ELEM_LETTER[t.elem] || '?';
         ctx.font = 'bold 8px ui-sans-serif, system-ui, sans-serif';
         ctx.lineWidth = 2.5;
         ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-        const lbl = t.kind === 'shield' ? `${letter}🛡` : `${letter}+`;
+        const lbl = t.kind === 'shield' ? `${letter}🛡` : t.kind === 'defence' ? '🛡HP' : `${letter}+`;
         ctx.strokeText(lbl, tx, ty - 9);
         ctx.fillStyle = ELEM_COLOR[t.elem] || '#ccc';
         ctx.fillText(lbl, tx, ty - 9);

@@ -12,7 +12,7 @@ const BRANCHES = {
   effect_sound_wave: { hit: (o) => o.hits.length > 0, range2: (o, c, w) => o.hits.some(h => w.dist(c.actor, h.victim) === 2), fizzled: (o) => o.status === 'fizzled' },
   effect_drain: { healDealt: (o) => o.hits.some(h => h.healDealt), casting: (o) => o.status === 'casting', retry: (o) => o.status === 'retry' },
   effect_blizzard: { hits: (o) => o.hits.length > 1, zones: (o) => o.zones.length === 7, fizzledZones: (o) => o.status === 'fizzled' && o.zones.length === 7 },
-  effect_ice_blast: { bonus: (o) => o.tokens.filter(t => t.kind === 'bonus').length === 2, shield: (o) => o.tokens.some(t => t.kind === 'shield'), hit: (o) => o.hits.length > 0, retry: (o) => o.status === 'retry' },
+  effect_ice_blast: { bonus: (o) => o.tokens.filter(t => t.kind === 'bonus').length === 1, defence: (o) => o.tokens.some(t => t.kind === 'defence' && t.value === 6), lock: (o) => o.locks.some(l => l.n === 1), hit: (o) => o.hits.length > 0, retry: (o) => o.status === 'retry' },
   effect_dark_matter: { shields: (o) => o.tokens.filter(t => t.kind === 'shield').length === 2, hit: (o) => o.hits.length > 0 },
   effect_potion_brew: { onAlly: (o, c) => o.statTokens.some(t => t.on !== c.actor), onMe: (o, c) => o.statTokens.some(t => t.on === c.actor), auraMany: (o) => new Set(o.statTokens.map(t => t.on)).size > 1 },
   effect_nature_embrace: { lift: (o, c) => o.statTokens.some(t => t.on === c.actor && t.value > 0), dent: (o, c) => o.statTokens.some(t => t.on === c.actor && t.value < 0) },   // (hostile: gone 2026-12-05 — Aura ∀ widens a buff to allies only)

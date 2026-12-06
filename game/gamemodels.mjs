@@ -52,7 +52,8 @@ export const CHARGE_KINDS = {
 };
 // dragon (user 2026-11-25): guards the centre building (post "centre"); engineer: builds a siege engine for a price
 // (its consume quests reward one); siege: the engine itself — a follower that only plays EP / EM (npc.siege)
-export const ROLES = ['quest_giver', 'storyteller', 'builder', 'healer', 'guard', 'villager', 'wanderer', 'smith', 'wizard', 'mercenary', 'trader', 'dragon', 'engineer', 'siege', 'diplomat', 'fighter', 'trap_seeker'];   // + trap_seeker (2026-11-29 phase D: a wanderer walked home, for hire; rescued_from) + diplomat (leads to other villages), fighter (fights the villages at war; back after 50 turns) — 2026-11-25
+export const ROLES = ['quest_giver', 'storyteller', 'builder', 'healer', 'guard', 'villager', 'wanderer', 'smith', 'wizard', 'mercenary', 'trader', 'dragon', 'engineer', 'siege', 'diplomat', 'fighter', 'trap_seeker', 'ambusher'];   // + ambusher (2026-12-06: the 2nd wanderer walked home, a Rogue for hire — an Ambush from Invisibility; rescued_from)
+// + trap_seeker (2026-11-29 phase D: a wanderer walked home, for hire; rescued_from) + diplomat (leads to other villages), fighter (fights the villages at war; back after 50 turns) — 2026-11-25
 // A siege engine's class (npc.siege, user 2026-11-25), once per turn, ready at the start of each turn:
 //   catapult — a stone onto a hex min..max away (2..4), flying `speed` hexes an action: 1 damage to an enemy there
 //   ballista — a bolt along a line, hexes 1..max (3): 1 damage to each enemy on its path as it passes
@@ -150,6 +151,7 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if (!r.person_names?.length) e(id, 'person_names needed');
     // alignment in percent of good (user 2026-11-25: High Elves 100 … Undead 0): two villages start at 100 − 2·|gap|
     if (!(Number.isFinite(r.alignment_pct) && r.alignment_pct >= 0 && r.alignment_pct <= 100)) e(id, 'alignment_pct 0..100 (percent of good) needed');
+    if (r.ruler_title !== undefined && !(typeof r.ruler_title === 'string' && r.ruler_title.length >= 2 && r.ruler_title.length <= 30)) e(id, 'ruler_title: 2..30 characters (2026-12-06: what a village of this race calls the hero it chose)');
   }
   for (const [id, b] of Object.entries(m.building)) {
     if (!m.race[b.race]) e(id, `unknown race ${b.race}`);
@@ -218,7 +220,7 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
       }
     }
     // the trap seeker (2026-11-29 phase D): the wanderer it was before a hero walked it home (same race, a wanderer)
-    if ((n.role === 'trap_seeker') !== (n.rescued_from !== undefined)) e(id, 'rescued_from: exactly a trap_seeker names the wanderer it was');
+    if ((n.role === 'trap_seeker' || n.role === 'ambusher') !== (n.rescued_from !== undefined)) e(id, 'rescued_from: exactly a trap_seeker / ambusher names the wanderer it was');
     if (n.rescued_from !== undefined && (m.npc[n.rescued_from]?.role !== 'wanderer' || m.npc[n.rescued_from].race !== n.race)) e(id, `rescued_from: ${n.rescued_from} is no wanderer of ${n.race}`);
     if (n.rescued_from !== undefined && Object.values(m.npc).some(o => o !== n && o.rescued_from === n.rescued_from)) e(id, `rescued_from: another trap seeker was ${n.rescued_from} too`);
     if (n.charges !== undefined) {   // a Smith's charge items (2026-11-29): ids of charge definitions it sells (none: all of them)
@@ -350,13 +352,15 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if ((v.residents || []).filter(rs => m.npc[rs.npc]?.role === 'builder').length > 2) e(id, 'at most two builders (one for hire, one mason)');
     if (!v.size && (v.residents || []).some(rs => npcHasRole(m.npc[rs.npc], 'diplomat')) && !(v.layout || []).some(l => m.building[l.building]?.role === 'ministry')) e(id, 'a diplomat needs the Ministry of Foreign Affairs in the layout');
     const [a, b] = v.wanderers?.ring || [];
-    if (!(a >= 50 && b <= 100 && a < b)) e(id, 'wanderers.ring within [50, 100]');
+    if (!(a >= 25 && b <= 100 && a < b)) e(id, 'wanderers.ring within [25, 100]');   // 2026-12-05: two wanderers 30–50 out (was ≥ 50)
     for (const w of v.wanderers?.npcs || []) if (m.npc[w]?.role !== 'wanderer') e(id, `wanderer ${w} missing or not a wanderer`);
     const rp = v.reputation || {};
     // relationship in percent (user 2026-11-24): 0 ≤ hostile < start < enter ≤ ally_all ≤ 100; a hero starts at
     // 65 − |hero goodness − village race goodness| / 2 (2026-11-29 #2 — neither start nor start_same_race is read for it)
     const pct = (x) => Number.isFinite(x) && x >= 0 && x <= 100;
     if (!(pct(rp.hostile) && pct(rp.start) && pct(rp.enter) && pct(rp.ally_all) && rp.hostile < rp.start && rp.start < rp.enter && rp.enter <= rp.ally_all)) e(id, 'reputation (percent): 0 ≤ hostile < start < enter ≤ ally_all ≤ 100');
+    // 2026-12-06: at ruler (90) the village chooses a hero as its ruler (race ruler_title); optional, ≥ ally_all
+    if (rp.ruler !== undefined && !(pct(rp.ruler) && rp.ruler >= rp.ally_all)) e(id, 'reputation.ruler (percent): ally_all..100');
     if (rp.start_same_race !== undefined && !(pct(rp.start_same_race) && rp.start_same_race >= rp.start)) e(id, 'reputation.start_same_race: start..100');
     for (const k of ['building_broken', 'villager_attacked', 'trespass']) if (!(Number.isFinite(rp[k]) && rp[k] <= 0)) e(id, `reputation.${k}: a drop (≤ 0)`);
     if (!(Number.isFinite(rp.threat_radius) && rp.threat_radius > 0)) e(id, 'reputation.threat_radius: hexes around the centre where a hostile village attacks');
@@ -387,7 +391,7 @@ export function compileCatalog(m) {
   const pick = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
   return {
     format: 1, hash: sha.digest('hex'),
-    races: Object.fromEntries(Object.entries(m.race).map(([id, r]) => [id, pick(r, ['name', 'temper', 'village', 'village_names', 'person_names', 'wbc3_race', 'alignment', 'alignment_pct'])])),
+    races: Object.fromEntries(Object.entries(m.race).map(([id, r]) => [id, pick(r, ['name', 'temper', 'village', 'village_names', 'person_names', 'wbc3_race', 'alignment', 'alignment_pct', 'ruler_title'])])),
     buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'produces', 'text']), sprites: b.card.resources.sprites }])),
     villages: Object.fromEntries(Object.entries(m.village).map(([id, v]) => [id, pick(v, ['race', 'size', 'team', 'radius', 'clear_radius', 'cap', 'layout', 'residents', 'wanderers', 'reputation', 'quests', 'wall', 'raid'])])),
     npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs', 'traps', 'rescued_from', 'charges']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),

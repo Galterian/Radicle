@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Oracles for js/village-traps.js (phase D, 2026-11-29): the wizard's trap sites, what it lays next, armed / sprung
 // records, the banish hex. Pure — no catalog, no peers.   node tools/village-traps-check.mjs → "all village trap checks passed"
-import { trapSites, trapKindFor, nextTrap, trapsLeft, armedVillageTraps, trapSlots, villageTrapId, isVillageTrapId, banishTile, trapCfg } from '../js/village-traps.js';
+import { trapSites, trapKindFor, nextTrap, trapsLeft, armedVillageTraps, trapSlots, villageTrapId, isVillageTrapId, banishTile, trapCfg, heroTrapId, isHeroTrapId, heroTrapsLaid, HIRED_WIZARD } from '../js/village-traps.js';
 
 let fails = 0;
 const eq = (label, got, want) => { const a = JSON.stringify(got), b = JSON.stringify(want); if (a !== b) { fails++; console.log(`FAIL ${label}: got ${a}, want ${b}`); } else console.log(`ok   ${label}`); };
@@ -45,6 +45,16 @@ eq('max 20 armed: nothing more to lay', nextTrap('seed-a', v, sites, [...e1, ...
 eq('worldLens Map input works too', armedVillageTraps(new Map(e1.map(e => [e.id, e]))).length, 1);
 eq('only this village', armedVillageTraps(e1, 'vil:9,9').length, 0);
 eq('defaults: n 2, range 15', [armedVillageTraps(e1)[0].n, armedVillageTraps(e1)[0].range], [2, 15]);
+// the hired wizard's traps (2026-12-06): vtrp:hire:<label>:<n> with an owner — not the village's slots, armed only with an owner
+const ht = (n, extra = {}) => ({ id: heroTrapId('vil_1_2_r7_f', n), v: v.id, owner: 'peer:hero', side: 'player', q: 200 + n, r: 200, effect_id: 'effect_fireball', mode: 'damage', site: 'order', turn: 7, at: 21 + n, ...extra });
+const hs = [ht(1), ht(2), ht(3, { mode: 'lock', n: 3 })];
+eq('hero traps: listed with owner + side when no village is asked', armedVillageTraps(hs).map(t => [t.owner, t.side, t.mode]), [['peer:hero', 'player', 'damage'], ['peer:hero', 'player', 'damage'], ['peer:hero', 'player', 'lock']]);
+eq('hero traps: never the village\'s own', [armedVillageTraps(hs, v.id).length, trapSlots(hs, v.id).size], [0, 0]);
+eq('hero traps: an id without an owner is no trap', armedVillageTraps([{ ...ht(4), owner: undefined }]).length, 0);
+eq('hero traps: a gone edit disarms it, it still counts as laid', [armedVillageTraps([...hs, { id: ht(1).id, gone: true, at: 40 }]).length, heroTrapsLaid([...hs, { id: ht(1).id, gone: true, at: 40 }], 'vil_1_2_r7_f')], [2, 3]);
+eq('hero traps: counted since the hire', [heroTrapsLaid(hs, 'vil_1_2_r7_f', 23), heroTrapsLaid(hs, 'other')], [2, 0]);
+eq('hero traps: the id is a village-trap id (the springs log)', [isVillageTrapId(ht(1).id), isHeroTrapId(ht(1).id), isHeroTrapId(villageTrapId(v.id, 0, 0))], [true, true, false]);
+eq('the hire: 10 traps or 50 turns', [HIRED_WIZARD.traps, HIRED_WIZARD.turns], [10, 50]);
 // banish: 15 from the trap, away from the village, the same hex on every peer
 const tp = { ...armedVillageTraps(e1)[0], mode: 'banish', range: 15 };
 const b1 = banishTile('seed-a', tp, v, free), b2 = banishTile('seed-a', tp, v, free);

@@ -45,16 +45,19 @@ export const PARLEY_PROTO = (dimId) => `/chaos/${dimId}/parley/1`;
 
 // ---- ally commands ---------------------------------------------------------------------------------------------
 // 'kill' (user 2026-12-05, "Kill 'em all"): attack the nearest enemy inside the leader's threat area (peer.mjs THREAT_AREA)
-export const FOLLOW_CMDS = Object.freeze(['follow', 'hold', 'fallback', 'kill']);
-export const FOLLOW_CMD_ASK = Object.freeze({ hold: 'Hold the line!', fallback: 'Full back!', follow: 'Follow my lead!', kill: "Kill 'em all!" });
+// 'patrol' (user 2026-12-06, "patrol around"): attack the nearest enemy within PATROL_RADIUS of the follower itself
+export const FOLLOW_CMDS = Object.freeze(['follow', 'hold', 'fallback', 'kill', 'patrol']);
+export const PATROL_RADIUS = 10;
+export const FOLLOW_CMD_ASK = Object.freeze({ hold: 'Hold the line!', fallback: 'Full back!', follow: 'Follow my lead!', kill: "Kill 'em all!", patrol: 'Patrol around!' });
 export const FOLLOW_CMD_SAY = Object.freeze({
   hold: ['We hold here!', 'Not one step back.', 'Holding the line!'],
   fallback: ['Full back!', 'Back behind you — on your word.', 'We give ground when they come.'],
   follow: ['Lead on!', 'At your side.', 'Where you go, we go.'],
   kill: ['No mercy!', 'They will not get near you.', 'Blood and steel!'],
+  patrol: ['On the prowl.', 'Nothing gets past us.', 'We sweep the ground around.'],
 });
 export const normFollowCmd = (x) => (FOLLOW_CMDS.includes(x) ? x : 'follow');
-// The saved order (one small JSON file per unit, written atomically): → 'follow' | 'hold' | 'fallback' | 'kill' | '' (never ordered).
+// The saved order (one small JSON file per unit, written atomically): → 'follow' | 'hold' | 'fallback' | 'kill' | 'patrol' | '' (never ordered).
 export function loadOrder(file) {
   try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return FOLLOW_CMDS.includes(j?.cmd) ? j.cmd : ''; } catch { return ''; }
 }

@@ -1,7 +1,7 @@
 {
   "schema": "chaosd6.effect-lib/1",
   "id": "e2b",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "E2b building blocks: fizzle, stat buy (Summoning / Golems / Elementals / Resurrect), Possess Σ, attached card. Uses std (alive, visible, my_stat). Pure; mirrors effects.mjs#resolveEffectJs.",
   "subs": {
     "fizzle": {
@@ -481,7 +481,15 @@
                                           {
                                             "var": "d"
                                           },
-                                          1
+                                          {
+                                            "if": [
+                                              {
+                                                "var": "cast.every"
+                                              },
+                                              10,
+                                              1
+                                            ]
+                                          }
                                         ]
                                       }
                                     ]

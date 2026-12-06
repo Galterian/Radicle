@@ -85,14 +85,15 @@ import { createKnownMap, initialBlock, discBlock, isBlock, blockTiles, hash32, s
 import { stepToward as hexStepToward, neighbours as hexNeighbours } from './js/hex.js';
 import { isLabyrinthWallAt, setFeatureCatalog, featureAt as buildingFeatureAt, isBuildingFeature, placedBuildingsFrom, setPlacedBuildings, catalogSpriteFor, LAB_WALL_PATHS, placedBuildingAt } from './js/features.js';
 import { setBigFeatureCatalog } from './js/bigfeature.js';
-import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageRep, questsDone, isVillageWallAt, compass, villageAround, testCatalogOverrides, gameModelsCatalogTries, brokenHexes, diplomacyLedger, villageRelation, villageRelations, atWar, pairKey, villageHexAt, WAR_BELOW, DIPLOMACY_STEP, heroAlignment, raceAlignment, alignmentWords, ALIGN_STEP, ALIGN_HOSTILE_GAP, npcHasRole, npcRolesOf, startRelation, START_RELATION_TOP, relationGap, villageResidents, towerHp, towerTarget, TOWER_RANGE, TOWER_HP } from './js/villages.js';
+import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageRep, questsDone, isVillageWallAt, compass, villageAround, testCatalogOverrides, gameModelsCatalogTries, brokenHexes, diplomacyLedger, villageRelation, villageRelations, atWar, pairKey, villageHexAt, WAR_BELOW, DIPLOMACY_STEP, heroAlignment, raceAlignment, alignmentWords, ALIGN_STEP, ALIGN_HOSTILE_GAP, npcHasRole, npcRolesOf, startRelation, START_RELATION_TOP, relationGap, villageResidents, villageRuler, rulerTitle, towerHp, towerTarget, TOWER_RANGE, TOWER_HP } from './js/villages.js';
 import { denAt, denGuardians, denState, denCardText, densNear } from './js/dens.js';   // dens / lairs / hives (R5, 2026-11-29)
 import { raidCfg, raidsOf, openRaid, raidOfUnit, raidSlotFree, villageFull, pickRaidTarget, raidParty, allyVillage, raidPhase, nextRaidNo } from './village-raid.mjs';   // the GateKeeper's raids (R6 / R7)
 import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet } from './agenda.mjs';
-import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
-import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile } from './js/village-traps.js';
+import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
+import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
+import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile, heroTrapId, heroTrapsLaid, HIRED_WIZARD, trapKindFor } from './js/village-traps.js';
 import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, riskyCodes, safePick, RISK_RANGE, forcedPass, declaredPass, smithStock, monsterLoadout, MONSTER_DEN_ITEMS, MONSTER_WILD_ITEMS, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, lootRoll, lootCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
 import { villageWanderers } from './js/villages.js';   // phase D: a test game's walked-home wanderer (trapSeekerTestHome)
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
@@ -117,11 +118,27 @@ const awakeLast = new Map();   // caster → the Awake plan of its last real (no
 import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallRing, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
 import { WALL_HP, WALL_ELEM, WALL_REBUILD_TURNS, wallId, wallDoneId, wallHitId, buildingWalls, wallDone, wallStep, wallFoe } from './js/building-walls.js';   // building walls last until destroyed (2026-12-01)
 // TEST_WALL_REBUILD (private tests and Swarm-* dimensions only): turns after a completed wall ring before standing there rebuilds it (default 50).
+// Mind Blast (2026-12-06): the building on a hex that may switch — the feature, null (nothing there), or false (something
+// that is no movable building: a wall, a bridge, a village or a fortress).
+function swappableBuilding(q, r) {
+  const f = buildingFeatureAt(MAP_SEED, q, r);
+  if (!f) return villageHexAt(MAP_SEED, q, r) ? false : null;
+  return isBuildingFeature(f) && !fortressAt(MAP_SEED, q, r) && !villageHexAt(MAP_SEED, q, r) && !f.village ? f : false;
+}
+// How good a building's bonus is to stand on (Mind Blast ∀ pick): its stat bonuses, a power +2 (cursed −10), the extras.
+function buildingScore(b) {
+  if (!b) return 0;
+  let s = Object.values(b.stat || {}).reduce((a, v) => a + (+v || 0), 0);
+  if (b.power) s += b.power.kind === 'hurt' ? -10 : 2;
+  s += (b.guard || 0) * 2 + (b.cover || 0) + (b.sword || 0) * 2 + (b.sanctuary ? 6 : 0) + (b.rest ? 3 : 0) - (b.dungeon ? 5 : 0);
+  return s;
+}
+let guardSpentNow = [];   // 2026-12-06: Light/Darkness ∀ permanents that answered an Attack in the real run (spent after it)
 let _bwLogKey = '';   // the last "building walls: N standing" log line's count:hp
 const WALL_REBUILD = (ENV.TEST_MODE || /^Swarm-/.test(ENV.DIM_NAME || '')) && Number.isInteger(Number(ENV.TEST_WALL_REBUILD)) && Number(ENV.TEST_WALL_REBUILD) > 0 ? Number(ENV.TEST_WALL_REBUILD) : WALL_REBUILD_TURNS;
 import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/autosave.mjs';
 import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef, archiveCardsOf, profileDir, tradeStateOf, pendingTradesOf, tradeBegin, tradeApply, tradeRevert, tradeVoid, tradeSettle, tradeBeginOn, tradeApplyOn, tradeRevertOn, tradeVoidOn, tradeSettleOn, setFollowOrder } from './profile.mjs';
-import { PARLEY_PROTO, FOLLOW_CMDS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
+import { PARLEY_PROTO, FOLLOW_CMDS, PATROL_RADIUS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
 import { stashCard, sameStashCard, newNonce, depFor, makeDeposit, makeWithdraw, stashState, stashFor, stashNext, stashPendingOf, stashDoneOf, depositBeginOn, depositApplyOn, depositCancelOn, withdrawBeginOn, withdrawApplyOn, withdrawSettleOn, withdrawLoseOn, STASH_DEPOSIT, STASH_WITHDRAW } from './dragon-stash.mjs';   // the village Dragon's stash (2026-11-30)
 import { updateProfile as updateProfileFile } from './profile.mjs';
 import { lookRaceOf, raceRecordFields, payloadRaceFields, recordRaceOf } from './wbc3-catalog.mjs';   // WBC3 look picker (user 2026-12-01): a picked look gives the race
@@ -1000,6 +1017,9 @@ if (CHARACTER_ID) {
   };
 }
 entity.lifeMaxBase = entity.lifeMax;   // before token / tile bonuses (general_ux_hitpoints_calculations)
+// Phantom ∀ (user 2026-12-06, flags.everyStartPerm): a companion may enter holding a permanent of its owner's cast —
+// no card (temporary: nothing goes to a discard pile when it falls). Env START_PERMS = csv of effect ids.
+for (const id of String(ENV.START_PERMS || '').split(',').filter(Boolean)) if (IS_COMPANION && EFFECT_RULES[id]?.permanent) { entity.permanents.add(id); console.log(`[${PEER_LABEL}] I enter holding ${id} (no card)`); }
 // A hero shadow fights with its hero's stats (a profile character's, as its last snapshot told them).
 if (SHADOW_OF && entity.kind === 'character' && ENV.SHADOW_STATS_JSON) {
   try {
@@ -1050,6 +1070,7 @@ entity.traps = [];          // { id, q, r, effect_id, elements, card_id, power, 
 entity.afflictions = [];    // { effect_id, by } — a fired perm-trap (Sleep, Confusion) of `by` sits on me while they hold the permanent
 entity.obstacles = [];      // { id, q, r, hp, elem } — Earth obstacles I created; enemies cannot pass, they wear them down with Matter
 entity.links = [];          // { from, stat, value } — Spirit Link: that ally's stat is added to mine while the permanent stands
+entity.squeezes = [];       // { on, with, turn } — Metaphysics (2026-12-06): my squeezes, until the end of that turn (squeezes_json)
 entity.permCopies = {};     // natural permanents (monster, rule_monster_natural_permanents): id → copies still standing (each of power permPower[id]); the id is in permanents ONCE
 entity.petrifiedTurn = -1;  // natural Petrify: the turn an adjacent holder locked me for the rest of it
 const statTokensJson = () => JSON.stringify(entity.statTokens);
@@ -1207,7 +1228,7 @@ async function onSummoned(permId, sm) {
     ward: (x) => {
       if (!entity.wards.includes(x.peer_id)) entity.wards.push(x.peer_id);
       entity.wardBy[x.peer_id] = permId;
-      console.log(`[${PEER_LABEL}] Death Ward on ${sm.name || x.peer_id.slice(0, 12)}: when they would die they stand at 1 hp on their entry hex`);
+      console.log(`[${PEER_LABEL}] Death Ward on ${sm.name || x.peer_id.slice(0, 12)}: when they would die they stand at 1 hp 5 hexes away`);
     },
     revive_player: () => { console.log(`[${PEER_LABEL}] ${label} paid (${sm.need}): ${sm.name} is back among the living — the permanent is spent`); dropPermanent(permId); },
     summon_add: (x) => {
@@ -1228,13 +1249,13 @@ async function onSummoned(permId, sm) {
 }
 // Phantom (user spec 2026-10-29): a copy of me — same character, stats and deck — fights for me
 // next to me while the permanent stands; it falls at the first point of damage (PHANTOM=1 in the child).
-async function spawnPhantom(permId) {
+async function spawnPhantom(permId, every = false) {
   // A Phantom recast while my Phantom stands: the old card leaves the holding for the discard pile at once (ruling
   // 2026-11-19, as summon_paid release_held); the new card is still in hand and is held at the end of the action.
   if (heldCards.some(c => c.effect_id === permId)) releaseHeld(permId);
   if (entity.kind !== 'character') { console.log(`[${PEER_LABEL}] phantom: only a character can mirror itself`); return; }
   if (entity.summons.some(x => x.perm === permId)) onSummonEnd(permId);
-  const tag = await spawnCompanion(permId, { creature_id: null, name: `${entity.name} (phantom)`, env: { CHARACTER_ID, CREATURE_ID: '', ENTITY_NAME: `${entity.name} (phantom)`, PHANTOM: '1', FORCE_CLASS: entity.classId || '', ...(clPeer.mine ? { FOREIGN_CLASS_REF_JSON: JSON.stringify(clPeer.mine.ref) } : {}) } });   // CH: a foreign class rides by ref
+  const tag = await spawnCompanion(permId, { creature_id: null, name: `${entity.name} (phantom)`, env: { CHARACTER_ID, CREATURE_ID: '', ENTITY_NAME: `${entity.name} (phantom)`, PHANTOM: '1', START_PERMS: every && EFFECT_RULES[permId]?.everyStartPerm ? EFFECT_RULES[permId].everyStartPerm : '', FORCE_CLASS: entity.classId || '', ...(clPeer.mine ? { FOREIGN_CLASS_REF_JSON: JSON.stringify(clPeer.mine.ref) } : {}) } });   // CH: a foreign class rides by ref
   if (tag) console.log(`[${PEER_LABEL}] phantom: my mirror enters as ${tag}`);
 }
 // A companion process on the free tile next to me (nearest free one within two hexes if all six are taken).
@@ -1627,7 +1648,7 @@ const CLASS_LOCAL = Object.fromEntries(Object.keys(CLASS_RULES).filter(id => CLA
     if (!got) return null;
     return `${got === 1 ? 'an extra card' : `${got} extra cards`} drawn (${hand.length} in hand)`;
   }
-  if (d?.op === 'grant') { if (!data.effects[d.effect_id]) return null; const c = makeEffectCard(d.effect_id); c.from_class = id; hand.push(c); return 'a Summoning rides into my hand — cast it (stat buy) to call a Library creature'; }
+  if (d?.op === 'grant') { if (!data.effects[d.effect_id]) return null; const c = makeEffectCard(d.effect_id); if (effectFull(c)) return null; c.from_class = id; hand.push(c); return 'a Summoning rides into my hand — cast it (stat buy) to call a Library creature'; }
   return null;
 }]));
 // Class isolation phase 4 (2026-11-20): what a class does is read from its definition (hooks, flags, config), never
@@ -1718,6 +1739,7 @@ function pruneBuildOrders() {
   const keep = list.filter(o => {
     const f = buildingFeatureAt(MAP_SEED, o.q, o.r);
     if (f?.placed && f.made_by === 'npc_builder') { console.log(`[${PEER_LABEL}] build order done: ${f.label} at (${o.q},${o.r})`); return false; }
+    if (o.trap && armedVillageTraps(liveWorldEdits()).some(t => t.owner === PEER_ID_STRING && t.q === o.q && t.r === o.r)) { console.log(`[${PEER_LABEL}] trap order done: ${o.trap} trap at (${o.q},${o.r})`); return false; }
     return hg.action - o.at <= 60 && livePeers().some(p => p?.peer_id === o.to && (p.life ?? 0) > 0);
   });
   if (keep.length !== list.length) entity.buildOrders = keep;
@@ -1968,6 +1990,8 @@ const profileForeignPending = [];   // FXG: foreign profile cards not in the cac
 // Profile deck (user ruling 2026-11-13): the character's action cards + the cards it keeps in the deck;
 // its archive cards start in the in-game archive. Topped up with Postures to DECK_MIN if short.
 const profileArchived = [];
+// User rule 2026-12-06: "You cannot have more than 2 effects of a type (in archives and/or deck)." (effectCopies below)
+const EFFECT_COPY_MAX = 2;
 if (profileChar) {
   for (const code of ['A', 'B', 'M', 'P']) for (let i = 0; i < (profileChar.actions?.[code] | 0); i++) pushAction(code);
   for (const x of profileChar.cards || []) {
@@ -1982,6 +2006,8 @@ if (profileChar) {
     }
     if (!c) { console.warn(`[${PEER_LABEL}] profile: unknown ${x.kind} ${x.id} skipped`); continue; }
     if (x.from) c.from = x.from;
+    // at most EFFECT_COPY_MAX of an effect: a further copy is not played in this game (the profile keeps it)
+    if (c.kind === 'effect' && [...deck, ...profileArchived].filter(y => y.kind === 'effect' && y.effect_id === c.effect_id).length >= EFFECT_COPY_MAX) { console.log(`[${PEER_LABEL}] profile: a further ${c.name || c.effect_id} is not played — at most ${EFFECT_COPY_MAX} of an effect`); continue; }
     (x.where === 'archive' ? profileArchived : deck).push(c);
   }
   const short = 15 - deck.length;   // DECK_MIN (declared further down)
@@ -2062,12 +2088,21 @@ if (DIPLOMAT_TO) setInterval(() => {
 // in front of us", walks next to the hex ahead of its hero and taps its Cleric class (every trap within 3 disabled).
 const WIZARD_TRAPS = !IS_FOLLOWER && !!VILLAGE_ID && NPC_DEF?.role === 'wizard' && NPC_DEF?.traps ? trapCfg(NPC_DEF) : null;
 const TRAP_SEEKER = NPC_DEF?.role === 'trap_seeker';
+// A rival band's hero (2026-12-06, rival-party.mjs): RIVAL_PARTY = its party id, RIVAL_REC_JSON = the party record.
+const RIVAL_PARTY = String(ENV.RIVAL_PARTY || '');
+const RIVAL_REC = (() => { try { return RIVAL_PARTY ? JSON.parse(ENV.RIVAL_REC_JSON || 'null') : null; } catch { return null; } })();
+let rivalHostile = new Set(), rivalTargetNow = RIVAL_REC?.target || null;
+// A HIRED wizard (user 2026-12-06): lays traps on the hexes its hero orders — HIRED_WIZARD.traps (10) or HIRED_WIZARD.turns (50)
+const HIRED_WIZ = IS_FOLLOWER && !!VILLAGE_ID && NPC_DEF?.role === 'wizard' && NPC_DEF?.traps ? trapCfg(NPC_DEF) : null;
+const rulerCache = { at: -1, map: new Map() };   // the village ruler per action (rulerOf; up here: the snapshot's ruler_of reads it at boot)
+let hiredTrapLaying = null;   // the hired wizard: { q, r, effect_id, mode, n, range, since } — laying there (snapshot trap_laying_json)
 let myCharges = emptyCharges();   // phase E: my Smith charges (charges.mjs) — never in the profile, gone on death / leaving (snapshot charges_json)
 let myMoveFrom = '';
 let myFacing = null;               // my last step's direction { dq, dr } (planning only)               // where I stood before my last move: 'q,r,action' (snapshot mv_from — "chasing" for the charge drawbacks)
 let trapOut = false;     // the wizard: inside my wall, its next trap outside — the gateway is kept clear for it (snapshot trap_out, raidLeaving)
 let trapLaying = null;    // the wizard: { slot, gen, q, r, effect_id, mode, n, range, site, since } — laying on that hex (snapshot trap_laying_json)
 let seekTraps = [];       // the trap seeker: what my Super Sense finds around me [{ q, r, effect_id, name, kind }] (snapshot seek_traps_json)
+const ambushOrders = new Map();   // 2026-12-06 a hero: my hired ambushers → the foe each stalks (snapshot ambush_csv 'ambusher>foe') — until another command
 const trapSearch = new Set();   // a hero: my trap seekers told to search ahead (snapshot trap_search_csv) — until another command
 const trapName = (id) => data.effects?.[id]?.name || String(id || '').replace(/^effect_/, '').replace(/_/g, ' ');
 entity.repair = null;   // { q, r, n, at } — actions of work in a row on that hex (snapshot repair_json)
@@ -2096,7 +2131,7 @@ const LLM_AUTH = AI_ROLE || LLM_SERVE ? loadTeamAuth(ENV.LLM_PROFILE_FILE || PRO
 let llmRouter = null;   // created once libp2p is up (below fxPeer.attach)
 // A monster's innate effect is never a deck card: it stands as natural permanents (below), no further copies.
 const INNATE_ID = IS_MONSTER ? (data.creatures[CREATURE_ID]?.data?.innate_effect || null) : null;
-if (IS_MONSTER && !profileChar && data.creatures[CREATURE_ID]) {
+if ((IS_MONSTER || (IS_FOLLOWER && NPC_DEF?.role === 'ambusher')) && !profileChar && data.creatures[CREATURE_ID]) {   // + my hired ambusher's Invisibility cards (2026-12-06)
   const known = (id) => EFFECTS_IMPLEMENTED.includes(id) && !!data.effects[id] && id !== INNATE_ID;
   const rec = (data.creatures[CREATURE_ID].data?.deck_effects || []).filter(known);
   const thematic = [...new Set(rec.length ? rec : pickThematicEffects(data.creatures[CREATURE_ID], data.effects, EFFECTS_IMPLEMENTED.filter(known), EFFECT_RULES, MONSTER_DECK_CFG))].slice(0, MONSTER_DECK_CFG.thematic);
@@ -2239,6 +2274,15 @@ const discard = [];
 // into the deck. The circulating deck — draw pile + discard + hand — may never
 // drop below DECK_MIN cards.
 const archive = [...profileArchived];   // a profile character's archive cards start here (user ruling 2026-11-13)
+// My copies of an effect across deck, discard, hand, holding and archive (a monster's natural permanents and the
+// Summoner's class card are no cards of mine). effectFull: a card that would be a further copy is not taken — it stays
+// in the Library (logged with why).
+const effectCopies = (id) => [deck, discard, hand, heldCards, archive].reduce((n, pile) => n + pile.filter(c => c?.kind === 'effect' && c.effect_id === id && !c.natural).length, 0);
+function effectFull(card, why = 'not taken') {
+  if (card?.kind !== 'effect' || effectCopies(card.effect_id) < EFFECT_COPY_MAX) return false;
+  console.log(`[${PEER_LABEL}] ${card.name || card.effect_id}: I hold ${EFFECT_COPY_MAX} already — ${why} (at most ${EFFECT_COPY_MAX} of an effect)`);
+  return true;
+}
 // Test hook (live tests, like FORCE_EFFECTS): FORCE_ARCHIVE=<creature id>,… starts those creature cards in my archive
 // (and effect_* / skill_* ids those cards — quest tests, GameModels 2026-11-24).
 for (const cid of String(ENV.FORCE_ARCHIVE || '').split(',').map(s => s.trim()).filter(Boolean)) {
@@ -2279,6 +2323,9 @@ let queuedSiege = null;    // { q, r } — siege engine: shoot at / ram this hex
 let queuedElem = null;     // element id — general_ux_tokens: the element a token-making cast should create (Artifice tile token)
 // Cast from a permanent (user 2026-12-05): the card under my Blessing (its channel, stop 'held') or under a ∀ Confusion
 // (flags.everyCastFrom, held doubled) is cast like a hand card on Posture / Empty Posture — it never leaves the holding.
+// The Summoner's Summoning (user 2026-12-06, class flags.local op 'grant'): a click on the class card casts it from the
+// class (permCast holder = the class id) — the card lives here, in no pile (never in the hand, the deck or a save).
+let classCastCard = null;
 let permCast = null;          // { holder, card_id } — queued (WS perm_cast) or re-queued by endRound while its cast goes on
 let queuedPhylactery = null; // { auto: true } (2026-11-17: the resolver picks the nearest enemy's best permanent) — Phylactery holder: shatter this action
 let queuedPossessPick = null; // card_id of the archive creature my next Possess plays (UI pick; none → the strongest, possessArchivePick)
@@ -2300,7 +2347,16 @@ const phylacteryHint = () => {
     holdsCreature: phylHoldsCreature, hostile: phylHostile }, phylReachOf(pp));
   return pick ? { ...pick, name: peersPublic.get(pick.peer_id)?.name || pick.peer_id } : null;
 };
-const possessPayload = () => { const c = possessArchivePick(archive, queuedPossessPick, (cid) => !!data.creatures[cid]); return c ? { creature_id: c.creature_id, card_id: c.card_id, name: c.name } : null; };
+const possessPayload = (every = false) => {
+  // ∀ (2026-12-06): the nearest summon of mine within 2 (else the archive pick as without ∀)
+  if (every) {
+    const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
+    const s = entity.summons.map(x => peersPublic.get(x.peer_id)).filter(p => p && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && hexDistance(here, p) <= 2)
+      .sort((a, b) => hexDistance(here, a) - hexDistance(here, b) || a.peer_id.localeCompare(b.peer_id))[0];
+    if (s) return { bind: s.peer_id, name: s.name || null };
+  }
+  const c = possessArchivePick(archive, queuedPossessPick, (cid) => !!data.creatures[cid]); return c ? { creature_id: c.creature_id, card_id: c.card_id, name: c.name } : null;
+};
 // Bonus rounds only I act in, committed before the normal action and resolved
 // first, in order, each against everyone's Empty Posture. Haste grants one per
 // action. Balefire (user spec 2026-10-29): the cast that completes lands a
@@ -2393,13 +2449,14 @@ let raidStatusLine = '', raidSnapId = '';
 // The held card a permanent of mine lets me cast (see permCast), or null.
 function permCastCard(holder) {
   if (!holder || !entity.permanents.has(holder)) return null;
+  if (holder === entity.classId) return classCastCard && !entity.classArchived && !classBlocked() ? classCastCard : null;
   const r = EFFECT_RULES[holder] || {};
   if (r.blessAttach) { const ch = entity.channels.find(x => x.holder === holder && x.stop === 'held'); return ch ? heldCards.find(c => c.card_id === ch.card_id && c.kind === 'effect') || null : null; }
   if (r.everyCastFrom && entity.everyPerms.has(holder)) return heldCards.find(c => c.effect_id === holder && c.kind === 'effect') || null;
   return null;
 }
 // A card of a cast: in my hand, or held under the permanent it is cast from.
-const castCardOf = (cid) => hand.find(c => c.card_id === cid) || heldCards.find(c => c.card_id === cid) || null;
+const castCardOf = (cid) => hand.find(c => c.card_id === cid) || heldCards.find(c => c.card_id === cid) || (classCastCard?.card_id === cid ? classCastCard : null);
 const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
@@ -2731,7 +2788,7 @@ function currentStateSnapshot(slim = false) {
     elem_pen_json: elemPenJson(), perm_power_json: permPowerJson(),
     shield_elems_csv: elemsCsv(entity.shieldElems), disables_json: disablesJson(), every_csv: [...entity.everyPerms].sort().join(','),
     channels_json: channelsJson(), traps_json: trapsJson(), afflictions_json: afflictionsJson(),
-    obstacles_json: obstaclesJson(), links_json: linksJson(), perm_copies_json: permCopiesJson(),
+    obstacles_json: obstaclesJson(), links_json: linksJson(), squeezes_json: JSON.stringify(entity.squeezes.filter(s => s.turn === hg.turn)), perm_copies_json: permCopiesJson(),
     // Turn-scoped no-damage zones every resolver holds (not my entity): a mid-turn joiner adopts them (adoptMeshZones).
     zones_json: JSON.stringify([...activeZones].sort((a, b) => a.q - b.q || a.r - b.r)),
     possessed_by: entity.possessedBy || null,
@@ -2750,12 +2807,13 @@ function currentStateSnapshot(slim = false) {
     // Dimension Out (rule_dimension_out): the turn I leave at (-1 = none) — every UI counts it down on my unit.
     dim_out_until_turn: dimOut ? dimOut.until_turn : -1, dim_out_start_turn: dimOut ? dimOut.start_turn : -1,
     ai_role: AI_ROLE,   // AI skirmish: 'builder' lets every resolver raise my Barricades (reveal `build`)
-    ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
+    ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, ruler_of: myRulerTitles(), watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
     ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO, ...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
     ...(HOMEWARD_TO ? { homeward_to: HOMEWARD_TO } : {}),
     // alignment in percent of good (2026-11-25): a hero's own (race + its deeds), an NPC's its village race's; monsters none
     ...(GAMEMODELS && IS_HUMAN && !IS_COMPANION && !SHADOW_OF ? { alignment_pct: heroAlignment([myLedgerUnit()], PEER_ID_STRING, myLookRace()) } : {}),
     ...(NPC_DEF && GAMEMODELS?.npcs?.[NPC_ID] ? { alignment_pct: raceAlignment(NPC_DEF.race) } : {}),
+    ...(RIVAL_PARTY ? { rival_party: RIVAL_PARTY, rival_band: RIVAL_REC?.band || '', rival_target: rivalTargetNow?.kind === 'village' ? rivalTargetNow.id : '', hostile_to_csv: [...rivalHostile].sort().join(',') } : {}),   // a rival band's hero (2026-12-06)
     ...(NPC_DEF ? { npc_id: NPC_ID, village_id: VILLAGE_ID, home_q: NPC_HOME?.q ?? null, home_r: NPC_HOME?.r ?? null, follower: IS_FOLLOWER ? 1 : 0, hostile_to_csv: [...villageHostile].sort().join(','), village_leaving: villageLeaving ? 1 : 0 } : {}),   // GameModels villager
     ...(DEN_HOME ? { den_guard: `${DEN_HOME.q},${DEN_HOME.r}` } : {}),   // R5: I guard the den there (its dgone: edit when I fall)
     ...(NPC_DEF && raidSnapId ? { raid_id: raidSnapId } : {}),   // R6: I march in this raid ('<vid>:<n>' — a fall respawns 50 turns later)
@@ -2763,14 +2821,16 @@ function currentStateSnapshot(slim = false) {
     ...(GM_PROPOSALS.length && IS_HUMAN && !IS_COMPANION ? { gm_proposals_json: JSON.stringify(GM_PROPOSALS) } : {}),
     ...(GM_PROPOSAL_SELF ? { proposal_ref_json: JSON.stringify(GM_PROPOSAL_SELF) } : {}),
     ...(MASON ? { repair_json: JSON.stringify(entity.repair || null) } : {}),
-    ...(IS_FOLLOWER && myHire ? { hire_until: myHire.until, ...(myHire.over ? { hire_over: 1 } : {}), ...(HIRED_BUILDER ? { hire_walls: wallsThisHire(entity.worldEdits, myHire.at) } : {}) } : {}),   // 2026-11-30: 100 turns a hire, 30 walls a hire
+    ...(IS_FOLLOWER && myHire ? { hire_until: myHire.until, ...(myHire.over ? { hire_over: 1 } : {}), ...(HIRED_BUILDER ? { hire_walls: wallsThisHire(entity.worldEdits, myHire.at) } : {}), ...(HIRED_WIZ ? { hire_traps: heroTrapsLaid(entity.worldEdits, UNIT_LABEL, myHire.at) } : {}) } : {}),   // 2026-11-30: 100 turns a hire, 30 walls a hire
     // phase D (cosmetic / planning, not hashed): the wizard laying a trap, what my trap seeking found, my seekers searching
     ...(WIZARD_TRAPS && trapOut ? { trap_out: '1' } : {}),
     ...(chargesJson(myCharges) ? { charges_json: chargesJson(myCharges) } : {}),   // phase E: Smith charges
     ...(myMoveFrom ? { mv_from: myMoveFrom } : {}),
+    ...(HIRED_WIZ ? { trap_laying_json: JSON.stringify(hiredTrapLaying ? { q: hiredTrapLaying.q, r: hiredTrapLaying.r, effect_id: hiredTrapLaying.effect_id } : null) } : {}),
     ...(WIZARD_TRAPS ? { trap_laying_json: JSON.stringify(trapLaying ? { q: trapLaying.q, r: trapLaying.r, effect_id: trapLaying.effect_id } : null) } : {}),
     ...(TRAP_SEEKER ? { seek_traps_json: JSON.stringify(seekTraps.slice(0, 12)) } : {}),
     ...(trapSearch.size ? { trap_search_csv: [...trapSearch].sort().join(',') } : {}),
+    ...(ambushOrders.size ? { ambush_csv: [...ambushOrders].map(([f, t]) => `${f}>${t}`).sort().join(',') } : {}),   // 2026-12-06 (planning only)
     ...(SIEGE ? { siege_class: SIEGE.class, siege_shots_json: JSON.stringify(entity.siegeShots), siege_turn: entity.siegeTurn, ram_json: JSON.stringify(entity.ram) } : {}),
     world_edits_json: JSON.stringify(entity.worldEdits || []),
     world_ledger_json: JSON.stringify(entity.worldLedger || []),
@@ -3124,6 +3184,7 @@ if (profileForeignPending.length) for (const ms of [8_000, 30_000, 90_000]) setT
     profileForeignPending.splice(profileForeignPending.indexOf(x), 1);
     if (fr.status !== 'ready') { console.warn(`[${PEER_LABEL}] profile: foreign ${x.kind} ${x.id} ${fr.status} (${fr.reason || ''}) — not in this game`); continue; }
     if (x.from) fr.card.from = x.from;
+    if (effectFull(fr.card, 'not played in this game')) continue;
     if (x.where === 'archive') archive.push(fr.card); else deck.splice(Math.floor(Math.random() * (deck.length + 1)), 0, fr.card);
     console.log(`[${PEER_LABEL}] profile: foreign ${x.kind} ${x.id} learned (${fr.src}) → my ${x.where === 'archive' ? 'archive' : 'deck'}`);
   }
@@ -3832,7 +3893,7 @@ async function publishPublicState(viaBus = false) {
   // World edits / build orders made outside a resolution (a quest handed in, a builder hired, an order given) ride
   // on no envelope while I stand and talk, and Gun / clock frames carry neither — send the full state now, or the
   // village never learns its builder was hired (2026-11-24: vrec unseen for minutes).
-  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}|${snap.follow_cmd || ''}|${snap.watcher || ''}|${snap.trade_mark_json || ''}`;
+  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}|${snap.follow_cmd || ''}|${snap.watcher || ''}|${snap.trade_mark_json || ''}|${snap.ruler_of || ''}`;   // + my ruler titles (2026-12-06)
   if (editsSig !== lastEditsSig) {
     if (lastEditsSig && entity.kind === 'character') console.log(`[${PEER_LABEL}] world edits changed (${(entity.worldEdits || []).length}) — full state out`);
     lastEditsSig = editsSig; viaBus = true;
@@ -4500,6 +4561,8 @@ function buildPlan(dry) {
   // enemy's first job is to destroy it. The Phylactery trigger is my hero's own move and stays mine.)
   // (user ruling 2026-11-17, supersedes the above: the Possess permanent is MINE and the unit I play is the archive
   // creature it brought in. It dies → the permanent falls with it — the card is gone, its killer got a creature card.)
+  // Possess ∀ (2026-12-06): a summon my owner's Possess bound is free again once that Possess is gone.
+  if (entity.possessedBy && !ENV.POSSESSED_BY && !dry) { const o = peersPublic.get(entity.possessedBy); if (!o || o.possess_mode !== 'possess') { console.log(`[${PEER_LABEL}] possess: ${entity.possessedBy.slice(0, 14)}'s Possess is gone — I am my own again`); entity.possessedBy = null; } }
   let possessedNow = possessedUnit();
   if (entity.possessing && entity.possessMode === 'possess' && !possessedNow) {
     const v = peersPublic.get(entity.possessing.peer_id);
@@ -4853,7 +4916,7 @@ function buildPlan(dry) {
     effectFx: effectCard?.fx || null,   // E4: ref of a foreign (player-branch) effect card; null for every built-in
     effectAttach: attachCard ? { effect_id: attachCard.effect_id, name: attachCard.name, elements: [...attachCard.element_cost], card_id: attachCard.card_id } : null,
     effectLink, empowered,
-    effectPossess: isPossessPerm(effectCard?.effect_id) ? possessPayload() : null,   // Possess 2026-11-17: the archive creature it plays
+    effectPossess: isPossessPerm(effectCard?.effect_id) ? possessPayload(every) : null,   // Possess 2026-11-17: the archive creature it plays
     effectElem: effectCard && (EFFECT_RULES[effectCard.effect_id]?.altTileToken || TILE_TOKEN_CHOICE[effectCard.effect_id]) ? (queuedElem || null) : null,
     effectStep, effectOf,
     skipping, destroy, phylactery, proxy, classAbility, manipAlt,
@@ -5416,7 +5479,7 @@ async function doResolution() {
     }
     return { dq: 1, dr: 0 };
   };
-  const castOf = (o) => ({ facing: facingFor(o), ...gatherOf(o), actor: o.actor, effect_id: o.effect.effect_id, elements: o.effect.elements, salt: o.salt || '', target: o.target, is_instant: !!o.effect.is_instant, every: !!o.effect.every, aura: !!o.effect.aura && auraEveryOf(o.actor), step: o.effect.step ?? 1, of: o.effect.of ?? 1, kept: Array.isArray(o.effect.kept) ? o.effect.kept : null, summon: o.effect.summon || null, attach: o.effect.attach || null, card_id: o.effect.card_id || null, link: o.effect.link || null, elem: o.effect.elem || null, ...(o.effect.possess ? { possess: o.effect.possess } : {}), boost: castBoost.get(o.actor) || 0, ...(o.effect.fx ? { fx: o.effect.fx } : {}), ...awakeOf(o) });
+  const castOf = (o) => ({ facing: facingFor(o), ...gatherOf(o), ...bswapOf(o), actor: o.actor, effect_id: o.effect.effect_id, elements: o.effect.elements, salt: o.salt || '', target: o.target, is_instant: !!o.effect.is_instant, every: !!o.effect.every, aura: !!o.effect.aura && auraEveryOf(o.actor), step: o.effect.step ?? 1, of: o.effect.of ?? 1, kept: Array.isArray(o.effect.kept) ? o.effect.kept : null, summon: o.effect.summon || null, attach: o.effect.attach || null, card_id: o.effect.card_id || null, link: o.effect.link || null, elem: o.effect.elem || null, ...(o.effect.possess ? { possess: o.effect.possess } : {}), boost: castBoost.get(o.actor) || 0, ...(o.effect.fx ? { fx: o.effect.fx } : {}), ...awakeOf(o) });
   // Awake (user request 2026-11-17): what moves where — game/awake.mjs judges it from this view on every peer (the
   // clicked tile, me, my allies in contact, the buildings within 2 of me, the enemies I see) → cast.awake, which
   // effects.mjs turns into a move (unit) or a building relocation. Memo per simulate() run (same view throughout).
@@ -5452,6 +5515,27 @@ async function doResolution() {
   // it (game/awake.mjs gatherPlan → cast.gather, relocated like Awake's). Villages and fortresses stay where they are.
   // Only on the cast's last emission (the list is a 331-hex scan); memo per simulate() run.
   const gatherMemo = new Map();
+  // Mind Blast ∀ (user 2026-12-06): the most beneficial building within N for my tile's to switch with (buildingScore;
+  // better than mine, ties → nearer, then q, r) — the oracle relocates it (kind 'bswap'). Villages / fortresses stay.
+  const bswapMemo = new Map();
+  function bswapOf(o) {
+    const n = EFFECT_RULES[o.effect?.effect_id]?.everyBuildingSwap;
+    if (!o.effect?.every || !n || !castComplete(o)) return {};
+    const v = view.get(o.actor);
+    if (!v || !Number.isInteger(v.tile_q)) return {};
+    if (!bswapMemo.has(o.actor)) {
+      const me = { q: v.tile_q, r: v.tile_r };
+      const mine = swappableBuilding(me.q, me.r);
+      if (mine === false) { bswapMemo.set(o.actor, null); return {}; }
+      const base = mine ? buildingScore(buildingBonusAt(MAP_SEED, me.q, me.r)?.bonus) : 0;
+      const best = discAround(me, n).filter(h => hexDist(me, h) >= 1).map(h => ({ h, f: swappableBuilding(h.q, h.r) })).filter(x => x.f)
+        .map(x => ({ q: x.h.q, r: x.h.r, label: x.f.label || 'Building', s: buildingScore(buildingBonusAt(MAP_SEED, x.h.q, x.h.r)?.bonus), d: hexDist(me, x.h) }))
+        .filter(x => x.s > base).sort((a, b) => b.s - a.s || a.d - b.d || a.q - b.q || a.r - b.r)[0];
+      bswapMemo.set(o.actor, best ? { q: best.q, r: best.r, label: best.label } : null);
+    }
+    const b = bswapMemo.get(o.actor);
+    return b ? { bswap: b } : {};
+  }
   function gatherOf(o) {
     if (!o.effect?.every || !EFFECT_RULES[o.effect?.effect_id]?.everyGather || !castComplete(o)) return {};
     const v = view.get(o.actor);
@@ -5725,6 +5809,18 @@ async function doResolution() {
     if (!quiet) natFx.push({ effect_id: naturalOf(by, 'no_attack')[0], on: r.actor, by, kind: 'ban' });
     if (r.actor === PEER_ID_STRING || by === PEER_ID_STRING) log(`[${PEER_LABEL}] natural mists of ${natName(by)}: ${natName(r.actor)} cannot Attack in contact — Empty Posture`);
   }
+  // Haste (user 2026-12-06, flags.emptyAs): a passive permanent — the holder's Empty Posture / Empty Move fights as a
+  // Posture (doubled ∀: as a Move); the Empty card still emits / steps as itself (r.declared, moveAs / noMove).
+  for (const r of revealsThisTurn) {
+    const cur = effAction.get(r.actor);
+    if (cur !== 'EP' && cur !== 'EM') continue;
+    const pid = permsOf(r.actor).find(p => EFFECT_RULES[p]?.emptyAs);
+    if (!pid) continue;
+    const rl = EFFECT_RULES[pid], as = csvSet(view.get(r.actor)?.every_csv).has(pid) ? rl.everyEmptyAs || rl.emptyAs : rl.emptyAs;
+    effAction.set(r.actor, as);
+    if (cur === 'EM') r.moveAs = 'EM'; else r.noMove = true;
+    if (r.actor === PEER_ID_STRING && !quiet) log(`[${PEER_LABEL}] haste: my ${cur} fights as ${as}`);
+  }
   for (const r of revealsThisTurn) {
     r.action = effAction.get(r.actor);
     r.trance = r.action === 'BT' ? tranceOpts.get(r.actor) || null : null;
@@ -5863,7 +5959,7 @@ async function doResolution() {
   const moveIntents = [];
   const movesWith = (code, r) => code === 'M' || code === 'EM' || (code === 'A' && r.target?.kind === 'tile');
   // The option a trance actor moves with: the first played M / EM / tile-Attack.
-  const moveCodeOf = (r) => r.moveAs || (r.trance
+  const moveCodeOf = (r) => r.noMove ? null : r.moveAs || (r.trance
     ? ([...r.played].sort().map(i => r.trance[i]).find(c => movesWith(c, r)) || null)
     : (movesWith(r.action, r) ? r.action : null));
   for (const r of revealsThisTurn) {
@@ -6188,7 +6284,7 @@ async function doResolution() {
       for (const v of [...hurt].filter(v => v !== r.actor && enemyOf(r.actor, v) && !disableUsed.has(v)).sort()) {
         const ev = csvSet(view.get(v)?.every_csv);
         for (const pid of holding(permsOf(v), 'cast_in')) {
-          const ci = standing('cast_in', pid, null, { holder: v, caster: r.actor, effect_id: eff.effect_id, last_elem: eff.elements[eff.elements.length - 1], every: ev.has(pid), elements: [...eff.elements], low_elems: lowStatElemsOf(v) });
+          const ci = standing('cast_in', pid, null, { holder: v, caster: r.actor, effect_id: eff.effect_id, last_elem: eff.elements[eff.elements.length - 1], every: ev.has(pid), elements: [...eff.elements], low_elems: lowStatElemsOf(v), holder_elem: effCtx.castElemOf(v) });   // holder_elem: what the holder emits now (Shield 2026-12-06)
           if (ci) { fired = { ...ci, perm: pid }; break; }
         }
         if (fired) { holder = v; break; }
@@ -6200,9 +6296,9 @@ async function doResolution() {
         disableTriggers.push({ holder, caster: r.actor, elem, global, perm: fired.perm, spend: fired.spend });
         if (elem) { if (global) roundGlobalDisabled.add(elem); else { if (!roundDisabled.has(r.actor)) roundDisabled.set(r.actor, new Set()); roundDisabled.get(r.actor).add(elem); } }
         Object.assign(oc, { status: 'blocked', hits: [], tokens: [], statTokens: [], locks: [], zones: [], heals: [], permanents: [], moves: [], shieldElem: null, disableElem: null, voidFor: [] });
-        oc.notes.push(elem ? `${holder.slice(0, 8)}'s Disable bars ${elem}` : `${holder.slice(0, 8)}'s Disable negates it`);
+        oc.notes.push(elem ? `${holder.slice(0, 8)}'s Disable bars ${elem}` : `${holder.slice(0, 8)}'s ${data.effects[fired.perm]?.name || 'Disable'} negates it`);
         if (holder === PEER_ID_STRING || r.actor === PEER_ID_STRING) log(elem ? `[${PEER_LABEL}] Disable of ${holder.slice(0, 8)} stops ${r.actor.slice(0, 8)}'s ${eff.effect_id}: ${elem} barred ${global ? 'for everyone' : 'to them'} this turn`
-          : `[${PEER_LABEL}] Disable of ${holder.slice(0, 8)} negates ${r.actor.slice(0, 8)}'s ${eff.effect_id} (${ev2(holder) ? 'any effect, ∀' : `an element of its lowest stat ${lowStatOf(holder)}`}) — Disable is spent`);
+          : `[${PEER_LABEL}] ${data.effects[fired.perm]?.name || fired.perm} of ${holder.slice(0, 8)} negates ${r.actor.slice(0, 8)}'s ${eff.effect_id} (${ev2(holder) ? 'any effect, ∀' : `${fired.perm}`}) — it is spent`);
       }
     }
     if (oc.status !== 'done') { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] cast ${eff.effect_id} ${oc.status}: ${oc.notes.join('; ')}`); continue; }
@@ -6262,6 +6358,24 @@ async function doResolution() {
       if (x.owner === PEER_ID_STRING || x.target === PEER_ID_STRING) log(`[${PEER_LABEL}] ${x.effect_id} channel tick by ${x.owner.slice(0, 8)}${oc.hits.length ? ` → ${oc.hits.map(h => h.victim.slice(0, 8)).join(',')}` : ''}`);
     },
   });
+
+  // Light / Darkness ∀ (user 2026-12-06, flags.everyGuard): the doubled permanent casts its instant by itself the moment an
+  // enemy in contact Attacks its holder — a no-damage zone on the holder's hex and the hexes around it (this action and the
+  // rest of the turn, like the cast's own zone) — and is spent (its holder drops it after the run).
+  const guardFired = [];
+  if (!bonusRound) for (const id of [...view.keys()].sort()) {
+    const v = view.get(id);
+    if (!v || lifeOf(id) <= 0 || !Number.isInteger(v.tile_q)) continue;
+    const ev = csvSet(v.every_csv);
+    const pid = permsOf(id).find(p => EFFECT_RULES[p]?.everyGuard && ev.has(p));
+    if (!pid) continue;
+    const foe = revealsThisTurn.filter(r => r.actor !== id && enemyOf(r.actor, id) && codeIs(r.actor, 'A') && distBetween(r.actor, id) <= 1).map(r => r.actor).sort()[0];
+    if (!foe) continue;
+    roundZones.push({ q: v.tile_q, r: v.tile_r }, ...hexNeighbours(v.tile_q, v.tile_r).map(n => ({ q: n.q, r: n.r })));
+    guardFired.push({ holder: id, perm: pid, by: foe });
+    log(`[${PEER_LABEL}] light/darkness ∀: ${id.slice(0, 14)}'s permanent answers ${foe.slice(0, 14)}'s Attack — no damage around it`);
+  }
+  if (!quiet) guardSpentNow = guardFired;
 
   // Natural Earthquake: while the monster's copies stand, every enemy in contact takes Earthquake's delta damage
   // (Earth→Matter, the effect's own rule) at the end of each engine turn — its last action — like a channel tick.
@@ -6475,6 +6589,20 @@ async function doResolution() {
     spentIds.add(tok.id); tokensSpent.push({ owner: tok.owner, id: tok.id });
     return true;
   };
+  // Ice Blast defence token (user 2026-12-06): kind 'defence', its value in tenths of HP, cumulative on its tile (placeTile
+  // adds them up) — a hit on a unit standing there is cut by round(value / 10) HP and the token is used up.
+  const defenceCut = (defId, d) => {
+    if (!(d > 0)) return d;
+    const t = postTile(defId);
+    if (!t) return d;
+    const tok = tileTokensAt(t.tile_q, t.tile_r).filter(x => x.kind === 'defence' && !spentIds.has(x.id)).sort((a, b) => b.value - a.value || a.id.localeCompare(b.id))[0];
+    if (!tok) return d;
+    const cut = Math.min(d, roundHalfUp10(tok.value));
+    if (cut <= 0) return d;
+    spentIds.add(tok.id); tokensSpent.push({ owner: tok.owner, id: tok.id });
+    if (!quiet) log(`[${PEER_LABEL}] ice blast: a defence token (${tok.value / 10} HP) cuts ${cut} of ${d} damage on ${defId.slice(0, 14)}`);
+    return d - cut;
+  };
   // Buildings / landmarks where a unit stands after the moves (user ruling 2026-11-12).
   const buildingOf = (id) => { const t = postTile(id); return t && Number.isInteger(t.tile_q) ? buildingBonusAt(MAP_SEED, t.tile_q, t.tile_r) : null; };
   const guardUsed = new Map();   // victim → combat damage its stronghold already turned aside this action
@@ -6541,7 +6669,7 @@ async function doResolution() {
     if (crit) { dmg = Math.max(dmg, 2); log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s Katana — a critical, 2 damage on ${chName(defId)}`); }
     dmg = skillHook('defend_in', null, skCtx, { code, defender: defId, dmg, byActor });   // S1 defend_in (Barricade, Sanctuary)
     if (untouchable(defId, r.actor)) dmg = 0;
-    if (dmg > 0 && absorbedByShieldToken(defId)) dmg = 0;
+    if (dmg > 0 && absorbedByShieldToken(defId)) dmg = 0; dmg = defenceCut(defId, dmg);
     if (dmg > 0 && !bonusRound) dmg = chargeDefend(r, code, defId, dmg);   // phase E: Heavy armour, Shield, Parry
     addDmg(defId, r.actor, dmg, 'action', code === 'A' ? 'Attack' : code === 'B' ? 'Block' : code);
     if (dmg > 0 && !bonusRound) chargeOnHit(r, code, defId, dmg, crit);   // phase E: Katana count, Martial arts, Steal
@@ -6639,7 +6767,7 @@ async function doResolution() {
     for (const tok of tileTokensAt(t.q, t.r).filter(x => x.kind === 'fire' && !spentIds.has(x.id)).sort((a, b) => a.id.localeCompare(b.id))) {
       spentIds.add(tok.id); tokensSpent.push({ owner: tok.owner, id: tok.id });
       let d = untouchable(who, tok.owner) ? 0 : roundHalfUp10(tok.value);
-      if (d > 0 && absorbedByShieldToken(who)) d = 0;
+      if (d > 0 && absorbedByShieldToken(who)) d = 0; d = defenceCut(who, d);
       if (d > 0) addDmg(who, tok.owner, d, 'effect', 'fire token');
       if (who === PEER_ID_STRING || tok.owner === PEER_ID_STRING) log(`[${PEER_LABEL}] ${who.slice(0, 8)} steps onto a fire token (${tok.value}) → ${d} dmg`);
     }
@@ -6671,7 +6799,7 @@ async function doResolution() {
       },
       damage: (x) => {
         d = x.amount;
-        if (d > 0 && absorbedByShieldToken(victim)) d = 0;
+        if (d > 0 && absorbedByShieldToken(victim)) d = 0; d = defenceCut(victim, d);
         if (d > 0) addDmg(victim, tp.owner, d, 'effect', `${tp.owner === 'world' ? (tp.dungeon ? 'dungeon trap' : `hidden trap in ${tp.building || 'a building'}`) : 'trap'} ${data.effects[tp.effect_id]?.name || tp.effect_id}`);
       },
       afflict: (x) => { afflictionsOut.push({ on: x.on, effect_id: x.effect_id, by: x.by }); },
@@ -6714,7 +6842,10 @@ async function doResolution() {
     if (!vTrapRep.has(k)) { const v = villageById(MAP_SEED, tp.v); vTrapRep.set(k, !!v && villageRep(MAP_SEED, v, hid, [{ peer_id: hid, world_edits_json: h.world_edits_json }], revealRaceOf(hid, who, h)) < (v.reputation?.hostile ?? 40)); }
     return vTrapRep.get(k);
   };
-  const vTrapHostile = (tp, who) => { const sv = view.get(who); return !!sv && !(isVillagerSnap(sv) && sv.village_id === tp.v) && (!villageNeutral(vTrapVilOf(tp.v), sv, villageWarOf(view)) || vTrapRepLow(tp, sv, who)); };
+  // a hired wizard's trap (2026-12-06, tp.owner): only the owner's enemies — enemyOf when the owner is in view, else
+  // another side than the one it laid it for (tp.side), never the owner's own units
+  const heroTrapHostile = (tp, who, sv) => who !== tp.owner && sv.owner_peer_id !== tp.owner && (view.has(tp.owner) ? enemyOf(tp.owner, who) : !!tp.side && sideOf(sv.alliance) !== sideOf(tp.side));
+  const vTrapHostile = (tp, who) => { const sv = view.get(who); if (!sv) return false; if (tp.owner) return heroTrapHostile(tp, who, sv); return !(isVillagerSnap(sv) && sv.village_id === tp.v) && (!villageNeutral(vTrapVilOf(tp.v), sv, villageWarOf(view)) || vTrapRepLow(tp, sv, who)); };
   const vTrapsAt = (q, r, who) => vTraps.filter(tp => tp.q === q && tp.r === r && !trapGone.has(tp.id) && !spentIds.has(`trap:${tp.id}`) && vTrapHostile(tp, who));
   const vTrapRec = (tp) => ({ ...tp, owner: 'world', trigger: 'enter', elements: [...(data.effects[tp.effect_id]?.data?.element_cost || [])], power: TRAP_POWER, building: 'the village ward', village_trap: true });
   const villageTrapFx = [];   // { on, kind: 'lock' | 'banish', n, effect_id, id, v, q, r }
@@ -7125,7 +7256,11 @@ async function doResolution() {
         else log(`[${PEER_LABEL}] creation ∀: no free hex in front of ${actor.slice(0, 14)} for the Stone Quarry`);
       }
     }
-    for (const lk of oc.links || []) if (lk.on === PEER_ID_STRING && !quiet) {
+    for (const lk of oc.links || []) if (lk.kind === 'squeeze' && lk.by === PEER_ID_STRING && !quiet) {
+      entity.squeezes = entity.squeezes.filter(s => s.turn === hg.turn && !(s.on === lk.on && s.with === lk.with));
+      entity.squeezes.push({ on: lk.on, with: lk.with, turn: hg.turn });
+    }
+    for (const lk of oc.links || []) if (!lk.kind && lk.on === PEER_ID_STRING && !quiet) {
       entity.links = entity.links.filter(l => l.stat !== lk.stat);
       entity.links.push({ from: lk.from, stat: lk.stat, value: lk.value });
       console.log(`[${PEER_LABEL}] spirit link: ${lk.from.slice(0, 8)}'s ${lk.stat} (${lk.value}) joins mine`);
@@ -7152,7 +7287,7 @@ async function doResolution() {
         if (shield) { const fs = skillHook('effect_leg', shieldSkill, skCtx, { shield, sum }); if (fs.spent) spent = fs.spent; shield = fs.shield; sum = fs.sum; }   // S1 effect_leg
         let d = roundHalfUp10(sum);
         if (d > 0 && zoned) d = 0;
-        if (d > 0 && absorbedByShieldToken(defId)) d = 0;
+        if (d > 0 && absorbedByShieldToken(defId)) d = 0; d = defenceCut(defId, d);
         leg.dealt = d;
         dmg += d;
       }
@@ -7224,7 +7359,7 @@ async function doResolution() {
       const hit = [...view.keys()].filter(o => o !== id && lifeOf(o) > 0 && enemyOf(id, o) && (() => { const t = postTile(o); return t && t.tile_q === h.q && t.tile_r === h.r; })()).sort();
       for (const o of hit) {
         let d = untouchable(o, id, true) ? 0 : 1;
-        if (d > 0 && absorbedByShieldToken(o)) d = 0;
+        if (d > 0 && absorbedByShieldToken(o)) d = 0; d = defenceCut(o, d);
         if (d > 0) addDmg(o, id, d, 'effect', why);
       }
       log(`[${PEER_LABEL}] siege: ${sv.name || id.slice(0, 14)}'s ${why.toLowerCase()} ${s.kind === 'catapult' ? 'lands' : 'passes'} at (${h.q},${h.r}) — ${hit.length ? hit.map(o => view.get(o)?.name || o.slice(0, 8)).join(', ') + ' hit' : 'nobody there'}`);
@@ -7254,7 +7389,7 @@ async function doResolution() {
         const tg = towerTarget(tw, cands);
         if (!tg) continue;
         let d = untouchable(tg.id, tg.id) ? 0 : 1;
-        if (d > 0 && absorbedByShieldToken(tg.id)) d = 0;
+        if (d > 0 && absorbedByShieldToken(tg.id)) d = 0; d = defenceCut(tg.id, d);
         if (d > 0) addDmg(tg.id, 'world', d, 'effect', `${v.name} tower stone`);
         log(`[${PEER_LABEL}] tower: the ${v.name} tower at (${tw.q},${tw.r}) (${ti.hp}/${TOWER_HP} HP) shoots a stone at ${view.get(tg.id)?.name || tg.id.slice(0, 14)} (${hexD(tw, tg)} hexes) — ${d ? `${d} dmg` : 'no harm'}`);
       }
@@ -7270,9 +7405,27 @@ async function doResolution() {
     const tg = ptowerTarget(tw, cands);
     if (!tg) continue;
     let d = untouchable(tg.id, tg.id) ? 0 : 1;
-    if (d > 0 && absorbedByShieldToken(tg.id)) d = 0;
+    if (d > 0 && absorbedByShieldToken(tg.id)) d = 0; d = defenceCut(tg.id, d);
     if (d > 0) addDmg(tg.id, 'world', d, 'effect', `${tw.owner_name || 'a hero'}'s tower stone`);
     log(`[${PEER_LABEL}] tower: ${tw.owner_name || tw.owner.slice(0, 14)}'s ${tw.label} at (${tw.q},${tw.r}) (${tw.hp}/${tw.hp_max} HP) shoots a stone at ${view.get(tg.id)?.name || tg.id.slice(0, 14)} (${hexD(tw, tg)} hexes) — ${d ? `${d} dmg` : 'no harm'}`);
+  }
+  // Metaphysics squeeze (user 2026-12-06): the damage a squeezed target takes this action is done to every unit squeezed
+  // with it as well — the bonds of the casters' squeezes_json (this turn) and of this action's casts (links kind squeeze).
+  {
+    const bonds = [];
+    for (const [id, v] of [...view.entries()].sort((a, b) => a[0].localeCompare(b[0]))) for (const s of parseJsonArr(v?.squeezes_json)) if (s?.turn === hg.turn) bonds.push({ on: s.on, with: s.with, by: id });
+    for (const e of effectOutcomes) for (const lk of e.oc?.links || []) if (lk.kind === 'squeeze') bonds.push({ on: lk.on, with: lk.with, by: lk.by });
+    const base = new Map(), seen = new Set();
+    for (const b of bonds) if (!base.has(b.on)) base.set(b.on, (damage.get(b.on) || []).reduce((a, d) => a + d.amount, 0));
+    for (const b of bonds) {
+      const k = `${b.on}|${b.with}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const d = base.get(b.on);
+      if (!(d > 0) || b.with === b.on || lifeOf(b.with) <= 0 || untouchable(b.with, b.with, true)) continue;
+      addDmg(b.with, b.by, d, 'effect', 'squeeze');
+      log(`[${PEER_LABEL}] metaphysics: ${String(b.with).slice(0, 14)} is squeezed with ${String(b.on).slice(0, 14)} — takes its ${d} damage too`);
+    }
   }
   // Death Ward: a warded unit that would die this action keeps 1 hp and is moved
   // out to its entry hex (if free); the ward is spent. Every peer derives it from
@@ -7287,12 +7440,15 @@ async function doResolution() {
     let over = total - (life - 1);
     for (let i = list.length - 1; i >= 0 && over > 0; i--) { const cut = Math.min(list[i].amount, over); list[i].amount -= cut; over -= cut; }
     damage.set(victim, list.filter(d => d.amount > 0));
-    const v = view.get(victim);
-    const entry = v && Number.isInteger(v.entry_q) && Number.isInteger(v.entry_r) ? { q: v.entry_q, r: v.entry_r } : null;
     const taken = (q, r) => [...view.values()].some(o => o?.peer_id && o.peer_id !== victim && (o.life ?? 0) > 0 && (() => { const t = nextTiles.get(o.peer_id) || { q: o.tile_q, r: o.tile_r }; return t.q === q && t.r === r; })());
-    if (entry && !taken(entry.q, entry.r)) nextTiles.set(victim, entry);
+    // 2026-12-06 (user): the warded unit stands at 1 HP on a free walkable hex exactly 5 away (was: its entry hex) —
+    // sha-picked from the victim and the clock; none free → it stays where it is.
+    const at = postTile(victim), here = at && Number.isInteger(at.tile_q) ? { q: at.tile_q, r: at.tile_r } : null;
+    const ring = here ? discAround(here, 5).filter(h => hexDist(here, h) === 5 && hexWalkableAt(MAP_SEED, h.q, h.r) && !labyrinthBlocks(h.q, h.r) && !taken(h.q, h.r)).sort((a, b) => a.q - b.q || a.r - b.r) : [];
+    const entry = ring.length ? ring[parseInt(sha256Hex(`ward:${victim}:${hg.turn}:${hg.action}`).slice(0, 8), 16) % ring.length] : null;
+    if (entry) nextTiles.set(victim, entry);
     wardFired.push({ victim, warder, moved: !!entry && nextTiles.get(victim) === entry });
-    if (victim === PEER_ID_STRING || warder === PEER_ID_STRING) log(`[${PEER_LABEL}] death ward: ${victim.slice(0, 8)} would fall — stands at 1 hp${entry ? ` back at (${entry.q},${entry.r})` : ''}`);
+    if (victim === PEER_ID_STRING || warder === PEER_ID_STRING) log(`[${PEER_LABEL}] death ward: ${victim.slice(0, 8)} would fall — stands at 1 hp${entry ? ` 5 hexes away at (${entry.q},${entry.r})` : ''}`);
   }
   return { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, skillFx, villageTrapFx, chargeOut };
   };
@@ -7489,6 +7645,23 @@ async function doResolution() {
   // hidden trap), and every peer folds both in from the next resolution on (syncPlacedBuildings → features.js overlay).
   // One building per hex per action: a second move from / onto a hex already used this action is dropped (same order on every peer).
   const awakeHexes = new Set();
+  // Mind Blast (user 2026-12-06): the buildings of two hexes switch (an empty side makes it a move). The caster records
+  // it: each hex is vacated and gets the other's copy half an action later (features.js replays the edits by `at`).
+  const buildingSwap = (rl) => {
+    const A = rl.a, B = rl.b, ka = `${A?.q},${A?.r}`, kb = `${B?.q},${B?.r}`;
+    const fa = A ? swappableBuilding(A.q, A.r) : false, fb = B ? swappableBuilding(B.q, B.r) : false;
+    const why = ka === kb ? 'the same hex' : fa === false || fb === false ? 'a hex holds something that is not a building' : !fa && !fb ? 'no building on either hex' : awakeHexes.has(ka) || awakeHexes.has(kb) ? 'hex already used this action' : '';
+    if (why) { console.log(`[${PEER_LABEL}] mind blast: ${String(rl.by).slice(0, 14)}'s building switch (${ka}) ⇄ (${kb}) dropped — ${why}`); return; }
+    awakeHexes.add(ka); awakeHexes.add(kb);
+    console.log(`[${PEER_LABEL}] mind blast: ${String(rl.by).slice(0, 14)} switches the buildings of (${ka}) [${fa?.label || 'none'}] and (${kb}) [${fb?.label || 'none'}]`);
+    if (rl.by !== PEER_ID_STRING) return;
+    for (const [h, k, f, src] of [[A, ka, fb, B], [B, kb, fa, A]]) {
+      entity.worldEdits = entity.worldEdits.filter(e => e.id !== `moved:${k}` && e.id !== `made:${k}`);
+      entity.worldEdits.push({ id: `moved:${k}`, q: h.q, r: h.r, vacated: true, at: hg.action });
+      if (f) entity.worldEdits.push({ id: `made:${k}`, q: h.q, r: h.r, made: copyMade(f, src.q, src.r, rl.via), at: hg.action + 0.5 });
+    }
+    _autosave?.markDirty();
+  };
   const awakeBuildingMove = (rl) => {
     const from = `${rl.from?.q},${rl.from?.r}`, to = `${rl.q},${rl.r}`;
     const f = rl.from ? buildingFeatureAt(MAP_SEED, rl.from.q, rl.from.r) : null;
@@ -7506,6 +7679,7 @@ async function doResolution() {
   // Map surgery moved something of mine: the token / trap / obstacle takes its new tile.
   for (const rl of relocations) {
     if (rl.kind === 'building' || rl.kind === 'wall') { awakeBuildingMove(rl); continue; }
+    if (rl.kind === 'bswap') { buildingSwap(rl); continue; }
     if (rl.kind === 'obstacle' && rl.label === 'wall' || rl.kind === 'obstacle' && rl.label === 'obstacle' && rl.by) console.log(`[${PEER_LABEL}] awake/surgery: ${String(rl.by).slice(0, 14)} moves ${String(rl.owner).slice(0, 14)}'s ${rl.label} ${rl.id} → (${rl.q},${rl.r})`);
     // A world-generated feature: the mover records where it went (world_edits_json).
     // A building wall (dimension state, 2026-12-01): the mover re-records it at its new hex (same id, a later clock).
@@ -7558,7 +7732,7 @@ async function doResolution() {
     applyHookRecords(effectHook('trap_spent', spentHookCtx, { ts, self: PEER_ID_STRING, turn: hg.turn, action: hg.action }), {
       trap_remove: (x) => { entity.traps = entity.traps.filter(t => t.id !== x.id); },
       release_card: (x) => releaseHeldCard(x.card_id, x.to_discard),
-      discard_new: (x) => { discard.push(makeEffectCard(x.effect_id)); console.log(`[${PEER_LABEL}] cleric ${String(x.by).slice(0, 8)} disabled my Library trap ${x.effect_id} — the card joins my discard pile`); },
+      discard_new: (x) => { const c0 = makeEffectCard(x.effect_id); if (effectFull(c0, 'the card stays in the Library')) return; discard.push(c0); console.log(`[${PEER_LABEL}] cleric ${String(x.by).slice(0, 8)} disabled my Library trap ${x.effect_id} — the card joins my discard pile`); },
       drop_perm: (x) => dropPermanent(x.id),
       mine_done: (x) => { console.log(`[${PEER_LABEL}] my trap ${ts.effect_id} ${ts.disabled ? 'is disabled' : `sprang on ${ts.victim.slice(0, 8)}`}${x.card_to_victim ? ' — its card is theirs now' : ''}`); _autosave?.markDirty(); },
       world_edit: (x) => {
@@ -7568,7 +7742,7 @@ async function doResolution() {
       },
       card_to_me: (x) => {
         const c = makeEffectCard(x.effect_id);
-        discard.push(c);
+        if (!effectFull(c, 'the trap card stays in the Library')) discard.push(c);
         console.log(`[${PEER_LABEL}] I dealt with the ${c.name} trap — its card goes to my discard pile${ts.disabled ? ' (cleric: disabled, no damage)' : ''}`);
         if (x.notice === 'cleric') broadcastUI(handMsg({ notice: `⚜ ${clName(entity.classId)}: the ${c.name} trap ${isDungeon ? 'of the dungeon' : ts.owner === 'world' ? 'hidden in the building' : 'here'} is disabled before it springs — no damage; its card joins your discard pile` }));
         else if (x.notice === 'dungeon' || x.notice === 'building') broadcastUI(handMsg({ notice: isDungeon ? `⚠ You explore the dungeon — its trap springs: ${c.name}. Its card joins your discard pile; the dungeon re-arms in 5 turns` : isVillageTrapId(ts.id) ? `⚠ A ward-trap of the village springs: ${c.name} — its card goes to your discard pile` : `⚠ A hidden trap in the building springs: ${c.name} — its card goes to your discard pile` }));
@@ -7850,12 +8024,25 @@ async function doResolution() {
     dropPermanent(wp);
     console.log(`[${PEER_LABEL}] my Death Ward saved ${w.victim.slice(0, 8)} — the permanent is spent`);
   }
+  // My Light/Darkness ∀ answered an Attack (2026-12-06): spent.
+  for (const g of guardSpentNow) if (g.holder === PEER_ID_STRING && entity.permanents.has(g.perm)) { dropPermanent(g.perm); console.log(`[${PEER_LABEL}] my ${g.perm} ∀ is spent`); }
+  guardSpentNow = [];
   // My Disable fired: the permanent is spent, the bar stands for the turn.
   for (const t of disableTriggers) {
     if (t.holder !== PEER_ID_STRING) continue;
     if (t.spend) dropPermanent(t.perm);   // F2: the cast_in permanent that fired (Disable)
     if (t.elem) entity.disables.push({ elem: t.elem, on: t.global ? '*' : t.caster, until_turn: hg.turn });
     console.log(`[${PEER_LABEL}] my Disable spent: ${t.elem ? `${t.elem} barred ${t.global ? 'for everyone' : `to ${t.caster.slice(0, 8)}`} this turn` : `${t.caster.slice(0, 8)}'s effect negated`}`);
+  }
+  // Rule 24 on a permanent that lands again in this very action (2026-12-06, swarm-0736: a Summoning cast landed while
+  // the old Summoning was destroyed): the strike was on the copy that stood — it falls FIRST, the fresh copy stands
+  // (else the new creature was left without its permanent, no heartbeat, and vanished mid-action).
+  const permDroppedFirst = new Set();
+  for (const d of destroyOutcomes) {
+    if ((d.result !== 'destroyed' && d.result !== 'taken') || d.owner !== PEER_ID_STRING || d.kind !== 'perm') continue;
+    if (!permanentsToAdd.includes(d.id) || !entity.permanents.has(d.id)) continue;
+    dropPermanent(d.id); permDroppedFirst.add(d);
+    console.log(`[${PEER_LABEL}] my perm ${d.id} ${d.result} by ${d.actor.slice(0, 8)} (die ${d.die} ≥ ${d.power}) — a fresh ${d.id} lands this action and stands`);
   }
   // Effect permanents carry a point-buy die of their first element's stat (Rule 12).
   for (const id of permanentsToAdd) {
@@ -7884,7 +8071,7 @@ async function doResolution() {
   // Rule 24: what was destroyed of mine goes now (the destroyer's die beat its power).
   let reanimDestroyedBy = null;   // C1 ruling 2026-11-16: I am a reanimated unit and my last element fell (life 0 below)
   for (const d of destroyOutcomes) {
-    if ((d.result !== 'destroyed' && d.result !== 'taken') || d.owner !== PEER_ID_STRING) continue;
+    if ((d.result !== 'destroyed' && d.result !== 'taken') || d.owner !== PEER_ID_STRING || permDroppedFirst.has(d)) continue;
     if (d.kind === 'reanimated') {
       const rb = raisedBy() || d.raised_by;   // phase 2: the elements down live in the raising class's namespace
       if (!csGet(rb, 'down', []).includes(d.id)) csSet(rb, 'down', [...csGet(rb, 'down', []), d.id]);
@@ -7928,6 +8115,7 @@ async function doResolution() {
     // a new one only replaces a smaller one of mine.
     const placeTile = (tk) => {
       const same = entity.tileTokens.find(x => x.kind === tk.kind && x.elem === tk.elem && x.q === tk.q && x.r === tk.r);
+      if (same && tk.kind === 'defence') { same.value += tk.value; return; }   // Ice Blast defence tokens add up (2026-12-06)
       if (same) { if (same.value >= tk.value) return; entity.tileTokens = entity.tileTokens.filter(x => x !== same); }
       entity.tileTokens.push({ id: `${PEER_ID_STRING.slice(-8)}#${hg.action}#${entity.tileTokens.length}`, kind: tk.kind, elem: tk.elem, value: tk.value, q: tk.q, r: tk.r, ...(tk.item ? { item: tk.item } : {}) });
     };
@@ -7963,13 +8151,14 @@ async function doResolution() {
       if (oc.summon.revive === PEER_ID_STRING) onRevived(actor, eff.effect_id);
     }
     // Phantom: my mirror steps in next to me, held by the permanent.
-    if (oc.phantom && actor === PEER_ID_STRING) spawnPhantom(eff.effect_id).catch(e => console.warn(`[${PEER_LABEL}] phantom failed: ${e.message}`));
+    if (oc.phantom && actor === PEER_ID_STRING) spawnPhantom(eff.effect_id, !!oc.every).catch(e => console.warn(`[${PEER_LABEL}] phantom failed: ${e.message}`));
     // Possess (user ruling 2026-10-30): the permanent lands in the beaten unit's holding (generic
     // permanentsToAdd above); it fights on my side and I drive it (proxy) until that permanent falls.
     if (oc.possess?.bind) {
       if (actor === PEER_ID_STRING) {
         if (entity.possessing) releaseHeldCard(entity.possessing.card_id);
-        entity.possessing = { peer_id: oc.possess.bind, card_id: myLastReveal?.effectCardId || null };
+        entity.possessing = { peer_id: oc.possess.bind, card_id: myLastReveal?.effectCardId || null, name: view.get(oc.possess.bind)?.name || null, at: Date.now() };
+        entity.possessMode = 'possess';   // 2026-12-06: Possess ∀ on a summon of mine — the 2026-11-17 form (my holding, possess_mode)
         console.log(`[${PEER_LABEL}] possess: I play ${oc.possess.bind.slice(0, 14)} now — my hero holds until its Possess permanent falls`);
       }
       if (oc.possess.bind === PEER_ID_STRING) { entity.possessedBy = actor; console.log(`[${PEER_LABEL}] possessed by ${actor.slice(0, 14)} — they play me until my allies destroy the Possess permanent in my holding`); }
@@ -8015,6 +8204,7 @@ async function doResolution() {
           broadcastUI({ kind: 'peek', what: 'tile', q: pk.q, r: pk.r, text: `Vision: the land around (${pk.q},${pk.r}) is known to you now${there ? ` — ${there}` : ''}.` });
         }).catch(() => {});
       }
+      if (pk.kind === 'quest' && pk.by === PEER_ID_STRING) visionQuest(!!pk.every);
       if (pk.kind === 'hand' && pk.of === PEER_ID_STRING) publishPeek(pk.by).catch(() => {});
       if (pk.kind === 'hand' && pk.by === PEER_ID_STRING) console.log(`[${PEER_LABEL}] vision: ${pk.of.slice(0, 14)} must show me their hand`);
     }
@@ -8323,7 +8513,8 @@ async function doResolution() {
     const lrnEd = pw?.kind === 'learn' ? [...worldLens(view).edits.values(), ...entity.worldEdits].filter(e => e.id === lrnId && Number.isInteger(e.explored)).sort((a, b) => b.explored - a.explored)[0] : null;
     if (entity.kind === 'character' && pw?.kind === 'learn' && EFFECTS_IMPLEMENTED.length && !dungeonExplored(lrnEd, hg.turn, LEARN_REARM_TURNS)) {
       const h = sha256Hex(`${MAP_SEED}:${lrnId}:${hg.turn}`);
-      const c = makeEffectCard(EFFECTS_IMPLEMENTED[parseInt(h.slice(0, 8), 16) % EFFECTS_IMPLEMENTED.length]);
+      const roomy = EFFECTS_IMPLEMENTED.filter(id => effectCopies(id) < EFFECT_COPY_MAX);   // at most 2 of an effect (2026-12-06)
+      const lp = roomy.length ? roomy : EFFECTS_IMPLEMENTED, c = makeEffectCard(lp[parseInt(h.slice(0, 8), 16) % lp.length]);
       discard.push(c);
       entity.worldEdits = entity.worldEdits.filter(e => e.id !== lrnId);
       entity.worldEdits.push({ id: lrnId, explored: hg.turn, at: hg.action });
@@ -8648,6 +8839,12 @@ async function endRound() {
         && (entity.permanents.has(r.effectId) || (isPossessPerm(r.effectId) && entity.possessing?.card_id === r.effectCardId));   // Possess stands in the possessed unit's holding; its card stays mine
       const leave = held ? holdCard : dropCard;
       if (!r.effectFromPerm) { leave(r.effectCardId); if (r.effectCardId2) leave(r.effectCardId2); }   // cast from a permanent: its card stays there
+      else if (r.effectFromPerm === entity.classId && classCastCard?.card_id === r.effectCardId) {
+        // The Summoner's cast landed (2026-12-06): the class taps (a once-per-turn class: used this turn); a fresh card next time.
+        if (classKindOf(entity.classId) === 'tap') entity.classTapped = true; else entity.classUsedTurn = hg.turn;
+        console.log(`[${PEER_LABEL}] class ${entity.className}: the Summoning cast from the class is done — the class is ${classKindOf(entity.classId) === 'tap' ? 'tapped' : 'used this turn'}`);
+        classCastCard = null;
+      }
     }
     const emitted = retry ? ch.step - 1 : ch.step;
     if (r.castKept) { const at = chainAt(ch.entries, ch.step); if (at) at.entry.kept = r.castKept; }
@@ -8930,6 +9127,20 @@ function planningWar(a, b) {
   return atWar(villageById(MAP_SEED, a), villageById(MAP_SEED, b), _planWar.dip);
 }
 function villageFoe(p) {
+  // rival bands (2026-12-06): a band's hero fights wild monsters, the villagers it raids and the heroes on its list;
+  // everyone else leaves a band alone unless it lists them (hostile_to_csv)
+  if (RIVAL_PARTY) {
+    if (isRivalSnap(p)) return false;
+    if (isWildMonsterSnap(p)) return true;
+    if (p.npc_id && !p.follower && p.village_id) return rivalTargetNow?.kind === 'village' && p.village_id === rivalTargetNow.id;
+    return rivalHostile.has(p.owner_peer_id || p.shadow_of || p.peer_id);
+  }
+  if (isRivalSnap(p)) {
+    if (NPC_DEF && !IS_FOLLOWER) return !!p.rival_target && p.rival_target === VILLAGE_ID;   // the villagers it raids fight back
+    if (IS_MONSTER && !NPC_DEF && !ownerPeerId) return true;   // wild monsters
+    const hostile = String(p.hostile_to_csv || '').split(',').filter(Boolean);
+    return hostile.includes(PEER_ID_STRING) || (!!ownerPeerId && hostile.includes(ownerPeerId)) || (!!SHADOW_OF && hostile.includes(SHADOW_OF));
+  }
   if (NPC_DEF && !IS_FOLLOWER) {
     if (p.npc_id && !p.follower) return !!p.village_id && !!VILLAGE_ID && p.village_id !== VILLAGE_ID && planningWar(VILLAGE_ID, p.village_id);   // villages at war (2026-11-25)
     if (isWildMonsterSnap(p)) return true;
@@ -9305,7 +9516,7 @@ function agendaContext() {
       if (_hd(me, _tq(h)) > 20) continue;
       const rep = villageRep(MAP_SEED, v, h.peer_id, ledger, heroRaceOf(h));
       if (rep < v.reputation.hostile) { if (inThreat(h)) villageHostile.add(h.peer_id); }
-      else if (NPC_DEF.role === 'wanderer' && _hd(me, _tq(h)) <= 6 && alignGap(h) > ALIGN_HOSTILE_GAP) villageHostile.add(h.peer_id);   // 2026-11-25
+      else if (NPC_DEF.role === 'wanderer' && _hd(me, _tq(h)) <= 6 && (alignGap(h) > ALIGN_HOSTILE_GAP || WANDERER_HOSTILE_TEST)) villageHostile.add(h.peer_id);   // 2026-11-25
       else if (rep >= v.reputation.ally_all) for (const o of peers) if (!o.npc_id && sideOf(o.alliance) !== sideOf(h.alliance) && _hd(_tq(o), _tq(h)) <= 3) villageAllyFoes.add(o.peer_id);
     }
   }
@@ -9320,7 +9531,7 @@ function agendaContext() {
     const done = questsDone(ledger, sh.peer_id);
     const mine = NPC_DEF?.quests || [];
     const ready = mine.filter(q => done.has(q) && !thankedQuests.has(`${sh.peer_id}|${q}`) && (done.get(q).turn ?? -99) >= hg.turn - 2);
-    stranger = { ...unit(sh), dist_village: v ? _hd(_tq(sh), v) : null, rep: v ? villageRep(MAP_SEED, v, sh.peer_id, ledger, heroRaceOf(sh)) : 0,
+    stranger = { ...unit(sh), dist_village: v ? _hd(_tq(sh), v) : null, rep: v ? rulerGateRep(v, sh, villageRep(MAP_SEED, v, sh.peer_id, ledger, heroRaceOf(sh))) : 0,   // the ruler's team walks in (2026-12-06)
       quests_open: mine.filter(q => !done.has(q)).length, quests_ready: ready.length, _ready: ready, _open: mine.filter(q => !done.has(q)) };
   }
   const leaderSnap = ownerPeerId ? peersPublic.get(ownerPeerId) : null;
@@ -9809,6 +10020,79 @@ function wizardTrapPlan(me, moveCode) {
   if (wizardWalkLog !== nx.slot) { wizardWalkLog = nx.slot; console.log(`[${PEER_LABEL}] wizard: walking to (${nx.q},${nx.r}) to lay a ${trapName(nx.kind.effect_id)} trap — the ${nx.site} of ${v.team}, ${_hd(me, nx)} hexes`); }
   return { code: moveCode, target: st };
 }
+// ---- the hired wizard (user 2026-12-06: "hire the wizard to place 10 traps for me or until 50 turns passed") ----
+// My hero orders a trap on the hex it stands on ("Lay a … trap here"): a build order { trap: mode, effect_id, q, r }
+// in its build_orders_json. I walk onto the hex (once my hero stepped off it), lay for one Empty Posture, and arm it
+// as my world edit vtrp:hire:<my label>:<n> { owner, side } — it springs on my hero's enemies only.
+let hiredTrapWhy = '';
+function hiredTrapWait(why) { if (why !== hiredTrapWhy) { hiredTrapWhy = why; if (why) console.log(`[${PEER_LABEL}] hired wizard: ${why}`); } }
+function hiredTrapPlan() {
+  if (!HIRED_WIZ || entity.life <= 0 || !myHire) return false;
+  const me = { q: entity.tile.q, r: entity.tile.r }, owner = peersPublic.get(ownerPeerId);
+  const laid = heroTrapsLaid(entity.worldEdits, UNIT_LABEL, myHire.at);
+  if (hiredTrapLaying && hiredTrapLaying.q === me.q && hiredTrapLaying.r === me.r && hg.action > hiredTrapLaying.since) {
+    const t = hiredTrapLaying; hiredTrapLaying = null;
+    const n = (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vtrp:hire:${UNIT_LABEL}:`)).length + 1;
+    const e = { id: heroTrapId(UNIT_LABEL, n), v: VILLAGE_ID, owner: ownerPeerId, side: owner?.alliance || '', q: t.q, r: t.r, effect_id: t.effect_id, mode: t.mode,
+      ...(t.mode === 'lock' ? { n: t.n } : {}), ...(t.mode === 'banish' ? { range: t.range } : {}), site: 'order', turn: hg.turn, at: hg.action };
+    entity.worldEdits.push(e); _autosave?.markDirty?.();
+    console.log(`[${PEER_LABEL}] hired wizard: laid a ${trapName(t.effect_id)} trap (${t.mode}) at (${t.q},${t.r}) for ${_nameOf(owner) || ownerPeerId} — ${laid + 1}/${HIRED_WIZARD.traps} this hire`);
+    publishPublicState().catch(() => {});
+    return false;
+  }
+  if (myHire.over || laid >= HIRED_WIZARD.traps) { hiredTrapLaying = null; hiredTrapWait(myHire.over ? 'my hire is over' : `${HIRED_WIZARD.traps} traps laid — my work is done`); return false; }
+  let orders = [];
+  try { orders = JSON.parse(owner?.build_orders_json || '[]'); } catch { orders = []; }
+  const o = orders.find(x => x?.to === PEER_ID_STRING && x.trap && typeof x.effect_id === 'string' && Number.isInteger(x.q) && Number.isInteger(x.r));
+  if (!o) { hiredTrapLaying = null; hiredTrapWait(''); return false; }
+  const here = { tile_q: me.q, tile_r: me.r };
+  const foes = npcEnemies().filter(p => Number.isInteger(p.tile_q) && hexDistance(here, p) <= 1);
+  if (foes.length) { hiredTrapWait(`trap at (${o.q},${o.r}) waits: foe in contact (${foes.map(_nameOf).join(', ')})`); return false; }
+  const has = (code) => hand.some(c => c.kind === 'action' && c.code === code);
+  if (me.q === o.q && me.r === o.r) {
+    if (!hiredTrapLaying) {
+      hiredTrapLaying = { q: o.q, r: o.r, effect_id: o.effect_id, mode: o.trap, n: o.n ?? 2, range: o.range ?? 15, since: hg.action };
+      console.log(`[${PEER_LABEL}] hired wizard: laying a ${trapName(o.effect_id)} trap (${o.trap}) at (${o.q},${o.r})`);
+      pendingSay = { action: hg.action, text: `✨ ${npcLine(NPC_DEF, 'traps', hg.action) || 'This ground is warded now.'}` };
+      publishPublicState().catch(() => {});
+    }
+    return applyNpcPlan({ code: 'EP' });
+  }
+  hiredTrapLaying = null;
+  if (livePeers().some(p => p && p.peer_id !== PEER_ID_STRING && (p.life ?? 0) > 0 && p.tile_q === o.q && p.tile_r === o.r)) {
+    if (_hd(me, o) <= 1) { hiredTrapWait(`trap at (${o.q},${o.r}) waits: someone stands on the hex`); return applyNpcPlan({ code: has('P') ? 'P' : 'EP' }); }
+  }
+  const st = npcStepToward(o);
+  if (!st) { hiredTrapWait(`trap at (${o.q},${o.r}) waits: no way there from (${me.q},${me.r})`); return false; }
+  hiredTrapWait(`trap at (${o.q},${o.r}): walking from (${me.q},${me.r})`);
+  return applyNpcPlan({ code: has('M') ? 'M' : 'EM', target: st });
+}
+// My hired wizard's menu: one order per trap kind it knows (on the hex I stand on) + how many are left.
+function hiredWizTopics(c) {
+  const left = Math.max(0, HIRED_WIZARD.traps - (Number(c.p.hire_traps) || 0)), busy = (entity.buildOrders || []).find(o => o.to === c.p.peer_id && o.trap);
+  const out = [];
+  for (const k of trapCfg(c.def).kinds || []) {
+    if (!k?.effect_id) continue;
+    const word = k.mode === 'lock' ? 'locking' : k.mode === 'banish' ? 'banishing' : 'damage';
+    out.push({ id: `htrap:${k.effect_id}`, ask: `✨ Lay a ${word} trap (${trapName(k.effect_id)}) where I stand — ${left}/${HIRED_WIZARD.traps} left${busy?.effect_id === k.effect_id ? ' (laying…)' : ''}`, ready: busy?.effect_id === k.effect_id, ...(left ? {} : { disabled: `${HIRED_WIZARD.traps} traps laid this hire` }) });
+  }
+  return out;
+}
+function hiredWizAnswer(c, effectId) {
+  if (!c.mine) return { text: 'I lay wards for the one who hired me.' };
+  const k = (trapCfg(c.def).kinds || []).find(x => x?.effect_id === effectId);
+  if (!k) return { text: 'I know no such ward.' };
+  if ((Number(c.p.hire_traps) || 0) >= HIRED_WIZARD.traps) return { text: `${HIRED_WIZARD.traps} wards laid — my work for you is done. 🪄` };
+  const q = entity.tile.q, r = entity.tile.r;
+  if (villageAround(MAP_SEED, q, r) || buildingFeatureAt(MAP_SEED, q, r) || !trapFree(q, r)) return { text: 'Not here — step out into the open, away from any village, and ask again.' };
+  if (armedVillageTraps(liveWorldEdits()).some(t => t.q === q && t.r === r)) return { text: 'A ward lies here already.' };
+  entity.buildOrders = (entity.buildOrders || []).filter(o => o.to !== c.p.peer_id);
+  entity.buildOrders.push({ id: `bo:${hg.turn}:${hg.action}:${c.p.peer_id.slice(-6)}`, to: c.p.peer_id, trap: TRAP_MODES_OK.includes(k.mode) ? k.mode : 'damage', effect_id: k.effect_id, n: k.n ?? 2, range: k.range ?? 15, q, r, at: hg.action });
+  console.log(`[${PEER_LABEL}] trap order: ${k.effect_id} (${k.mode}) at (${q},${r}) for ${c.p.name || c.p.peer_id}`);
+  publishPublicState().catch(() => {});
+  return { text: `Step aside, and I ward this very hex with ${trapName(k.effect_id)}. Only your enemies will feel it. ✨`, done: `htrap:${effectId}` };
+}
+const TRAP_MODES_OK = ['damage', 'lock', 'banish'];
 // What the trap seeker's Super Sense finds on its hex and the six around it: laid traps of others (traps_json), village
 // traps, buildings' hidden traps — the cards stay where they are; my hero's map shows them (seek_traps_json).
 function seekerSensed(me) {
@@ -9892,7 +10176,7 @@ setTimeout(() => {
   if (ids.length) { console.log(`[${PEER_LABEL}] charges: ${natural ? `monster loadout (${DEN_HOME ? 'den guardian' : 'map guard'})` : 'test'} — charged with ${chargesWords()}`); broadcastUI(handMsg()); publishPublicState().catch(() => {}); }
 }, 4000).unref?.();
 // The village traps my hero's map shows (browser + Godot, WS {kind:'village_traps'}): the armed traps of villages that
-// are not hostile to me (relationship ≥ hostile, not on a villager's hostile_to_csv), what my trap seekers found, and
+// are not hostile to me (relationship ≥ trap_see 50 %, not on a villager's hostile_to_csv), what my trap seekers found, and
 // the wizards seen laying one. Never the resolver.
 let vtUiSig = '', vtUiAt = 0;
 function villageTrapsForUI() {
@@ -9903,13 +10187,18 @@ function villageTrapsForUI() {
     if (!vis.has(vid)) {
       const v = villageById(MAP_SEED, vid);
       const listed = peers.some(p => isVillagerSnap(p) && p.village_id === vid && String(p.hostile_to_csv || '').split(',').includes(PEER_ID_STRING));
-      vis.set(vid, { ok: !!v && !listed && villageRep(MAP_SEED, v, PEER_ID_STRING, ledger, MY_RACE) >= (v.reputation?.hostile ?? 40), team: v?.team || vid });
+      vis.set(vid, { ok: !!v && !listed && villageRep(MAP_SEED, v, PEER_ID_STRING, ledger, MY_RACE) >= (v.reputation?.trap_see ?? 50), team: v?.team || vid });   // 2026-12-05: seen from 50 % (they spring below hostile 40)
     }
     return vis.get(vid);
   };
   const out = [], seen = new Set();
   for (const t of armedVillageTraps(edits)) {
     if (_hd(me, t) > 40) continue;
+    if (t.owner) {   // a hired wizard's (2026-12-06): mine and my side's
+      const op = t.owner === PEER_ID_STRING ? null : peersPublic.get(t.owner);
+      if (t.owner === PEER_ID_STRING || (op ? sideOf(op.alliance) === MY_SIDE : sideOf(t.side) === MY_SIDE)) { seen.add(`${t.q},${t.r}`); out.push({ q: t.q, r: t.r, effect_id: t.effect_id, name: trapName(t.effect_id), mode: t.mode, village: t.owner === PEER_ID_STRING ? 'yours' : (op?.name || 'an ally'), kind: 'mine' }); }
+      continue;
+    }
     const vv = visible(t.v);
     if (vv.ok) { seen.add(`${t.q},${t.r}`); out.push({ q: t.q, r: t.r, effect_id: t.effect_id, name: trapName(t.effect_id), mode: t.mode, village: vv.team, kind: 'village' }); }
   }
@@ -9917,7 +10206,7 @@ function villageTrapsForUI() {
     if (!Number.isInteger(t.q) || seen.has(`${t.q},${t.r}`)) continue;
     seen.add(`${t.q},${t.r}`); out.push({ q: t.q, r: t.r, effect_id: t.effect_id, name: t.name || trapName(t.effect_id), mode: t.mode || 'damage', kind: 'found', by: p.name || '' });
   }
-  for (const p of peers) if (p.trap_laying_json && p.village_id && visible(p.village_id).ok) { try { const l = JSON.parse(p.trap_laying_json); if (l && Number.isInteger(l.q) && _hd(me, l) <= 40) out.push({ q: l.q, r: l.r, effect_id: l.effect_id, name: trapName(l.effect_id), kind: 'laying', by: p.name || '' }); } catch {} }
+  for (const p of peers) if (p.trap_laying_json && p.village_id && (p.owner_peer_id === PEER_ID_STRING || visible(p.village_id).ok)) { try { const l = JSON.parse(p.trap_laying_json); if (l && Number.isInteger(l.q) && _hd(me, l) <= 40) out.push({ q: l.q, r: l.r, effect_id: l.effect_id, name: trapName(l.effect_id), kind: 'laying', by: p.name || '' }); } catch {} }
   return out;
 }
 setInterval(() => {
@@ -9929,6 +10218,113 @@ setInterval(() => {
     broadcastUI({ kind: 'village_traps', traps: list });
   } catch (e) { console.warn(`[${PEER_LABEL}] village traps ui: ${e.message}`); }
 }, 2_500).unref?.();
+// Wanderer rogues (user 2026-12-06). Every wanderer is a Rogue with Invisibility in its deck: a hostile one (its
+// village's standing under `hostile`, or the alignment gap — as agendaContext) cloaks itself once such a hero comes
+// within WANDERER_CLOAK hexes, and its agenda then fights that hero from unseen (the first blow shows it). The 2nd
+// wanderer walked home is the village's ambusher (GameModels role 'ambusher', Rogue; its barter trades you an
+// Invisibility): hired, it keeps an Invisibility up; told "Ambush <foe>!" (my hero's snapshot ambush_csv) it walks in
+// unseen and strikes once my hero stands within 2 of the foe too — or after AMBUSH_WAIT actions next to it.
+const WANDERER_CLOAK = Number(ENV.WANDERER_CLOAK ?? 10), AMBUSH_RANGE = 15, AMBUSH_WAIT = 3;
+const AMBUSHER = NPC_DEF?.role === 'ambusher';
+const WANDERER_HOSTILE_TEST = DIM_PRIVATE && ENV.TEST_WANDERER_HOSTILE === '1';   // test games: every wanderer counts every hero a foe
+const hidingNow = () => !!hidingPerm(entity.permanents);
+let cloakSaid = -1, ambushWaited = 0, ambushLog = '';
+// A running Invisibility cast goes on (my follow step would break it — Rule 19).
+const cloaking = () => !!casting && (casting.entries || []).some(e => EFFECT_RULES[e.effectId]?.hides);
+const cloakGoesOn = () => cloaking() && typeof queuedEffect === 'number' && npcCast(npcEnemies(), null);
+function castCloak(why) {
+  if (casting || typeof queuedEffect === 'number' || hidingNow()) return false;
+  let i = hand.findIndex(c => c.kind === 'effect' && EFFECT_RULES[c.effect_id]?.hides);
+  if (i < 0) {   // a rogue's sleight: the Invisibility of my deck for an effect card of my hand (the hand keeps its size)
+    const j = deck.findIndex(c => c?.kind === 'effect' && EFFECT_RULES[c.effect_id]?.hides), k = hand.findIndex(c => c?.kind === 'effect');
+    if (j < 0 || k < 0) return false;
+    const [inv] = deck.splice(j, 1, hand[k]); hand[k] = inv; i = k;
+  }
+  const pIdx = hand.findIndex(c => c.kind === 'action' && c.code === 'P');
+  queued = [pIdx >= 0 ? pIdx : 'EMPTY']; queuedSkills = []; queuedExtra = null; queuedDestroy = null; queuedEffect = i; queuedEffect2 = null; queuedChain = []; queuedAura = false; target = null; npcCastAim = null;
+  if (cloakSaid !== hg.turn) { cloakSaid = hg.turn; console.log(`[${PEER_LABEL}] rogue: casting ${talkCardName(hand[i].effect_id)} (${(hand[i].element_cost || []).join('+')}) — ${why}`); }
+  return true;
+}
+function wandererCloakPlan() {
+  if (entity.life <= 0 || IS_FOLLOWER || hidingNow() || !VILLAGE_ID) return false;
+  const v = villageById(MAP_SEED, VILLAGE_ID);
+  if (!v) return false;
+  const me = { q: entity.tile.q, r: entity.tile.r }, ledger = villageLedger();
+  const h = livePeers().filter(p => p && heroSnap(p) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= WANDERER_CLOAK)
+    .sort((a, b) => _hd(me, _tq(a)) - _hd(me, _tq(b)) || (a.peer_id < b.peer_id ? -1 : 1))
+    .find(p => WANDERER_HOSTILE_TEST || villageRep(MAP_SEED, v, p.peer_id, ledger, heroRaceOf(p)) < v.reputation.hostile || alignGap(p) > ALIGN_HOSTILE_GAP);
+  if (!h || npcEnemies().some(p => Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= 1)) return false;
+  if (cloakGoesOn()) return true;
+  return castCloak(`${h.name || 'a hero'} found me, ${_hd(me, _tq(h))} hexes off — I fade from its sight`);
+}
+function ambushPlan() {
+  if (!IS_FOLLOWER || entity.life <= 0) return false;
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const owner = ownerPeerId ? peersPublic.get(ownerPeerId) : null;
+  const order = String(owner?.ambush_csv || '').split(',').map(x => x.split('>')).find(([f]) => f === PEER_ID_STRING);
+  const foe = order ? livePeers().find(p => p?.peer_id === order[1] && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)) : null;
+  const d = foe ? _hd(me, _tq(foe)) : Infinity;
+  const adj = npcEnemies().some(p => Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= 1);
+  // 1. my veil up ("once hired he casts Invisible"): not with a foe next to me
+  if (!adj && cloakGoesOn()) return true;
+  if (!hidingNow() && !adj && d > 1 && castCloak(foe ? `before the ambush on ${foe.name || 'the foe'}` : 'hired — I keep out of sight')) return true;
+  const say = (line) => { if (ambushLog !== line) { ambushLog = line; console.log(`[${PEER_LABEL}] ambush: ${line}`); } };
+  const ot = owner && Number.isInteger(owner.tile_q) ? _tq(owner) : null;
+  const moveCode = hand.some(c => c.kind === 'action' && c.code === 'M') ? 'M' : 'EM';
+  if (!foe) {   // no order: I follow my hero — cloaked, on moves only (the rules' Block / Attack would show me)
+    ambushWaited = 0; ambushLog = '';
+    if (!hidingNow() || adj || !ot) return false;
+    if (_hd(me, ot) <= 2) return applyNpcPlan({ code: 'EP' });
+    const st = npcStepToward(ot);
+    return st ? applyNpcPlan({ code: moveCode, target: st }) : false;
+  }
+  const heroNear = !!ot && _hd(ot, _tq(foe)) <= 2;
+  if (d <= 1) {
+    if (heroNear || ambushWaited >= AMBUSH_WAIT || !hidingNow()) {
+      say(`I strike ${foe.name || 'the foe'} at (${foe.tile_q},${foe.tile_r})${hidingNow() ? ' from unseen' : ''}${heroNear ? ' — with my hero' : ''}`);
+      ambushWaited = 0;
+      if (applyNpcPlan({ code: 'A', target: foe.peer_id })) return true;
+      return false;
+    }
+    ambushWaited++;
+    say(`unseen next to ${foe.name || 'the foe'} — waiting for my hero (${ambushWaited}/${AMBUSH_WAIT})`);
+    return applyNpcPlan({ code: 'EP' });
+  }
+  if (casting) return false;
+  const st = raidStep(_tq(foe), false) || npcStepToward(_tq(foe));
+  say(st ? `stalking ${foe.name || 'the foe'}${hidingNow() ? ' unseen' : ''}` : `no way to ${foe.name || 'the foe'} from (${me.q},${me.r})`);
+  if (!st) return false;
+  return applyNpcPlan({ code: moveCode, target: st });
+}
+// The hero's side: the foes my ambusher may stalk (wild monsters, rival bands that count me a foe, units of the other
+// side — no villagers), seen, within AMBUSH_RANGE; the orders end with the foe or another command.
+function ambushFoes(me) {
+  return livePeers().filter(p => p && p.peer_id !== PEER_ID_STRING && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= AMBUSH_RANGE && !snapInvisible(p) && p.owner_peer_id !== PEER_ID_STRING
+      && (isWildMonsterSnap(p) || (isRivalSnap(p) && String(p.hostile_to_csv || '').split(',').includes(PEER_ID_STRING)) || (!p.npc_id && !isRivalSnap(p) && sideOf(p.alliance) !== MY_SIDE)))
+    .sort((a, b) => _hd(me, _tq(a)) - _hd(me, _tq(b)) || (a.peer_id < b.peer_id ? -1 : 1)).slice(0, 4);
+}
+function ambushPrune() {
+  for (const [f, t] of [...ambushOrders]) if (!livePeers().some(p => p?.peer_id === f && (p.life ?? 0) > 0) || !livePeers().some(p => p?.peer_id === t && (p.life ?? 0) > 0)) { ambushOrders.delete(f); publishPublicState().catch(() => {}); }
+}
+function ambushTopics(c) {
+  const t = [], cur = ambushOrders.get(c.p.peer_id), foe = cur && livePeers().find(p => p?.peer_id === cur);
+  if (foe) t.push({ id: 'amb_stop', ask: `🗡️ Call off the ambush on ${foe.name || 'the foe'}.`, ready: true });
+  for (const p of ambushFoes(c.me)) if (p.peer_id !== cur) t.push({ id: `amb:${p.peer_id}`, ask: `🗡️ Ambush ${p.name || 'that one'} — ${_hd(c.me, _tq(p))} hexes ${compassOf(c.me, _tq(p))}!` });
+  if (!t.length) t.push({ id: 'amb_none', ask: '🗡️ Ambush…', disabled: `no foe in sight within ${AMBUSH_RANGE} hexes` });
+  return t;
+}
+function ambushAnswer(c, topic) {
+  const name = c.p.name || 'Your ambusher';
+  if (topic === 'amb_stop') { ambushOrders.delete(c.p.peer_id); publishPublicState().catch(() => {}); console.log(`[${PEER_LABEL}] ambush: ${name} calls it off`); return { text: 'As you say. I stay in the shadows by you.', done: topic }; }
+  const foe = ambushFoes(c.me).find(p => `amb:${p.peer_id}` === topic);
+  if (!foe) return { text: 'I see no such foe from here.' };
+  ambushOrders.set(c.p.peer_id, foe.peer_id);
+  const veil = [...hand, ...archive].some(x => x?.kind === 'effect' && EFFECT_RULES[x.effect_id]?.hides) || !!hidingPerm(entity.permanents);
+  console.log(`[${PEER_LABEL}] ambush: ${name} stalks ${foe.name || foe.peer_id} at (${foe.tile_q},${foe.tile_r})`);
+  broadcastUI(handMsg({ notice: `🗡️ ${name} cloaks itself and stalks ${foe.name || 'the foe'} — it strikes when you stand within 2 hexes of it.${veil ? ' Cast your Invisibility first and strike together: unseen, they cannot aim at you.' : ' Trade an Invisibility from it to strike unseen with it.'}` }));
+  publishPublicState().catch(() => {});
+  return { text: `${npcLine(c.def, 'ambush', hg.action, {}) || 'They never see the first cut.'} 🗡️`, done: topic };
+}
 function applyNpcPlan(p) {
   if (typeof p.target === 'string' && !livePeers().some(x => x?.peer_id === p.target && (x.life ?? 0) > 0)) return false;
   const empty = p.code === 'EP' || p.code === 'EM';
@@ -9971,6 +10367,7 @@ function agendaPlan() {
   if (!AGENDA || IS_COMPANION || casting || entity.life <= 0 || entity.monsterState === 'sleeping' || SHADOW_OF) return false;
   if (!npcFree && !NPC_DEF) return false;            // a monster's rules took a forced path (cast, lure …)
   if (NPC_DEF && typeof queuedEffect === 'number') return false;   // a cast just started: let it run
+  if (NPC_DEF && VILLAGE_ID && !IS_FOLLOWER && !raidOfUnit(ledgerEdits(villageLedger()), homeLabel(UNIT_LABEL))) { const rc = rulerCommandNow(); if (rc?.cmd && rulerCmdPlan(rc)) return true; }   // 2026-12-06: the ruler's word (not while I raid)
   const ctx = agendaContext();
   const g = agendaGoal(AGENDA, ctx);
   if (!g) return false;
@@ -9993,7 +10390,7 @@ const VILLAGE_ACTIVE = Number(ENV.VILLAGE_ACTIVE ?? (IS_MOBILE ? 4 : 15));   // 
 // (VILLAGE_FIGHTERS is gone, 2026-11-29: a village has no fighters any more — everyone fights; an outpost's fighter is
 // one of its few ordinary units)
 const villageAtWar = new Map(), villageSiegeOut = new Map();   // gate guard + the 3 outside the wall + trader, builder, smith, wizard, mercenary + 2 guards (2026-11-24) + dragon, engineer (2026-11-25)
-const WANDERER_NEAR = Number(ENV.WANDERER_NEAR ?? 25);
+const WANDERER_NEAR = Number(ENV.WANDERER_NEAR ?? 40);   // 2026-12-05: 40 (was 25 + the spot on my map) — two wanderers 30–50 hexes out, met on the way to the village
 const VILLAGER_LEAVE = Number(ENV.VILLAGER_LEAVE ?? 40);
 const villageSpawning = new Set(), villageLogged = new Map();
 function villageSpawnerFor(at, radius) {
@@ -10035,6 +10432,338 @@ function villageGoneMap(edits) {
   }
   return out;
 }
+// ---- the village's ruler (user 2026-12-06): at `reputation.ruler` (90 %) a village chooses a hero as its Mayor / King /
+// Governor … (the race's ruler_title; js/villages.js villageRuler: the earliest `vrule:<vid>` claim still standing at
+// ≥ 90). The ruler (ALL four powers, user 2026-12-06):
+//   - commands every villager: `vcmd:<vid>` { cmd: follow | hold | fallback | kill | free } — the villagers obey it like
+//     a follower its leader (followCmdPlan); 'free' = village life as before. The gate unit and the dragon only hold.
+//   - orders the GateKeeper's next raid target: `vrtgt:<vid>` { target } (a den not broken, a village at war)
+//   - hires for free (a hire's price is waived) and walks in with its team (heroes of its profile team) at any standing
+//   - sets peace and war: `vrdip:<vid a>|<vid b>#<n>` { v, v2, d: ±DIPLOMACY_STEP } — once per pair every RULER_DIP_TURNS
+//   - gets a tribute card from the village Dragon every RULER_TRIBUTE_TURNS turns (`vtrib:<vid>#<n>`, into my archive)
+// All of it lives in my world edits (latest `vcmd:` / `vrtgt:` wins): planning and the ledger, nothing in the state hash.
+const RULER_DIP_TURNS = 10, RULER_TRIBUTE_TURNS = 50;
+const RULER_CMDS = ['follow', 'hold', 'fallback', 'kill', 'free'];
+const RULER_CMD_ASK = { follow: '👑 Village — follow my lead!', hold: '👑 Village — hold the line!', fallback: '👑 Village — fall back behind me!', kill: "👑 Village — kill 'em all!", free: '👑 Village — go about your lives.' };
+function rulerOf(v) {
+  if (!v) return null;
+  if (rulerCache.at !== hg.action) { rulerCache.at = hg.action; rulerCache.map.clear(); }
+  if (!rulerCache.map.has(v.id)) { let r = null; try { r = villageRuler(MAP_SEED, v, villageLedgerWithMine()); } catch {} rulerCache.map.set(v.id, r); }
+  return rulerCache.map.get(v.id);
+}
+const iRule = (v) => !!v && rulerOf(v)?.peer_id === PEER_ID_STRING && entity.kind === 'character' && !IS_COMPANION && !SHADOW_OF;
+// The edit `id` of hero `peerId` (mine: my own list), or null.
+function heroEditOf(peerId, id) {
+  if (peerId === PEER_ID_STRING) return (entity.worldEdits || []).find(e => e.id === id) || null;
+  const u = villageLedger().find(x => x.peer_id === peerId);
+  let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
+  return (Array.isArray(edits) ? edits : []).find(e => e?.id === id) || null;
+}
+function setMyEdit(rec) {
+  const i = (entity.worldEdits || []).findIndex(e => e.id === rec.id);
+  if (i >= 0) entity.worldEdits[i] = rec; else entity.worldEdits.push(rec);
+  _autosave?.markDirty?.();
+  publishPublicState().catch(() => {});
+}
+// My titles: "Governor of Ashford Village" for every village I rule (snapshot ruler_of; the browser shows it).
+function myRulerTitles() {
+  if (entity.kind !== 'character' || IS_COMPANION || SHADOW_OF || !GAMEMODELS) return '';
+  const out = [];
+  for (const e of entity.worldEdits || []) {
+    const m = /^vrule:(vil:-?\d+,-?\d+)$/.exec(String(e?.id || ''));
+    const v = m && villageById(MAP_SEED, m[1]);
+    if (v && iRule(v)) out.push(`${rulerTitle(v)} of ${v.team}`);
+  }
+  return out.join('; ');
+}
+// My claim: at ≥ ruler I write `vrule:<vid>` once; the village chooses me unless an earlier claimant still stands.
+const rulerSeen = new Map();
+function rulerClaimTick(me) {
+  for (const v of villagesNear(MAP_SEED, me.q, me.r, 150)) {
+    const need = v.reputation?.ruler;
+    if (!Number.isFinite(need)) continue;
+    const claimed = (entity.worldEdits || []).some(e => e.id === `vrule:${v.id}`);
+    if (!claimed && villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedgerWithMine(), MY_RACE) >= need) {
+      entity.worldEdits.push({ id: `vrule:${v.id}`, v: v.id, race: MY_RACE, turn: hg.turn, at: hg.action });
+      rulerCache.at = -1; _autosave?.markDirty?.();
+    }
+    if (!claimed && !(entity.worldEdits || []).some(e => e.id === `vrule:${v.id}`)) continue;
+    const r = rulerOf(v), mine = r?.peer_id === PEER_ID_STRING, was = rulerSeen.get(v.id);
+    if (was === mine) continue;
+    rulerSeen.set(v.id, mine);
+    if (mine) {
+      console.log(`[${PEER_LABEL}] ruler: ${v.team} chooses me as its ${rulerTitle(v)} (turn ${hg.turn})`);
+      broadcastUI(handMsg({ notice: `👑 ${v.team} chooses you as its ${rulerTitle(v)}! Its people take your commands, its GateKeeper your raid orders, its diplomat your word on war and trade; hires are free, the gate is open to your team, and its Dragon brings you tribute every ${RULER_TRIBUTE_TURNS} turns.` }));
+      publishPublicState().catch(() => {});
+    } else if (was === true) {
+      console.log(`[${PEER_LABEL}] ruler: I no longer rule ${v.team}`);
+      broadcastUI(handMsg({ notice: `👑 ${v.team} no longer counts you its ${rulerTitle(v)} — your relationship fell under ${need}%.` }));
+      publishPublicState().catch(() => {});
+    } else if (r) console.log(`[${PEER_LABEL}] ruler: ${v.team} would choose me, but ${_nameOf(peersPublic.get(r.peer_id)) || r.peer_id} rules it (since turn ${r.turn})`);
+  }
+}
+// The ruler's word to its village, as the villager sees it: { cmd, owner (the ruler's snapshot) } | null.
+function rulerCommandNow() {
+  if (!VILLAGE_ID || IS_FOLLOWER || !NPC_DEF) return null;
+  const v = villageById(MAP_SEED, VILLAGE_ID), r = rulerOf(v);
+  if (!r) return null;
+  const e = heroEditOf(r.peer_id, `vcmd:${VILLAGE_ID}`), cmd = RULER_CMDS.includes(e?.cmd) ? e.cmd : 'free';
+  if (cmd === 'free') return null;
+  const owner = peersPublic.get(r.peer_id);
+  if (!owner || (owner.life ?? 0) <= 0 || !Number.isInteger(owner.tile_q)) return null;
+  const gateLbl = villageResidents(MAP_SEED, v).find(x => x.post === 'gate')?.label;
+  const leashed = NPC_DEF.role === 'dragon' || (gateLbl && homeLabel(UNIT_LABEL) === gateLbl);   // they never go more than 3 from the walls
+  return { cmd: leashed && cmd !== 'hold' ? null : cmd, owner, v };
+}
+let rulerCmdLogged = '';
+function rulerCmdPlan(rc) {
+  if (!rc?.cmd) return false;
+  if (rulerCmdLogged !== rc.cmd) { rulerCmdLogged = rc.cmd; console.log(`[${PEER_LABEL}] ruler's command: ${rc.cmd} from ${_nameOf(rc.owner) || rc.owner.peer_id}`); }
+  const enemies = npcEnemies();
+  if (followCmdPlan(rc.cmd, rc.owner, enemies)) return true;
+  // follow: stay within 2 of the ruler, fight what stands in contact
+  const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
+  const near = enemies.filter(p => Number.isInteger(p.tile_q) && hexDistance(here, p) <= 1);
+  if (near.length && hand.some(c => c.kind === 'action' && c.code === 'A')) return applyNpcPlan({ code: 'A', target: near[0].peer_id });
+  if (hexDistance(here, rc.owner) > 2) {
+    const w = npcStepToward({ q: rc.owner.tile_q, r: rc.owner.tile_r });
+    if (w) return applyNpcPlan({ code: hand.some(c => c.kind === 'action' && c.code === 'M') ? 'M' : 'EM', target: w });
+  }
+  return false;
+}
+// The gate for the ruler's team: a hero of the ruler's profile team (or the ruler) counts as welcome (≥ enter).
+function rulerGateRep(v, h, rep) {
+  const r = rulerOf(v), need = v?.reputation?.enter ?? 70;
+  if (!r || rep >= need) return rep;
+  if (h.peer_id === r.peer_id) return Math.max(rep, need);
+  const rs = r.peer_id === PEER_ID_STRING ? { team_name: PROFILE_TEAM } : peersPublic.get(r.peer_id);
+  return rs?.team_name && h.team_name && rs.team_name === h.team_name ? Math.max(rep, need) : rep;
+}
+const myTeamRules = (v) => { const r = rulerOf(v); if (!r) return false; if (r.peer_id === PEER_ID_STRING) return true; const rs = peersPublic.get(r.peer_id); return !!PROFILE_TEAM && rs?.team_name === PROFILE_TEAM; };
+// The ruler's raid order, still valid (the den not broken, the village still there): the target | null.
+function rulerRaidTarget(v, edits) {
+  const r = rulerOf(v);
+  const e = r && heroEditOf(r.peer_id, `vrtgt:${v.id}`), t = e?.target;
+  if (!t || !Number.isInteger(t.q)) return null;
+  if (t.kind === 'den') { const d = denAt(MAP_SEED, t.q, t.r); return d && !denState(MAP_SEED, d, edits).broken ? { ...t, dist: Math.round(_hd(v, t)) } : null; }
+  if (t.kind === 'village') { const o = villageById(MAP_SEED, t.id); return o && o.id !== v.id ? { ...t, dist: Math.round(_hd(v, o)) } : null; }
+  return null;
+}
+// The talk topics a ruler gets (every villager: commands; the GateKeeper: raid targets; the diplomat: war / trade;
+// the dragon: tribute).
+function rulerTopics(c) {
+  if (!c.v || c.follower || !iRule(c.v)) return [];
+  const t = [], now = heroEditOf(PEER_ID_STRING, `vcmd:${c.v.id}`)?.cmd || 'free';
+  for (const k of RULER_CMDS) t.push({ id: `rcmd:${k}`, ask: `${RULER_CMD_ASK[k]}${now === k ? ' (now)' : ''}`, ready: now === k });
+  if (isGateUnit(c) && villageTemplate(c.v)?.raid) {
+    const cfg = raidCfg(c.v, RAID_OVER), cur = rulerRaidTarget(c.v, ledgerEdits(villageLedger()));
+    const dens = densNear(MAP_SEED, c.v.q, c.v.r, cfg.den_radius).filter(d => d.dist > (c.v.clear_radius ?? 6) && !denState(MAP_SEED, d, ledgerEdits(villageLedger())).broken).slice(0, 3);
+    for (const d of dens) t.push({ id: `rraid:den:${d.q},${d.r}`, ask: `👑 Raid ${d.source || 'the den'} next (${compassOf(c.me, d)}, ${Math.round(d.dist)} hexes from here).`, ready: cur?.kind === 'den' && cur.q === d.q && cur.r === d.r });
+    for (const x of villageRelations(MAP_SEED, c.v, villageLedgerWithMine()).filter(x => x.war).slice(0, 2)) t.push({ id: `rraid:vil:${x.village.id}`, ask: `👑 Raid ${x.village.team} next (at war, ${x.relation}%).`, ready: cur?.kind === 'village' && cur.id === x.village.id });
+  }
+  if (npcHasRole(c.def, 'diplomat')) for (const x of villageRelations(MAP_SEED, c.v, villageLedgerWithMine()).slice(0, 4)) {
+    const wait = rulerDipWait(c.v.id, x.village.id), why = wait > 0 ? { disabled: `you spoke of ${x.village.team} lately — again in ${wait} turns` } : {};
+    t.push({ id: `rdip:war:${x.village.id}`, ask: `👑 We are enemies of ${x.village.team} (${x.relation}% → ${Math.max(0, x.relation - DIPLOMACY_STEP)}%).`, ...why });
+    t.push({ id: `rdip:trade:${x.village.id}`, ask: `👑 Propose trade with ${x.village.team} (${x.relation}% → ${Math.min(100, x.relation + DIPLOMACY_STEP)}%).`, ...why });
+  }
+  if (isStashDragon(c)) { const due = rulerTributeDue(c.v); t.push({ id: 'rtrib', ask: `👑 My tribute${due ? '' : ` (next on turn ${rulerTributeNext(c.v)})`}`, ...(due ? { ready: true } : { disabled: `the next tribute is due on turn ${rulerTributeNext(c.v)}` }) }); }
+  return t;
+}
+function rulerDipWait(a, b) {
+  const pk = pairKey(a, b);
+  const last = (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vrdip:${pk}#`)).reduce((m, e) => Math.max(m, e.turn ?? -1e9), -1e9);
+  return Math.max(0, last + RULER_DIP_TURNS - hg.turn);
+}
+const rulerTributes = (v) => (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vtrib:${v.id}#`)).length;
+function rulerTributeNext(v) { const r = rulerOf(v); return r ? r.turn + RULER_TRIBUTE_TURNS * (rulerTributes(v) + 1) : Infinity; }
+const rulerTributeDue = (v) => iRule(v) && hg.turn >= rulerTributeNext(v);
+// The ruler's answers. → { text, done? } | null (not a ruler topic).
+function rulerAnswer(c, topic) {
+  if (!/^r(cmd|raid|dip|trib)\b/.test(topic)) return null;
+  if (!iRule(c.v)) return { text: 'Only our ruler gives such orders.' };
+  const title = rulerTitle(c.v);
+  if (topic.startsWith('rcmd:')) {
+    const k = topic.slice(5);
+    if (!RULER_CMDS.includes(k)) return { text: 'Say again?' };
+    setMyEdit({ id: `vcmd:${c.v.id}`, v: c.v.id, cmd: k, turn: hg.turn, at: hg.action });
+    console.log(`[${PEER_LABEL}] ruler: ${c.v.team} — command ${k}`);
+    broadcastUI(handMsg({ notice: `👑 ${RULER_CMD_ASK[k].replace(/^👑 /, '')} — every villager of ${c.v.team} ${k === 'free' ? 'goes back to its village life' : 'obeys (the gate keeper and the dragon only hold their posts)'}` }));
+    return { text: k === 'free' ? `As you wish, ${title}. 🏡` : `At once, ${title}! ⚔️`, done: topic };
+  }
+  if (topic.startsWith('rraid:')) {
+    const m = /^rraid:(den|vil):(.+)$/.exec(topic);
+    let target = null;
+    if (m?.[1] === 'den') { const [q, r] = m[2].split(',').map(Number), d = denAt(MAP_SEED, q, r); if (d) target = { kind: 'den', id: d.id, q: d.q, r: d.r, name: d.source || 'the den' }; }
+    else if (m) { const o = villageById(MAP_SEED, m[2]); const at = o && (o.wall?.outer || { q: o.q, r: o.r }); if (o) target = { kind: 'village', id: o.id, q: at.q, r: at.r, name: o.team }; }
+    if (!target) return { text: 'I know no such place.' };
+    setMyEdit({ id: `vrtgt:${c.v.id}`, v: c.v.id, target, turn: hg.turn, at: hg.action });
+    console.log(`[${PEER_LABEL}] ruler: ${c.v.team} — next raid on ${target.name} (${target.q},${target.r})`);
+    return { text: `${target.name} it is, ${title}. We march when the raid is ready. 🗡️`, done: topic };
+  }
+  if (topic.startsWith('rdip:')) {
+    const m = /^rdip:(war|trade):(.+)$/.exec(topic), o = m && villageById(MAP_SEED, m[2]);
+    if (!o) return { text: 'I know no such village.' };
+    const wait = rulerDipWait(c.v.id, o.id);
+    if (wait > 0) return { text: `Our envoys are still on the road, ${title} — in ${wait} turns.` };
+    const pk = pairKey(c.v.id, o.id), n = (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vrdip:${pk}#`)).length + 1;
+    const d = m[1] === 'war' ? -DIPLOMACY_STEP : DIPLOMACY_STEP;
+    entity.worldEdits.push({ id: `vrdip:${pk}#${n}`, v: c.v.id, v2: o.id, d, turn: hg.turn, at: hg.action }); _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+    const rel = villageRelation(c.v, o, diplomacyLedger(villageLedgerWithMine()));
+    console.log(`[${PEER_LABEL}] ruler: ${c.v.team} — ${m[1]} with ${o.team} (${d > 0 ? '+' : ''}${d}) → ${rel}%`);
+    broadcastUI(handMsg({ notice: `👑 ${c.v.team} and ${o.team}: ${d > 0 ? '🤝 trade proposed' : '⚔️ enmity declared'} — ${rel}%${rel < WAR_BELOW ? ' (at war)' : ''}` }));
+    return { text: d > 0 ? `I ride to ${o.team} with your offer, ${title}. 🤝` : `${o.team} will hear of your displeasure, ${title}. 😠`, done: topic };
+  }
+  if (topic === 'rtrib') {
+    if (!rulerTributeDue(c.v)) return { text: `Patience, ${title} — your tribute is due on turn ${rulerTributeNext(c.v)}. 🐉` };
+    const n = rulerTributes(c.v) + 1, pool = EFFECTS_IMPLEMENTED.filter(id => id !== INNATE_ID && effectCopies(id) < EFFECT_COPY_MAX).sort();   // at most 2 of an effect (2026-12-06)
+    const id = pool.length ? pool[hash32(`${MAP_SEED}:tribute:${c.v.id}:${PEER_ID_STRING}:${n}`) % pool.length] : null;
+    const card = id && cardFromRef({ kind: 'effect', id });
+    if (!card) return { text: 'My hoard is empty this time.' };
+    entity.worldEdits.push({ id: `vtrib:${c.v.id}#${n}`, v: c.v.id, card: { kind: 'effect', id }, turn: hg.turn, at: hg.action });
+    card.from = String(c.p.name || c.def.name || 'the Dragon').slice(0, 60);
+    archive.push(card);
+    if (PROFILE_KEEPS) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, { kind: 'effect', id }, `tribute: ${c.v.team}`); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
+    _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+    console.log(`[${PEER_LABEL}] ruler: tribute #${n} from ${c.v.team} — ${card.name || id}`);
+    broadcastUI(handMsg({ notice: `🐉 Tribute from ${c.v.team}: ${card.name || id} (archive)${TEST_GAME ? TEST_NOTE : ''}` }));
+    return { text: `From the hoard of ${c.v.name}, ${title}: ${card.name || id}. 🐉💰`, done: topic };
+  }
+  return null;
+}
+// ---- rival bands (user 2026-12-05/06; rival-party.mjs) ----
+// Every RIVAL.every (100) turns the smallest-id human hero of a region (no band of that period within RIVAL.cluster of
+// it yet) brings one in: 3–5 rival heroes with classes (alliance npc_c, AI role 'rival'), 20–30 hexes from it, marching
+// on a den or a village near by. They are neutral to heroes (villageNeutral) unless one's standing with the rival bands
+// fell under 40 (rvrel edits: "Stand and fight!", talks) — then they fight it. A hero may talk a band into its village
+// raid (rvj:) or ride with it (rvme:, +10 when the band wins). A band leaves after RIVAL.life_turns.
+const RIVAL_OVER = DIM_PRIVATE && /^\d+$/.test(ENV.RIVAL_EVERY || '') ? { ...RIVAL, every: Math.max(2, Number(ENV.RIVAL_EVERY)), life_turns: Math.min(RIVAL.life_turns, Math.max(6, Number(ENV.RIVAL_EVERY) * 4)) } : RIVAL;   // test games: sooner, shorter
+const RIVALS_OFF = ENV.RIVALS === '0';
+const rivalChars = () => Object.keys(data.characters || {}).filter(id => !!data.characters[id]?.data).sort();   // data.characters holds the active versions already
+const rivalSpawning = new Set();
+function rivalSpawnTick(me, edits) {
+  if (RIVALS_OFF || !IS_HUMAN || IS_COMPANION || SHADOW_OF) return;
+  const n = rivalPartyNo(hg.turn, RIVAL_OVER);
+  // one band at a time per region: a band still roaming within RIVAL.cluster of me holds the next one back
+  if (rivalParties(edits).some(p => !p.none && rivalPartyLive(p, hg.turn, RIVAL_OVER) && _hd(me, p) <= RIVAL_OVER.cluster)) return;
+  if (n < 1 || rivalPartyNear(edits, n, me, RIVAL_OVER) || (entity.worldEdits || []).some(e => typeof e.id === 'string' && e.id.startsWith(`rvp:${n}:`))) return;
+  if (villageSpawnerFor(me, RIVAL_OVER.cluster) !== PEER_ID_STRING) return;
+  const short = PEER_ID_STRING.replace(/^peer:/, '').replace(/[^A-Za-z0-9]/g, '').slice(-8), id = rivalPartyId(n, short);
+  if (rivalSpawning.has(id)) return;
+  const ok = (q, r) => hexWalkableAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !isVillageWallAt(MAP_SEED, q, r) && !villageAround(MAP_SEED, q, r);
+  const at = rivalSpawnAt(MAP_SEED, id, me, ok, RIVAL_OVER);
+  const target = at && pickRivalTarget(MAP_SEED, id, at, edits, RIVAL_OVER);
+  const chars = rivalChars();
+  if (!at || !target || !chars.length) { console.log(`[${PEER_LABEL}] rivals: no band ${n} — ${!at ? 'no free ground 20–30 hexes from me' : !target ? 'no den or village near by' : 'no characters'}`); entity.worldEdits.push({ id, n, turn: hg.turn, at: hg.action, q: me.q, r: me.r, none: 1 }); return; }
+  const size = Math.min(rivalSize(MAP_SEED, id, RIVAL_OVER), IS_MOBILE ? 3 : RIVAL_OVER.max), band = rivalBandName(MAP_SEED, id);
+  const units = rivalCharacters(MAP_SEED, id, size, chars).map((cid, i) => ({ label: `rv${n}_${short}_${i}`, character_id: cid, name: `${band.replace(/^the /, '')} — ${data.characters[cid]?.name || cid}` }));
+  const rec = { id, n, turn: hg.turn, at: hg.action, q: at.q, r: at.r, band, target, units };
+  entity.worldEdits.push(rec); _autosave?.markDirty?.();
+  rivalSpawning.add(id);
+  console.log(`[${PEER_LABEL}] rivals: ${band} (${size} heroes) enter at (${at.q},${at.r}), ${Math.round(_hd(me, at))} hexes from me — they march on ${target.name} (${target.q},${target.r})`);
+  broadcastUI(handMsg({ notice: `🏴 A rival band — ${band}, ${size} heroes — is on the move ${compassOf(me, at)} of you, marching on ${target.name}. Talk to them: they leave you be unless you cross them.` }));
+  units.forEach((u, i) => setTimeout(() => {
+    spawnCompanion(null, { creature_id: '', name: u.name, at, ringOnly: i > 0, wild: true, anyTile: true, label: u.label,
+      env: { CHARACTER_ID: u.character_id, CREATURE_ID: '', ENTITY_NAME: u.name, ALLIANCE: 'npc_c', AI_ROLE: 'rival', NPC_ID: '', VILLAGE_ID: '', RIVAL_PARTY: id, RIVAL_REC_JSON: JSON.stringify(rec), WILD_LURKERS: '0' } })
+      .then(tag => { const c = companions.find(x => x.label === tag); if (c) c.rival = id; })
+      .catch(e => console.warn(`[${PEER_LABEL}] rivals: ${u.name} could not enter: ${e.message}`));
+  }, i * 1500));
+  publishPublicState().catch(() => {});
+}
+// My reward: the band I ride with won (its den broken / the village's gate keeper fallen) while I was within 15 of it.
+function rivalHeroTick(me, edits) {
+  if (!IS_HUMAN || IS_COMPANION || SHADOW_OF) return;
+  for (const e of [...(entity.worldEdits || [])]) {
+    const m = /^rvme:(.+)$/.exec(String(e?.id || ''));
+    if (!m || (entity.worldEdits || []).some(x => x.id === `rvrel:win:${m[1]}`)) continue;
+    const rec = rivalParties(edits).find(p => p.id === m[1]);
+    const t = rec && (rivalJoinedRaid(villageLedgerWithMine(), rec.id)?.target || rec.target);
+    if (!t || _hd(me, t) > 15) continue;
+    const won = t.kind === 'den' ? !!denState(MAP_SEED, denAt(MAP_SEED, t.q, t.r) || { id: t.id, q: t.q, r: t.r }, edits).broken
+      : (() => { const v = villageById(MAP_SEED, t.id), g = v && villageResidents(MAP_SEED, v).find(x => x.post === 'gate'); return !!g && edits.some(x => x.id === `vgone:${g.label}` && (x.turn ?? 0) >= (rec.turn ?? 0)); })();
+    if (!won) continue;
+    entity.worldEdits.push({ id: `rvrel:win:${rec.id}`, d: RIVAL.win, turn: hg.turn, at: hg.action }); _autosave?.markDirty?.();
+    console.log(`[${PEER_LABEL}] rivals: ${rec.band} won at ${t.name} with me — +${RIVAL.win}% with the rival bands`);
+    broadcastUI(handMsg({ notice: `🏴 ${rec.band} won at ${t.name} — and you rode with them: +${RIVAL.win}% with the rival bands` }));
+    publishPublicState().catch(() => {});
+  }
+}
+// The band's hero (me): who I fight, where I march; I leave once my time is up.
+let rivalMarchLog = '', rivalLonelySince = 0;
+function rivalTick() {
+  if (!RIVAL_PARTY || vanishing || entity.life <= 0) return;
+  const ledger = villageLedger(), heroes = livePeers().filter(p => heroSnap(p)).map(p => p.peer_id);
+  rivalHostile = new Set(rivalHostiles(ledger, RIVAL_PARTY, heroes, RIVAL_OVER));
+  const j = rivalJoinedRaid(ledger, RIVAL_PARTY);
+  const raidOpen = j?.raid && openRaid(raidsOf(ledgerEdits(ledger), j.raid.v));
+  const next = (raidOpen && j.target) || RIVAL_REC?.target || null;
+  if (next && (next.q !== rivalTargetNow?.q || next.r !== rivalTargetNow?.r)) { rivalTargetNow = next; console.log(`[${PEER_LABEL}] rivals: we march on ${next.name} (${next.q},${next.r})${raidOpen ? ` — with the raid of ${villageById(MAP_SEED, j.raid.v)?.team || j.raid.v}` : ''}`); publishPublicState().catch(() => {}); }
+  if (!rivalPartyLive(RIVAL_REC, hg.turn, RIVAL_OVER)) return vanish(`${RIVAL_REC?.band || 'my band'} has roamed ${RIVAL_OVER.life_turns} turns — we ride on`);
+  const anyHero = livePeers().some(p => heroSnap(p) && _hd(_tq(p), { q: entity.tile.q, r: entity.tile.r }) <= 120);
+  if (anyHero) rivalLonelySince = 0; else if (!rivalLonelySince) rivalLonelySince = Date.now(); else if (Date.now() - rivalLonelySince > 120_000) vanish('no hero within 120 hexes for 2 minutes');
+}
+if (RIVAL_PARTY) setInterval(() => { try { rivalTick(); } catch (e) { console.warn(`[${PEER_LABEL}] rival tick: ${e.message}`); } }, 5_000).unref?.();
+function rivalMarchPlan() {
+  const t = rivalTargetNow;
+  if (!t || entity.life <= 0 || casting) return false;
+  const me = { q: entity.tile.q, r: entity.tile.r }, here = { tile_q: me.q, tile_r: me.r };
+  if (npcEnemies().some(p => Number.isInteger(p.tile_q) && hexDistance(here, p) <= 3)) return false;   // a fight near: the rules (and the model) fight it
+  const d = _hd(me, t);
+  if (d <= 1) { const why = `at ${t.name}`; if (rivalMarchLog !== why) { rivalMarchLog = why; console.log(`[${PEER_LABEL}] rivals: ${why} (${t.q},${t.r})`); } return false; }
+  const st = raidStep(t, false) || npcStepToward(t);   // the raiders' march (a waypoint 12 along when far), else the plain step
+  const why = st ? `marching on ${t.name}, ${Math.round(d)} hexes` : `no way on to ${t.name} from (${me.q},${me.r})${raidStepWhy ? ` — ${raidStepWhy}` : ''}`;
+  if (rivalMarchLog !== why.replace(/\d+ hexes/, '')) { rivalMarchLog = why.replace(/\d+ hexes/, ''); console.log(`[${PEER_LABEL}] rivals: ${why}`); }
+  if (!st) return false;
+  return applyNpcPlan({ code: hand.some(c => c.kind === 'action' && c.code === 'M') ? 'M' : 'EM', target: st });
+}
+// Talking with a band's hero.
+function rivalTopics(u) {
+  const pid = u.p.rival_party, ledger = villageLedgerWithMine(), t = [{ id: 'rv_who', ask: '🏴 Who are you, and where are you headed?' }];
+  const mine = myJoinedRaid(), joined = rivalJoinedRaid(ledger, pid), riding = rivalRiders(ledger, pid).includes(PEER_ID_STRING);
+  if (mine?.o && !(joined?.raid?.v === mine.v.id && joined.raid.n === mine.o.n)) t.push({ id: 'rv_join_raid', ask: `⚔️ Join our raid on ${mine.o.rec.target.name}!` });
+  if (!riding) t.push({ id: 'rv_ride', ask: '🤝 Let me ride with you.' });
+  t.push({ id: 'rv_praise', ask: '😊 Fine blades you carry. Safe roads to you.' });
+  t.push({ id: 'rv_fight', ask: '😠 Stand and fight!' });
+  t.push({ id: 'bye', ask: 'Farewell.' });
+  return t;
+}
+function rivalAnswer(u, topic) {
+  const pid = u.p.rival_party, ledger = villageLedgerWithMine(), rel = rivalRelation(ledger, PEER_ID_STRING), band = u.p.rival_band || 'our band';
+  const rec = rivalParties(ledgerEdits(ledger)).find(p => p.id === pid), tgt = rivalJoinedRaid(ledger, pid)?.target || rec?.target;
+  const push = (e) => { entity.worldEdits = (entity.worldEdits || []).filter(x => x.id !== e.id); entity.worldEdits.push(e); _autosave?.markDirty?.(); publishPublicState().catch(() => {}); };
+  if (topic === 'rv_who') return { text: `We are ${band}. ${tgt ? `We ride for ${tgt.name}, ${compassOf({ q: entity.tile.q, r: entity.tile.r }, tgt)} of you.` : 'We ride where the loot is.'} You stand at ${rel}% with us${rel < RIVAL.hostile ? ' — and that is not good for you' : ''}. 🏴` };
+  if (topic === 'rv_join_raid') {
+    const mine = myJoinedRaid();
+    if (!mine?.o) return { text: 'What raid? I see no war band behind you.' };
+    // they come when they think well enough of me: at ≥ 50 % always, else a hashed chance that grows with the standing
+    const yes = rel >= RIVAL.start || (hash32(`${MAP_SEED}:rvjoin:${pid}:${PEER_ID_STRING}:${hg.turn}`) % 100) < rel;
+    if (!yes) { push({ id: `rvrel:ask:${pid}`, d: -RIVAL.talk_step, turn: hg.turn, at: hg.action }); return { text: `Fight for ${mine.v.team}? Not for the likes of you. 🙄 (−${RIVAL.talk_step}%)` }; }
+    push({ id: `rvj:${pid}`, raid: { v: mine.v.id, n: mine.o.n }, target: mine.o.rec.target, turn: hg.turn, at: hg.action });
+    push({ id: `rvrel:ask:${pid}`, d: RIVAL.talk_step, turn: hg.turn, at: hg.action });
+    console.log(`[${PEER_LABEL}] rivals: ${band} joins the raid of ${mine.v.team} on ${mine.o.rec.target.name}`);
+    broadcastUI(handMsg({ notice: `🏴 ${band} joins your raid on ${mine.o.rec.target.name} (+${RIVAL.talk_step}% with the rival bands)` }));
+    return { text: `${mine.o.rec.target.name}? There will be loot. We march with you! ⚔️💰`, done: topic };
+  }
+  if (topic === 'rv_ride') {
+    if (rel < RIVAL.hostile) return { text: 'Ride with us? We would sooner ride over you. 😠' };
+    push({ id: `rvme:${pid}`, turn: hg.turn, at: hg.action });
+    console.log(`[${PEER_LABEL}] rivals: I ride with ${band}${tgt ? ` on ${tgt.name}` : ''}`);
+    broadcastUI(handMsg({ notice: `🤝 You ride with ${band}${tgt ? ` — on to ${tgt.name}` : ''}; stand with them when they win for +${RIVAL.win}% with the rival bands` }));
+    return { text: `Keep up, then${tgt ? ` — ${tgt.name} waits` : ''}. 🐎`, done: topic };
+  }
+  if (topic === 'rv_praise') {
+    if ((entity.worldEdits || []).some(e => e.id === `rvrel:praise:${pid}`)) return { text: 'Yes, yes — you said so already. 😏' };
+    push({ id: `rvrel:praise:${pid}`, d: RIVAL.talk_step, turn: hg.turn, at: hg.action });
+    return { text: `Ha! A hero with manners. ${band} will remember you. 😄 (+${RIVAL.talk_step}%)`, done: topic };
+  }
+  if (topic === 'rv_fight') {
+    push({ id: `rvrel:fight:${pid}:${hg.turn}`, d: RIVAL.fight, turn: hg.turn, at: hg.action });
+    entity.worldEdits = entity.worldEdits.filter(e => e.id !== `rvme:${pid}`);
+    console.log(`[${PEER_LABEL}] rivals: I challenge ${band} — my standing with the rival bands falls to ${rivalRelation(villageLedgerWithMine(), PEER_ID_STRING)}%`);
+    broadcastUI(handMsg({ notice: `😠 You challenged ${band} — every rival band now counts you a foe (${rivalRelation(villageLedgerWithMine(), PEER_ID_STRING)}%)` }));
+    return { text: 'You will regret that. ⚔️💀', done: topic };
+  }
+  return { text: 'Hm.' };
+}
 function villageTick() {
   mark('villageTick');
   if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.life <= 0 || !dimMap || selfStalled() || ENV.VILLAGES === '0') return;
@@ -10069,10 +10798,14 @@ function villageTick() {
     console.log(`[${PEER_LABEL}] den: ${p.name || label}, a guardian of the ${den?.source || 'den'} at (${p.den_guard}), has fallen — ${st ? `${st.fallen.size}/${st.guardians.length} fallen` : ''}`);
   }
   raidHeroTick(edits, ledger);
+  rulerClaimTick(me);   // 2026-12-06: at 90 % the village chooses me as its ruler
+  rivalSpawnTick(me, edits);   // 2026-12-06: a rival band every 100 turns
+  rivalHeroTick(me, edits);    // … and my reward when the band I ride with wins
+  if (ambushOrders.size) ambushPrune();   // 2026-12-06: an ambush ends with its foe (or my ambusher)
   for (const v of villagesNear(MAP_SEED, me.q, me.r, Math.max(100 + WANDERER_NEAR, ROAR_RADIUS))) {
     if (v.dist <= ROAR_RADIUS) dragonRoarCheck(v, peers, edits, gone);
     for (const w of wanderersOf(MAP_SEED, v, gone)) {
-      if (_hd(me, w) > WANDERER_NEAR || !known(w.q, w.r) || livePeer(w.label) || villageSpawning.has(w.label)) continue;
+      if (_hd(me, w) > WANDERER_NEAR || livePeer(w.label) || villageSpawning.has(w.label)) continue;
       if (villageSpawnerFor(w, WANDERER_NEAR) !== PEER_ID_STRING) continue;
       spawnVillager(v, w);
     }
@@ -10112,7 +10845,7 @@ function villageTick() {
 const RAID_INT = (k) => /^\d+$/.test(ENV[k] || '') ? Number(ENV[k]) : undefined;
 // Test games only (private dimensions): quicker raids, any den counts as known.
 const RAID_OVER = DIM_PRIVATE ? { wait_turns: RAID_INT('RAID_WAIT_TURNS'), den_radius: RAID_INT('RAID_DEN_RADIUS'), cooldown_turns: RAID_INT('RAID_COOLDOWN_TURNS') } : {};
-const RAID_KNOWN_ANY = DIM_PRIVATE && ENV.RAID_KNOWN_ANY === '1';
+// (RAID_KNOWN_ANY is gone 2026-12-05: every den within den_radius counts, known or not)
 const raidLogged = new Map(), raidAsked = new Set(), raidOnDen = new Map(), raidWhyLogged = new Map();
 const raidAlive = (id) => { const pid = String(id).startsWith('peer:') ? String(id) : `peer:${id}`; if (pid === PEER_ID_STRING) return entity.life > 0; const p = peersPublic.get(pid); return !!p && (p.life ?? 0) > 0; };
 const raidTargetWords = (t, from) => `${t.name}${t.kind === 'den' ? ` (${t.q},${t.r})` : ''}${from ? `, ${compassOf(from, t)}, ${walkWords(_hd(from, t), ROUND_SEC)}` : ''}`;
@@ -10130,9 +10863,10 @@ function raidSpawnerTick(v, units, gone, edits, ledger, livePeer) {
   const gateRes = villageResidents(MAP_SEED, v).find(r => r.post === 'gate');
   const gk = gateRes && units.find(u => homeLabel(u.label) === gateRes.label);
   if (!gk) return raidWhy(v, 'its GateKeeper has fallen');
-  if (!villageFull(MAP_SEED, v, units, gone)) return raidWhy(v, `not at full strength (${units.length} units — the fallen come back first)`);
-  const target = pickRaidTarget(MAP_SEED, v, edits, ledger, cfg, RAID_KNOWN_ANY ? () => true : (q, r) => dimMap.has(q, r));
-  if (!target) return raidWhy(v, `no den known within ${cfg.den_radius} hexes, no village at war`);
+  // user 2026-12-05: a raid once per 50 turns needs only the GateKeeper alive (no full strength / cap 20 any more) and
+  // a den within den_radius on the seeded map (it need not be on my explored map), else a village at war
+  const target = rulerRaidTarget(v, edits) || pickRaidTarget(MAP_SEED, v, edits, ledger, cfg, () => true);   // the ruler's order first (2026-12-06)
+  if (!target) return raidWhy(v, `no den within ${cfg.den_radius} hexes, no village at war`);
   const party = raidParty(MAP_SEED, v, units, edits, cfg);
   if (!party.length) return raidWhy(v, 'nobody to march');
   raidWhy(v, '');
@@ -10327,13 +11061,15 @@ function testFollowerTick() {
   if (share < 1 && parseInt(sha256Hex(`tfollow:${PEER_LABEL}`).slice(0, 8), 16) / 0xffffffff >= share) { testFollowerTick.done = true; return; }
   const v = villagesNear(MAP_SEED, entity.tile.q, entity.tile.r, 400)[0];
   if (!v) return;
+  if (id === 'wizard') id = Object.keys(GAMEMODELS.npcs).sort().find(k => GAMEMODELS.npcs[k].role === 'wizard' && GAMEMODELS.npcs[k].race === v.race && GAMEMODELS.npcs[k].traps) || '';   // 2026-12-06: the hired wizard
+  if (id === 'ambusher') id = Object.keys(GAMEMODELS.npcs).sort().find(k => GAMEMODELS.npcs[k].role === 'ambusher' && GAMEMODELS.npcs[k].race === v.race) || '';   // 2026-12-06: the hired ambusher (Rogue)
   if (id === 'builder') id = Object.keys(GAMEMODELS.npcs).sort().find(k => GAMEMODELS.npcs[k].role === 'builder' && GAMEMODELS.npcs[k].race === v.race && GAMEMODELS.npcs[k].builds?.length) || '';   // 2026-11-30: the spawn village's Builder
   if (!GAMEMODELS.npcs[id]) return;
   testFollowerTick.done = true;
   const n0 = entity.worldEdits.length;
   console.log(`[${PEER_LABEL}] test follower: ${recruitFollowers(v, { kind: 'allies', count: 1, units: [id] }, 'test').join(', ')}`);
   // a new unit (no villager of that kind out yet) gets a hire record too, so its term runs like a hire's (2026-11-30)
-  if (!entity.worldEdits.slice(n0).some(e => typeof e.id === 'string' && e.id.startsWith('vrec:'))) { const label = questUnitLabel(v, 'test', 0, 0); entity.worldEdits.push({ id: `vrec:${label}`, v: v.id, by_quest: 'test', turn: hg.turn, at: hg.action }); console.log(`[${PEER_LABEL}] hire: ${label} serves me ${HIRE_TURNS_NOW} turns — until turn ${hg.turn + HIRE_TURNS_NOW} (test)`); }
+  if (!entity.worldEdits.slice(n0).some(e => typeof e.id === 'string' && e.id.startsWith('vrec:'))) { const label = questUnitLabel(v, 'test', 0, 0); entity.worldEdits.push({ id: `vrec:${label}`, v: v.id, by_quest: 'test', turn: hg.turn, at: hg.action, ...wizHireTerms(id) }); console.log(`[${PEER_LABEL}] hire: ${label} serves me ${HIRE_TURNS_NOW} turns — until turn ${hg.turn + HIRE_TURNS_NOW} (test)`); }
 }
 setInterval(() => { try { lootTick(); villageTick(); questTick(); diplomacyTick(); trespassTick(); testNpcTick(); testFollowerTick(); hireTermsTick(); } catch (e) { console.warn(`[${PEER_LABEL}] village tick: ${e.message}`); } }, 5_000).unref?.();
 // A villager (not a follower): walks back in when no hero has been near for 90 s, or leaves to follow a hero.
@@ -10412,7 +11148,7 @@ function trespassTick() {
     if (!inside || was !== false) continue;   // only a step from outside to inside counts (not where I started)
     const rp = v.reputation || {};
     const rep = villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedgerWithMine(), MY_RACE);
-    if (rep >= (rp.enter ?? 70)) continue;
+    if (rep >= (rp.enter ?? 70) || myTeamRules(v)) continue;   // the ruler's team is always welcome (2026-12-06)
     const n = (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`ventry:${v.id}:`)).length + 1;
     entity.worldEdits.push({ id: `ventry:${v.id}:${n}`, v: v.id, at: hg.action });
     const now = villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedgerWithMine(), MY_RACE);
@@ -10453,17 +11189,25 @@ function wandererHomeTick(p) {
 // Hire terms (2026-11-30): my paid hires (`vrec:` by_hire / by_quest) end HIRE_TURNS turns after the hire — by turn, so
 // my follower (followerHireTick, from my record) and I agree. The end is a newer `vrec:` { ended } (the ledger keeps
 // the newest): the villager is no longer recruited; its village brings it out again later, it may be hired again.
+// A hire's term in turns: the record's own (`turns`: the hired wizard's 50, 2026-12-06), else HIRE_TURNS (100).
+// A wizard's hire (2026-12-06): HIRED_WIZARD.turns (a test game's HIRE_TURNS) or HIRED_WIZARD.traps traps.
+const wizHireTerms = (npc) => { const d = GAMEMODELS?.npcs?.[npc]; return d?.role === 'wizard' && d.traps ? { turns: DIM_PRIVATE && /^\d+$/.test(ENV.HIRE_TURNS || '') ? HIRE_TURNS_NOW : HIRED_WIZARD.turns, traps: HIRED_WIZARD.traps } : {}; };
+const hireTurnsOf = (rec) => Number.isInteger(rec?.turns) && rec.turns > 0 ? rec.turns : HIRE_TURNS_NOW;
 function hireTermsTick() {
   if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF) return;
   for (const e of [...(entity.worldEdits || [])]) {
-    if (typeof e?.id !== 'string' || !e.id.startsWith('vrec:') || !hireOver(e, hg.turn, ROUNDS_PER_TURN, HIRE_TURNS_NOW)) continue;
+    if (typeof e?.id !== 'string' || !e.id.startsWith('vrec:') || e.ended != null) continue;
     const label = e.id.slice(5), p = peersPublic.get(`peer:${label}_f`), v = villageById(MAP_SEED, e.v);
+    // 2026-12-06: a hired wizard's term is HIRED_WIZARD.turns or its traps (hire_traps in its snapshot), whichever first
+    const trapsDone = Number.isInteger(e.traps) && (Number(p?.hire_traps) || 0) >= e.traps;
+    if (!hireOver(e, hg.turn, ROUNDS_PER_TURN, hireTurnsOf(e)) && !trapsDone) continue;
     const from = hireStartTurn(e, ROUNDS_PER_TURN), name = p?.name || label;
     entity.worldEdits = entity.worldEdits.filter(x => x !== e);
-    entity.worldEdits.push({ id: e.id, v: e.v, turn: from, ended: hg.turn, at: Math.max(hg.action, (e.at ?? 0) + 1) });
+    entity.worldEdits.push({ id: e.id, v: e.v, turn: from, ended: hg.turn, at: Math.max(hg.action, (e.at ?? 0) + 1), ...(Number.isInteger(e.turns) ? { turns: e.turns } : {}) });
     entity.buildOrders = (entity.buildOrders || []).filter(o => o.to !== `peer:${label}_f`);
-    console.log(`[${PEER_LABEL}] hire: ${name}'s ${HIRE_TURNS_NOW} turns are over (hired on turn ${from}, now ${hg.turn}) — it leaves my party and walks home to ${v?.team || e.v}`);
-    broadcastUI(handMsg({ notice: `⌛ ${name} has served ${HIRE_TURNS_NOW} turns — it leaves your party and walks home to ${v?.team || 'its village'}` }));
+    const served = trapsDone ? `laid its ${e.traps} traps` : `served ${hireTurnsOf(e)} turns`;
+    console.log(`[${PEER_LABEL}] hire: ${name} has ${served} (hired on turn ${from}, now ${hg.turn}) — it leaves my party and walks home to ${v?.team || e.v}`);
+    broadcastUI(handMsg({ notice: `⌛ ${name} has ${served} — it leaves your party and walks home to ${v?.team || 'its village'}` }));
     _autosave?.markDirty?.();
     publishPublicState().catch(() => {});
   }
@@ -10475,7 +11219,7 @@ function followerHireTick() {
   try { list = JSON.parse(peersPublic.get(ownerPeerId)?.world_edits_json || '[]'); } catch { return; }
   const rec = hireRec(list, UNIT_LABEL.replace(/_f$/, ''));
   if (!rec || (!isPaidHire(rec) && rec.ended == null)) return;   // an escort / walk home / spy mission has no term
-  const until = rec.ended != null ? Math.min(Number(rec.ended) || 0, hireUntil(rec, ROUNDS_PER_TURN, HIRE_TURNS_NOW)) : hireUntil(rec, ROUNDS_PER_TURN, HIRE_TURNS_NOW);
+  const until = rec.ended != null ? Math.min(Number(rec.ended) || 0, hireUntil(rec, ROUNDS_PER_TURN, hireTurnsOf(rec))) : hireUntil(rec, ROUNDS_PER_TURN, hireTurnsOf(rec));
   const was = myHire;
   myHire = { at: was?.at ?? (rec.at ?? 0), until, over: hg.turn >= until };
   if (!was) console.log(`[${PEER_LABEL}] hire: I serve ${peersPublic.get(ownerPeerId)?.name || ownerPeerId.slice(0, 14)} until turn ${until} (now ${hg.turn})`);
@@ -10588,10 +11332,11 @@ const ROLE_TOPICS = {
   wanderer: [['news', 'What did you see on the road?'], ['danger', 'Any danger near by?']],
   guard: [['enter', 'May I enter {village}?'], ['danger', 'Is the road safe?']],
   quest_giver: [['enter', 'May I enter {village}?']],
-  wizard: [['magic', 'Teach me about my magic.']],
+  wizard: [['magic', 'Teach me about my magic.'], ['hire', 'Will you lay traps for me?']],   // hire: 2026-12-06 (10 traps / 50 turns)
   smith: [['arms', 'Can you make me stronger?']],
   mercenary: [['hire', 'Will you fight at my side?']],
   trap_seeker: [['hire', 'Will you watch my steps on the road?']],   // phase D (2026-11-29)
+  ambusher: [['hire', '🗡️ Will you ride with me for an ambush?']],   // 2026-12-06: the 2nd wanderer walked home (Rogue)
   trader: [['wares', 'What do you trade?']],
   healer: [['danger', 'Who comes to you wounded?']],
   dragon: [['danger', 'What do you see from up there?']],
@@ -10630,6 +11375,8 @@ function talkTopics(c) {
     if (smithMenu.has(c.p.peer_id)) for (const x of smithItems(c)) t.push({ id: `chg:${x.id}`, ask: `${x.name} — ${x.category}, ${x.charges} charges: ${x.text?.effect || ''}`.slice(0, 140), ready: myCharges.s[x.category]?.id === x.id });
     else t.push({ id: 'charges', ask: 'Charge my gear (one skill card per item).' });
   }
+  if (c.mine && c.def.role === 'wizard' && c.def.traps) t.push(...hiredWizTopics(c));   // 2026-12-06: lay a trap where I stand
+  if (c.mine && c.def.role === 'ambusher') t.push(...ambushTopics(c));   // 2026-12-06
   if (c.mine && c.def.role === 'trap_seeker') t.push({ id: 'seek', ask: `Search for traps in front of us${trapSearch.has(c.p.peer_id) ? ' (searching…)' : ''}`, ready: trapSearch.has(c.p.peer_id) });   // phase D
   if (npcHasRole(c.def, 'diplomat') && c.v) {   // "propose to lead him to another village" (2026-11-25; the trader + diplomat 2026-11-29)
     if (c.mine) t.push({ id: 'mission', ask: 'Where are we going?' });
@@ -10653,6 +11400,7 @@ function talkTopics(c) {
     t.push({ id: 'stash_in', ask: 'Depose to dragon stash:', ...(free ? {} : { disabled: 'no free card in your archive' }) });
     t.push({ id: 'stash_out', ask: 'Withdraw from dragon stash:', ...(n ? { ready: true } : { disabled: 'nothing of yours in this Dragon\'s stash' }) });
   }
+  t.push(...rulerTopics(c));   // 2026-12-06: the ruler's orders
   if (c.v) t.push({ id: 'standing', ask: `How does ${c.v.name} see me?` });
   t.push({ id: 'bye', ask: 'Farewell.' });
   return t;
@@ -10704,6 +11452,7 @@ function talkAnswer(c, topic) {
     publishPublicState().catch(() => {});
     return { text: line('traps') || 'Eyes on the ground. Walk behind me.', done: 'seek' };
   }
+  if ((topic.startsWith('amb:') || topic === 'amb_stop') && c.mine && c.def.role === 'ambusher') return ambushAnswer(c, topic);   // 2026-12-06 (mine: before the hostile check)
   if (c.v && c.rep < rp.hostile && topic !== 'standing' && !c.mine) return { text: line('warn') || 'Begone.' };   // my own hired unit takes my commands and build orders (2026-11-30)
   const myAlign = heroAlignment(villageLedgerWithMine(), PEER_ID_STRING, MY_RACE);
   if (c.def.role === 'wanderer' && !c.follower && c.v && Math.abs(myAlign - raceAlignment(c.v.race)) > ALIGN_HOSTILE_GAP && topic !== 'standing')
@@ -10712,8 +11461,10 @@ function talkAnswer(c, topic) {
     const mode = topic === 'stash_out' ? 'withdraw' : 'deposit', s = stashPayload(c, mode);
     return { text: mode === 'deposit' ? "Show me what you would leave with me. Whoever of yours comes back may take it." : s.cards.length ? `I keep ${s.cards.length} card${s.cards.length === 1 ? '' : 's'} for you. Which one?` : 'I keep nothing of yours.', stash: s };
   }
+  { const ra = rulerAnswer(c, topic); if (ra) return ra; }   // 2026-12-06: the ruler's orders
   if (topic === 'who') return { text: `${c.p.name || c.def.name}. ${c.def.persona || ''} ${line('greet')}${c.mine && Number.isFinite(c.p.hire_until) ? ` I serve you until turn ${c.p.hire_until} — ${Math.max(0, c.p.hire_until - hg.turn)} turns left.` : ''}`.trim() };   // 2026-11-30: the hire's term
   if (topic.startsWith('cmd:') && c.mine && trapSearch.delete(c.p.peer_id)) { console.log(`[${PEER_LABEL}] trap seeker: ${c.p.name || 'my trap seeker'} stops searching (${topic.slice(4)})`); publishPublicState().catch(() => {}); }   // phase D: another command ends the search
+  if (topic.startsWith('cmd:') && c.mine && ambushOrders.delete(c.p.peer_id)) { console.log(`[${PEER_LABEL}] ambush: ${c.p.name || 'my ambusher'} stops stalking (${topic.slice(4)})`); publishPublicState().catch(() => {}); }   // 2026-12-06: another command ends the ambush
   if (topic.startsWith('cmd:') && c.mine) return followCmdAnswer(topic.slice(4), 'a hired villager');
   if (topic.startsWith('quest:')) {
     const x = c.quests.find(y => `quest:${y.id}` === topic);
@@ -10729,13 +11480,14 @@ function talkAnswer(c, topic) {
     const logged = !x.barter ? questLogAdd(x.id, c) : null;
     if (logged === 'added') broadcastUI(handMsg());
     const full = logged === 'full' ? ` (Your quest log holds ${QUEST_LOG_MAX} quests already — hand one in to follow this one too.)` : '';
-    if (!x.ready) {
+    const freeHire = hire && !x.ready && iRule(c.v);   // 2026-12-06: the ruler hires for free
+    if (!x.ready && !freeHire) {
       if (x.barter) return { text: `${line('quest', x.q) || `Give me ${x.q.need_text}, and you shall have ${vars(x.q).reward}.`} You have nothing of the kind on you yet.` };
       return { text: `${line('quest', x.q) || `Bring me ${x.q.need_text}.`} (${x.q.rewards.map(r => rewardWords(r, nameOf)).filter(Boolean).join(', ')})${full}` };
     }
     if (c.dist > 2) return { text: `You carry it! Come closer — within 2 hexes — and hand it over.${full}` };
     questBusy.add(x.id);
-    const gave = completeQuest(x.q, x.id, c.p, c.v);
+    const gave = completeQuest(x.q, x.id, c.p, c.v, { free: freeHire });
     if (x.q.repeatable) questBusy.delete(x.id);
     return { text: `${line('thanks', x.q) || 'Thank you, friend.'}${gave ? ` (You hand over ${gave}.)` : ''}`, done: x.id };
   }
@@ -10785,17 +11537,19 @@ function talkAnswer(c, topic) {
     if (c.dist > 2) return { text: 'Come closer, and we shake on it.' };
     const label = unitLabelOf(c.p);
     entity.worldEdits = entity.worldEdits.filter(e => e.id !== `vrec:${label}`);   // an ended hire of the same villager
-    entity.worldEdits.push({ id: `vrec:${label}`, v: c.v.id, by_hire: c.def.id, turn: hg.turn, at: hg.action });   // 2026-11-30: HIRE_TURNS from this turn
-    console.log(`[${PEER_LABEL}] hire: ${c.p.name || c.def.name} serves me ${HIRE_TURNS_NOW} turns — until turn ${hg.turn + HIRE_TURNS_NOW}`);
+    const wiz = c.def.role === 'wizard' && !!c.def.traps, term = wiz ? (DIM_PRIVATE && /^\d+$/.test(ENV.HIRE_TURNS || '') ? HIRE_TURNS_NOW : HIRED_WIZARD.turns) : HIRE_TURNS_NOW;
+    entity.worldEdits.push({ id: `vrec:${label}`, v: c.v.id, by_hire: c.def.id, turn: hg.turn, at: hg.action, ...(wiz ? { turns: term, traps: HIRED_WIZARD.traps } : {}) });   // 2026-11-30: HIRE_TURNS from this turn (a wizard: 50 turns or 10 traps, 2026-12-06)
+    console.log(`[${PEER_LABEL}] hire: ${c.p.name || c.def.name} serves me ${term} turns — until turn ${hg.turn + term}${wiz ? ` or ${HIRED_WIZARD.traps} traps` : ''}`);
     spawnCompanion(null, { creature_id: c.p.npc_id, name: c.p.name || c.def.name, at: { q: c.p.tile_q, r: c.p.tile_r }, wild: false, label: `${label}_f`,
       env: { CHARACTER_ID: '', CREATURE_ID: c.p.npc_id, ENTITY_NAME: c.p.name || c.def.name, NPC_ID: c.p.npc_id, VILLAGE_ID: c.v.id, FOLLOWER: '1', PROFILE_TEAM: '' } })
       .then(tag => { const x = companions.find(y => y.label === tag); if (x) x.follower = true; })
       .catch(e => console.warn(`[${PEER_LABEL}] hire failed: ${e.message}`));
-    broadcastUI(handMsg({ notice: `⚔ ${c.p.name || c.def.name} follows you` }));
+    broadcastUI(handMsg({ notice: c.def.role === 'ambusher' ? `🗡️ ${c.p.name || c.def.name} follows you, cloaked — talk to it to name a foe to ambush` : wiz ? `✨ ${c.p.name || c.def.name} follows you — ${HIRED_WIZARD.traps} traps where you order them (talk to it), for ${term} turns at most` : `⚔ ${c.p.name || c.def.name} follows you` }));
     _autosave?.markDirty?.();
     publishPublicState().catch(() => {});
-    return { text: `${line('greet') || 'Done.'} Lead on — my blade is yours.`, done: 'hire' };
+    return { text: wiz ? `${line('greet') || 'Very well.'} Show me where your enemies will walk — ${HIRED_WIZARD.traps} wards, no more. ✨` : `${line('greet') || 'Done.'} Lead on — my blade is yours.`, done: 'hire' };
   }
+  if (topic.startsWith('htrap:')) return hiredWizAnswer(c, topic.slice(6));   // 2026-12-06: my hired wizard's trap order
   if (topic.startsWith('build:')) {
     const b = (c.def.builds || []).find(x => `build:${x.id}` === topic);
     if (!b || !c.mine) return { text: line('greet') || 'I build for the one who hired me.' };
@@ -10897,7 +11651,7 @@ function talkAnswer(c, topic) {
     }
     if (o) return { text: `Raid #${o.n} on ${raidTargetWords(o.rec.target, c.me)} — ${R.phase === 'gather' ? `we gather; we march in ${Math.max(0, (o.rec.turn ?? 0) + R.cfg.wait_turns - hg.turn)} turns, with or without a hero` : 'the party is on the march'}. With us: ${names(o.rec)}${o.joiners.size ? ` and ${o.joiners.size} hero${o.joiners.size === 1 ? '' : 'es'}` : ''}.` };
     const last = [...R.raids].reverse().find(x => x.end);
-    return { text: `Not now. ${last ? `Our last raid (on ${last.rec.target.name}) ended ${last.end.result === 'success' ? 'in victory' : `badly (${last.end.result})`} on turn ${last.end.turn}; we rest ${R.cfg.cooldown_turns} turns after a raid. ` : ''}We march when a den lairs within ${R.cfg.den_radius} hexes of us (or a village is at war with us) and every one of us is back on their feet — I ask the nearest hero to come along.` };
+    return { text: `Not now. ${last ? `Our last raid (on ${last.rec.target.name}) ended ${last.end.result === 'success' ? 'in victory' : `badly (${last.end.result})`} on turn ${last.end.turn}; we rest ${R.cfg.cooldown_turns} turns after a raid. ` : ''}We march once every ${R.cfg.cooldown_turns} turns on a den within ${R.cfg.den_radius} hexes of us (or a village at war with us) — I ask the nearest hero to come along.` };
   }
   if (topic === 'enter') return c.rep >= rp.enter
     ? { text: `${line('greet') || 'Be welcome.'} The gate is open to you.` }
@@ -10906,7 +11660,8 @@ function talkAnswer(c, topic) {
     const open = c.quests.filter(x => !x.done).length;
     const start = startRelation(c.v, myAlign);
     return { text: `To ${c.v.team} you are ${standingWords(c.rep, rp)}: ${c.rep}%. You are ${myAlign}% good (${alignmentWords(myAlign)}); the ${c.v.race_name} ${raceAlignment(c.v.race)}% — so you start at ${start}% (${START_RELATION_TOP} − ${relationGap(c.v, myAlign)} / 2: 65 minus half the gap between our goodness), and your deeds move it from there.`
-      + (c.def.role === 'wanderer' ? ` Wanderers more than ${ALIGN_HOSTILE_GAP}% apart from you are hostile.` : '') + `${c.rep < rp.enter ? ` ${rp.enter}% opens the gate${open ? ' — help us and we will trust you more' : ''}.` : c.rep < rp.ally_all ? ` At ${rp.ally_all}% all of us fight at your side.` : ''}` };
+      + (c.def.role === 'wanderer' ? ` Wanderers more than ${ALIGN_HOSTILE_GAP}% apart from you are hostile.` : '') + `${c.rep < rp.enter ? ` ${rp.enter}% opens the gate${open ? ' — help us and we will trust you more' : ''}.` : c.rep < rp.ally_all ? ` At ${rp.ally_all}% all of us fight at your side.` : ''}`
+      + (iRule(c.v) ? ` You are our ${rulerTitle(c.v)}. 👑` : Number.isFinite(rp.ruler) ? (rulerOf(c.v) ? ` ${_nameOf(peersPublic.get(rulerOf(c.v).peer_id)) || 'Another hero'} is our ${rulerTitle(c.v)}.` : ` At ${rp.ruler}% we choose you as our ${rulerTitle(c.v)}.`) : '') };
   }
   return { text: line('greet') || 'Safe roads.' };
 }
@@ -10937,7 +11692,7 @@ function talkTo(npcPeerId, topic, opts = {}) {
 const isMyFollower = (p) => !!p && p.peer_id !== PEER_ID_STRING && (p.owner_peer_id === PEER_ID_STRING || p.companion_of === PEER_ID_STRING || p.bound_to === PEER_ID_STRING || (!!p.shadow_of && p.led_by === PEER_ID_STRING));
 const myFollowers = () => livePeers().filter(p => isMyFollower(p) && (p.life ?? 0) > 0);
 function followCmdTopics() {   // hold · fall back · follow · kill 'em all (last, where "Carry on." stood)
-  return ['hold', 'fallback', 'follow', 'kill'].filter(k => FOLLOW_CMDS.includes(k)).map(k => ({ id: `cmd:${k}`, ask: `${FOLLOW_CMD_ASK[k]}${followCmd === k ? ' (now)' : ''}`, ready: followCmd === k }));
+  return ['hold', 'fallback', 'follow', 'kill', 'patrol'].filter(k => FOLLOW_CMDS.includes(k)).map(k => ({ id: `cmd:${k}`, ask: `${FOLLOW_CMD_ASK[k]}${followCmd === k ? ' (now)' : ''}`, ready: followCmd === k }));
 }
 function setFollowCmd(cmd, via = '') {
   const k = normFollowCmd(cmd), fl = myFollowers();
@@ -10971,7 +11726,8 @@ function followCmdAnswer(cmd, who) {
   const k = normFollowCmd(cmd), fl = setFollowCmd(k, who);
   const say = FOLLOW_CMD_SAY[k][followCmdN++ % FOLLOW_CMD_SAY[k].length];
   const what = k === 'hold' ? 'stay where they stand and fight only what comes to them' : k === 'fallback' ? `get behind you when an enemy comes within ${FALLBACK_RADIUS} hexes`
-    : k === 'kill' ? `attack the nearest enemy within ${THREAT_AREA} hexes of you (your threat area), else follow you` : 'attack the enemy near them, else follow you';
+    : k === 'kill' ? `attack the nearest enemy within ${THREAT_AREA} hexes of you (your threat area), else follow you`
+    : k === 'patrol' ? `attack the nearest enemy within ${PATROL_RADIUS} hexes of them, else follow you` : 'attack the enemy near them, else follow you';
   broadcastUI(handMsg({ notice: `📣 ${FOLLOW_CMD_ASK[k]} — ${fl.length} unit${fl.length === 1 ? '' : 's'} ${what}, until you say otherwise` }));
   return { text: say, done: `cmd:${k}` };
 }
@@ -10991,6 +11747,7 @@ function followCmdPlan(cmd, owner, enemies) {
   };
   const say = (line) => { if (hg.action !== followCmdLogAt) { followCmdLogAt = hg.action; console.log(`[${PEER_LABEL}] ally command: ${cmd} — ${line}`); } };
   if (cmd === 'kill') return killPlan(owner, byDist, near, plan, slotOf, say);
+  if (cmd === 'patrol') return killPlan(owner, byDist, near, plan, slotOf, say, { lead: here, radius: PATROL_RADIUS, why: 'on patrol' });   // 2026-12-06
   if (cmd === 'hold') {
     if (NPC_CASTS && !near.length && byDist[0] && npcCast(enemies, byDist[0])) { say(`holding at (${me.q},${me.r}), casting at ${_nameOf(byDist[0])}`); return true; }
     say(near.length ? `holding at (${me.q},${me.r}), fighting ${_nameOf(near[0])}` : `holding at (${me.q},${me.r})`);
@@ -11015,21 +11772,22 @@ function followCmdPlan(cmd, owner, enemies) {
 
 // "Kill 'em all!": the nearest (to me) enemy — hostile or monster — standing within THREAT_AREA of my leader. In
 // contact: Attack it (its Attack skills ride along — the enemy is right here); else walk at it. Nobody there: follow.
-function killPlan(owner, byDist, near, plan, slotOf, say) {
-  const lead = { tile_q: owner.tile_q, tile_r: owner.tile_r };
-  const prey = byDist.find(p => hexDistance(lead, p) <= THREAT_AREA);
+function killPlan(owner, byDist, near, plan, slotOf, say, opt = null) {
+  // opt (Patrol around!, 2026-12-06): { lead: the centre (the follower itself), radius, why } instead of the leader's threat area
+  const lead = opt?.lead || { tile_q: owner.tile_q, tile_r: owner.tile_r };
+  const prey = byDist.find(p => hexDistance(lead, p) <= (opt?.radius ?? THREAT_AREA));
   if (!prey) return false;
   const me = { q: entity.tile.q, r: entity.tile.r };
   if (near.includes(prey) || _hd(me, _tq(prey)) <= 1) {
     const a = slotOf('A');
-    say(`attacking ${_nameOf(prey)} in ${_nameOf(owner)}'s threat area`);
+    say(`attacking ${_nameOf(prey)} ${opt?.why || `in ${_nameOf(owner)}'s threat area`}`);
     if (a >= 0) { plan(a, prey.peer_id); queuedSkills = hand.map((c, i) => c.kind === 'skill' && !c.is_trance && c.requires === 'A' ? i : -1).filter(i => i >= 0); return true; }
     const b = slotOf('B'); return plan(b >= 0 ? b : slotOf('P'), null);
   }
   const via = npcStepToward(_tq(prey));
   const mi = slotOf('M');
   queued = mi >= 0 && via ? [mi] : ['EMPTY']; queuedSkills = []; queuedExtra = null; target = via || _tq(prey);
-  say(`going for ${_nameOf(prey)} (${Math.round(_hd(me, _tq(prey)))} hexes off) in ${_nameOf(owner)}'s threat area`);
+  say(`going for ${_nameOf(prey)} (${Math.round(_hd(me, _tq(prey)))} hexes off) ${opt?.why || `in ${_nameOf(owner)}'s threat area`}`);
   return true;
 }
 
@@ -11043,6 +11801,7 @@ function unitTalkCtx(id) {
   const me = { q: entity.tile.q, r: entity.tile.r };
   const dist = Number.isInteger(p.tile_q) ? _hd(me, _tq(p)) : Infinity;
   if (isMyFollower(p) && (p.life ?? 0) > 0) return { kind: 'follower', p, dist };
+  if (isRivalSnap(p) && (p.life ?? 0) > 0 && !SHADOW_OF) return { kind: 'rival', p, dist };   // 2026-12-06: a rival band
   if (!SHADOW_OF && parleyHeroSnap(p) && sideOf(p.alliance) === MY_SIDE) return { kind: 'hero', p, dist };
   return null;
 }
@@ -11090,6 +11849,11 @@ function heroTopics(u) {
 function unitTalkMenu(u, extra = {}) {
   const name = heroNameOf(u.p);
   const base = { kind: 'talk', npc: u.p.peer_id, name, who: u.kind, dist: Number.isFinite(u.dist) ? Math.round(u.dist) : null, range: TALK_RANGE };
+  if (u.kind === 'rival') {
+    const why = u.dist > TALK_RANGE ? `come within ${TALK_RANGE} hexes to talk` : '', rel = rivalRelation(villageLedgerWithMine(), PEER_ID_STRING);
+    return { ...base, title: `${u.p.rival_band || 'a rival band'} · your standing with the rival bands ${rel}%${rel < RIVAL.hostile ? ' (hostile)' : ''}`, rep: rel,
+      topics: rivalTopics(u).map(t => ({ ...t, disabled: t.disabled || (why && t.id !== 'bye' ? why : '') })), ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
+  }
   if (u.kind === 'follower') {
     const fl = myFollowers();
     return { ...base, title: `your follower · command: ${FOLLOW_CMD_ASK[followCmd]}`, follow_cmd: followCmd, followers: fl.length,
@@ -11106,6 +11870,15 @@ function parleyAnswer(id, topic, ask, text) {
 const parleySay = (peerId, text) => { const lines = splitBalloon(text).map(t => ({ peer_id: peerId, text: t })); if (lines.length) broadcastUI({ kind: 'banter', lines }); };
 function unitTalkTo(u, topic, { bot = false } = {}) {
   const name = heroNameOf(u.p);
+  if (u.kind === 'rival') {
+    const tp = rivalTopics(u).find(t => t.id === topic);
+    if (!tp || tp.disabled || u.dist > TALK_RANGE) return unitTalkMenu(u);
+    if (topic === 'bye') { parleyAnswers.delete(u.p.peer_id); return unitTalkMenu(u, { answer: { topic, ask: tp.ask, text: '' } }); }
+    const a = rivalAnswer(u, topic);
+    broadcastUI({ kind: 'banter', lines: [{ peer_id: PEER_ID_STRING, text: tp.ask }, { peer_id: u.p.peer_id, text: a.text }] });
+    parleyAnswers.set(u.p.peer_id, { topic, ask: tp.ask, text: a.text, done: a.done });
+    return unitTalkMenu(u);
+  }
   if (u.kind === 'follower') {
     if (topic === 'bye') return unitTalkMenu(u);
     if (!topic.startsWith('cmd:')) return unitTalkMenu(u);
@@ -11816,7 +12589,46 @@ function questLogAdd(qid, c) {
   console.log(`[${PEER_LABEL}] quest log: + ${GAMEMODELS.quests[qid]?.name || qid} (${c.v?.team || 'no village'}) — ${questLog.length}/${QUEST_LOG_MAX}`);
   return 'added';
 }
+// Vision (user 2026-12-06): with no enemy in reach my Vision shows where an effect card lies — a dungeon / building trap
+// 20–30 hexes away (∀: one holding an effect I have in hand, 20–50), sha-picked from my id and the clock. A 🔮 pill in the
+// guide bar walks there (main.js, kind 'effect'); reaching it (≤ 1) or 30 turns clear it. UI only — the resolver reads none.
+const VISION_LOG_MAX = 2, VISION_TURNS = 30;
+var visionLog = [];   // [{ q, r, name, effect_id, until }]
+function visionQuest(every) {
+  const me = { q: entity.tile.q, r: entity.tile.r }, [lo, hi] = every ? [20, 50] : [20, 30];
+  const inHand = new Set(hand.filter(c => c.kind === 'effect').map(c => c.effect_id));
+  const spots = [];
+  for (const h of discAround(me, hi)) {
+    const d = hexDist(me, h);
+    if (d < lo) continue;
+    const t = worldTrapAt(h.q, h.r) || (() => { const dg = dungeonAt(MAP_SEED, h.q, h.r); return dg ? dungeonTrap(dg, 'first') : null; })();
+    if (!t?.effect_id || (every && !inHand.has(t.effect_id))) continue;
+    spots.push({ q: h.q, r: h.r, effect_id: t.effect_id, building: t.building || 'a building' });
+  }
+  spots.sort((a, b) => a.q - b.q || a.r - b.r);
+  const s = spots.length ? spots[parseInt(sha256Hex(`vision:${PEER_ID_STRING}:${hg.turn}:${hg.action}`).slice(0, 8), 16) % spots.length] : null;
+  if (!s) {
+    console.log(`[${PEER_LABEL}] vision: no effect card lies ${lo}–${hi} hexes away${every ? ' (of the effects in my hand)' : ''}`);
+    broadcastUI({ kind: 'peek', what: 'tile', q: me.q, r: me.r, text: `Vision: no effect card lies ${lo}–${hi} hexes away${every ? ' of those in your hand' : ''}.` });
+    return;
+  }
+  const name = data.effects[s.effect_id]?.name || s.effect_id;
+  visionLog = [{ q: s.q, r: s.r, name, effect_id: s.effect_id, where: s.building, until: hg.turn + VISION_TURNS }, ...visionLog.filter(v => !(v.q === s.q && v.r === s.r))].slice(0, VISION_LOG_MAX);
+  console.log(`[${PEER_LABEL}] vision: ${name} lies at (${s.q},${s.r}) (${s.building}, ${Math.round(hexDist(me, s))} hexes) — a quest pill guides me there`);
+  revealAround(s.q, s.r).catch(() => {});
+  broadcastUI({ kind: 'peek', what: 'tile', q: s.q, r: s.r, text: `Vision: ${name} lies in the ${s.building} at (${s.q},${s.r}), ${Math.round(hexDist(me, s))} hexes away — follow the 🔮 pill.` });
+  setTimeout(() => broadcastUI(handMsg()), 0);
+}
+function visionForUI() {
+  if (!visionLog.length) return [];
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  visionLog = visionLog.filter(v => v.until >= hg.turn && hexDist(me, v) > 1);
+  return visionLog.map(v => ({ id: `vision:${v.q},${v.r}`, kind: 'effect', name: v.name, need: v.name, giver: 'Vision', team: '', race: '', where: v.where, q: v.q, r: v.r, ready: false }));
+}
 function questLogForUI() {
+  return [...visionForUI(), ...questLogBase()];
+}
+function questLogBase() {
   if (!questLog?.length || !GAMEMODELS) return [];
   const items = archiveItems(archive, (id) => data.creatures[id]?.tags || []);
   return questLog.map(e => {
@@ -11825,14 +12637,14 @@ function questLogForUI() {
     return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: v?.q ?? null, r: v?.r ?? null, ready: questMet(q, { archive: items }) };
   }).filter(Boolean);
 }
-function completeQuest(q, qid, giver, v) {
+function completeQuest(q, qid, giver, v, opts = {}) {
   if (questLog.some(e => e.id === qid)) { questLog = questLog.filter(e => e.id !== qid); console.log(`[${PEER_LABEL}] quest log: − ${q.name || qid} (handed in)`); setTimeout(() => broadcastUI(handMsg()), 0); }
   const d = q.rewards.filter(r => r.kind === 'reputation').reduce((a, r) => a + (Number(r.value) || 0), 0);
   // a repeatable quest (a barter) gets one edit per time: vq:<id>#<n> (questsDone / villageRep read the prefix)
   const n = q.repeatable ? (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vq:${qid}#`)).length + 1 : 0;
   entity.worldEdits.push({ id: q.repeatable ? `vq:${qid}#${n}` : `vq:${qid}`, v: v.id, d, giver: giver.npc_id, turn: hg.turn, at: hg.action });
   let gave = '';
-  if (q.consume) {   // the first archive card that meets the need on its own leaves my archive (and my profile)
+  if (q.consume && !opts.free) {   // the first archive card that meets the need on its own leaves my archive (and my profile); the ruler's hire is free
     const i = archive.findIndex(card => { if ((card.kind === 'effect' || card.kind === 'skill') && tradeReserved.has(cardKey(cardRefOf(card)))) return false; const it = archiveItems([card], (id) => data.creatures[id]?.tags || []); return it.length && questMet(q, { archive: it }); });
     if (i >= 0) {
       const [card] = archive.splice(i, 1);
@@ -11846,6 +12658,7 @@ function completeQuest(q, qid, giver, v) {
     if (r.kind === 'effect' || r.kind === 'skill') {
       const c = cardFromRef({ kind: r.kind, id: r.id });
       if (!c) { console.warn(`[${PEER_LABEL}] quest ${qid}: unknown ${r.kind} ${r.id}`); continue; }
+      if (effectFull(c, 'the reward card stays with the giver')) { got.push(`no ${c.name || r.id} (you hold ${EFFECT_COPY_MAX})`); continue; }
       c.from = String(giver.name || '').slice(0, 60);
       archive.push(c); got.push(`${c.name || r.id} (archive)`);
       if (PROFILE_KEEPS) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, { kind: r.kind, id: r.id }, `quest: ${q.name}`); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
@@ -11883,7 +12696,7 @@ function recruitFollowers(v, r, qid, giver = null, n = 0) {
         .sort((a, b) => _hd(me, _tq(a)) - _hd(me, _tq(b)))[0];
     if (hireOfGiver && !vill) continue;
     const label = vill ? unitLabelOf(vill) : questUnitLabel(v, qid, n, i);
-    if (vill) { taken.add(vill.peer_id); entity.worldEdits = entity.worldEdits.filter(e => e.id !== `vrec:${label}`); entity.worldEdits.push({ id: `vrec:${label}`, v: v.id, by_quest: qid, turn: hg.turn, at: hg.action }); console.log(`[${PEER_LABEL}] hire: ${vill.name || label} serves me ${HIRE_TURNS_NOW} turns — until turn ${hg.turn + HIRE_TURNS_NOW}`); }   // 2026-11-30: a hire's term
+    if (vill) { taken.add(vill.peer_id); entity.worldEdits = entity.worldEdits.filter(e => e.id !== `vrec:${label}`); entity.worldEdits.push({ id: `vrec:${label}`, v: v.id, by_quest: qid, turn: hg.turn, at: hg.action, ...wizHireTerms(npc) }); console.log(`[${PEER_LABEL}] hire: ${vill.name || label} serves me ${HIRE_TURNS_NOW} turns — until turn ${hg.turn + HIRE_TURNS_NOW}`); }   // 2026-11-30: a hire's term
     const name = `${vill?.name || `${GAMEMODELS.npcs[npc].name} of ${v.name}`}`;
     spawnCompanion(null, { creature_id: npc, name, at: vill ? { q: vill.tile_q, r: vill.tile_r } : null, wild: false, label: `${label}_f`,
       env: { CHARACTER_ID: '', CREATURE_ID: npc, ENTITY_NAME: name, NPC_ID: npc, VILLAGE_ID: v.id, FOLLOWER: '1', PROFILE_TEAM: '' } })
@@ -11910,7 +12723,11 @@ async function npcPlanPick() {
   await npcPlanRules();
   if (hireLeaving) return hireHomePlan();          // 2026-11-30: my hire is over — I walk home (no orders, no fights)
   if (HIRED_BUILDER && hiredBuildPlan()) return;   // an order from my leader comes before following it
+  if (HIRED_WIZ && hiredTrapPlan()) return;         // 2026-12-06: my leader's trap order
   if (SIEGE) return siegePlan();                    // a siege engine: its class, else the follow step (EP / EM only)
+  if (RIVAL_PARTY && rivalMarchPlan()) return;     // 2026-12-06: a rival band marches on its target
+  if (NPC_DEF?.role === 'wanderer' && wandererCloakPlan()) return;   // 2026-12-06: a hostile wanderer cloaks itself once a hero finds it
+  if (AMBUSHER && ambushPlan()) return;     // 2026-12-06: my hired ambusher keeps its veil up and stalks the foe I named
   if (TRAP_SEEKER && trapSeekerPlan()) return;     // phase D: keep a Super Sense up; hired + told: search ahead of my hero
   const used = AI_ROLE ? llmApply() : false;
   const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
@@ -12345,6 +13162,7 @@ function receiveCardGift(g, sender = null) {
   }
   const c = cardFromRef(g.card);
   if (!c) { console.warn(`[${PEER_LABEL}] card gift: unknown ${g.card?.kind} ${g.card?.id} from ${g.from_name}`); return; }
+  if (effectFull(c, 'the card is not taken')) { broadcastUI(handMsg({ notice: `You already hold ${EFFECT_COPY_MAX} ${c.name} — the card from ${g.from_name || 'your victim'} is not taken` })); return; }
   c.from = String(g.from_name || '').slice(0, 60);
   archive.push(c);
   if (PROFILE_KEEPS) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, g.card, g.from_name || ''); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
@@ -12363,6 +13181,7 @@ async function receiveForeignGift(g, sender) {
     return;
   }
   const c = fr.card;
+  if (effectFull(c, 'the card is not taken')) return;
   c.from = String(g.from_name || '').slice(0, 60);
   archive.push(c);
   const kept = cardRefOf(c);   // the ref I verified (my verdict) — what the profile keeps
@@ -13281,6 +14100,25 @@ wss.on('connection', (ws) => {
         // Avenger is an ordinary once-per-turn click (the lure rides in the reveal as class_ability).
         if (hasHook(entity.classId, 'contact')) { broadcastUI(handMsg({ notice: `${clName(entity.classId)}: ${classUiOf(entity.classId).notice || 'automatic — it fires by itself'}` })); return; }
         if (locked) return;
+        // Summoner (user 2026-12-06): the click casts the class's Summoning (permCast from the class) — no card in hand.
+        const grant = entity.classId && CLASS_RULES[entity.classId]?.phase === 'local' ? classHook('local', entity.classId, CL_BASE) : null;
+        if (grant?.op === 'grant' && data.effects[grant.effect_id]) {
+          const cid = entity.classId, kind = classKindOf(cid);
+          const ready = !entity.classArchived && !classBlocked() && (kind === 'tap' ? !entity.classTapped : entity.classUsedTurn !== hg.turn);
+          let notice;
+          if (permCast?.holder === cid) { permCast = null; notice = `${clName(cid)}: the Summoning is cancelled`; }
+          else if (!ready) notice = `${clName(cid)}: not ready (${kind === 'tap' ? 'tapped — emit every colour to untap' : 'already used this turn'})`;
+          else {
+            if (!classCastCard || classCastCard.effect_id !== grant.effect_id) { classCastCard = makeEffectCard(grant.effect_id); classCastCard.from_class = cid; }
+            permCast = { holder: cid, card_id: classCastCard.card_id }; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false; queuedClassAbility = false;
+            if (!queued.length) queued = ['EMPTY'];
+            if (!casting) prepareSummon(classCastCard, false);
+            notice = `✨ ${clName(cid)}: ${classCastCard.name} is cast from your class — Posture / Empty Posture emits it (stat buy)`;
+          }
+          console.log(`[${PEER_LABEL}] class ${clName(cid)}: ${notice}`);
+          broadcastUI(handMsg({ notice, queued, queued_effect: queuedEffect, queued_effect2: queuedEffect2 }));
+          return;
+        }
         queuedClassAbility = !queuedClassAbility && !!entity.classId && !entity.classArchived && !classPassive(entity.classId) && !classBlocked();
         broadcastUI(handMsg());
       }

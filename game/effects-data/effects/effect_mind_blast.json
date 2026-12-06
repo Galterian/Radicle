@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_mind_blast",
   "name": "Mind Blast",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -14,15 +14,16 @@
   "kind": "surgery",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "You switch your tile's building with a building within 5 hexes (the most beneficial one)."
   },
-  "text": "You take the same amount of damage you dealt. + Switch two unknown tiles. If you beat the creature's Stats at known tiles, you may switch known tiles.",
+  "text": "You take the same amount of damage you dealt. You switch the buildings of the two tiles.",
   "flags": {
     "damage": "pointbuy",
     "scope": "target",
     "selfDamageEqual": true,
-    "tileTarget": true,
-    "surgery": "switch"
+    "buildingSwap": true,
+    "everyBuildingSwap": 5
   },
   "card": {
     "name": "Mind Blast",
@@ -76,7 +77,7 @@
       "effect_metaphysics"
     ],
     "logic": {
-      "description": "Reworked 2026-10-29 (switch). With an enemy in contact: Concentration point-buy damage to the enemy and the same to me. With no enemy in reach: the left-clicked tile and my tile swap everything on them — units, traps, obstacles, feature tokens (the owners move their things at resolution).",
+      "description": "Reworked 2026-10-29 (switch). With an enemy in contact: Concentration point-buy damage to the enemy and the same to me. With no enemy in reach: the left-clicked tile and my tile swap everything on them — units, traps, obstacles, feature tokens (the owners move their things at resolution). 2026-12-06 (user): no tile pick / unit switch any more — the buildings under me and under the target switch (relocation kind bswap, peer.mjs buildingSwap: each hex is vacated and gets the other's copy; an empty side makes it a move); ∀ the switch is with the most beneficial building within 5 (peer.mjs bswapOf → cast.bswap; none better → the plain switch).",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -331,13 +332,152 @@
       {
         "if": [
           {
-            "call": [
-              "e2c_surgery_ok"
+            "and": [
+              {
+                "var": "cast.every"
+              },
+              {
+                "var": "cast.bswap"
+              }
             ]
           },
           {
-            "call": [
-              "e2c_switch"
+            "seq": [
+              {
+                "emit": [
+                  "relocations",
+                  {
+                    "obj": {
+                      "kind": "bswap",
+                      "owner": "world",
+                      "by": {
+                        "var": "me"
+                      },
+                      "a": {
+                        "obj": {
+                          "q": {
+                            "var": "my_tile.q"
+                          },
+                          "r": {
+                            "var": "my_tile.r"
+                          }
+                        }
+                      },
+                      "b": {
+                        "obj": {
+                          "q": {
+                            "var": "cast.bswap.q"
+                          },
+                          "r": {
+                            "var": "cast.bswap.r"
+                          }
+                        }
+                      },
+                      "via": "mind_blast_every"
+                    }
+                  }
+                ]
+              },
+              {
+                "note": [
+                  "∀ mind blast switches my building with the ",
+                  {
+                    "var": "cast.bswap.label"
+                  },
+                  " at (",
+                  {
+                    "var": "cast.bswap.q"
+                  },
+                  ",",
+                  {
+                    "var": "cast.bswap.r"
+                  },
+                  ")"
+                ]
+              }
+            ]
+          },
+          {
+            "if": [
+              {
+                "and": [
+                  {
+                    "len": [
+                      {
+                        "var": "recipients"
+                      }
+                    ]
+                  },
+                  {
+                    "===": [
+                      {
+                        "out": "status"
+                      },
+                      "done"
+                    ]
+                  }
+                ]
+              },
+              {
+                "let": [
+                  {
+                    "t": {
+                      "tile_of": [
+                        {
+                          "at": [
+                            {
+                              "var": "recipients"
+                            },
+                            0
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "if": [
+                      {
+                        "var": "t"
+                      },
+                      {
+                        "emit": [
+                          "relocations",
+                          {
+                            "obj": {
+                              "kind": "bswap",
+                              "owner": "world",
+                              "by": {
+                                "var": "me"
+                              },
+                              "a": {
+                                "obj": {
+                                  "q": {
+                                    "var": "my_tile.q"
+                                  },
+                                  "r": {
+                                    "var": "my_tile.r"
+                                  }
+                                }
+                              },
+                              "b": {
+                                "obj": {
+                                  "q": {
+                                    "var": "t.q"
+                                  },
+                                  "r": {
+                                    "var": "t.r"
+                                  }
+                                }
+                              },
+                              "via": "mind_blast"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
             ]
           }
         ]
@@ -349,58 +489,83 @@
               {
                 "len": [
                   {
-                    "out": "moves"
+                    "var": "recipients"
                   }
                 ]
               }
             ]
           },
           {
-            "seq": [
+            "if": [
               {
-                "call": [
-                  "require_recipients"
+                "and": [
+                  {
+                    "var": "cast.every"
+                  },
+                  {
+                    "var": "cast.bswap"
+                  }
                 ]
               },
               {
-                "map": [
+                "note": [
+                  "nobody in reach — the cast still completes"
+                ]
+              },
+              {
+                "seq": [
                   {
-                    "var": "recipients"
-                  },
-                  {
-                    "emit": [
-                      "hits",
-                      {
-                        "obj": {
-                          "victim": {
-                            "var": "def"
-                          },
-                          "legs": [
-                            {
-                              "obj": {
-                                "kind": "main",
-                                "sum": {
-                                  "call": [
-                                    "main_kept",
-                                    {
-                                      "var": "def"
-                                    }
-                                  ]
-                                }
-                              }
-                            }
-                          ],
-                          "healDealt": false,
-                          "selfDamageEqual": true
-                        }
-                      }
+                    "put": [
+                      "status",
+                      "fizzled"
                     ]
                   },
-                  "def"
+                  {
+                    "note": [
+                      "nobody in reach"
+                    ]
+                  }
                 ]
               }
             ]
           }
+        ]
+      },
+      {
+        "map": [
+          {
+            "var": "recipients"
+          },
+          {
+            "emit": [
+              "hits",
+              {
+                "obj": {
+                  "victim": {
+                    "var": "def"
+                  },
+                  "legs": [
+                    {
+                      "obj": {
+                        "kind": "main",
+                        "sum": {
+                          "call": [
+                            "main_kept",
+                            {
+                              "var": "def"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ],
+                  "healDealt": false,
+                  "selfDamageEqual": true
+                }
+              }
+            ]
+          },
+          "def"
         ]
       },
       {

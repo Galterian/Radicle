@@ -234,7 +234,21 @@ export const isWildMonsterSnap = (p) => !!p?.creature_id && !p.owner_peer_id && 
 // judges the same.
 export const isVillagerSnap = (p) => !!p?.npc_id && !p.follower && !!p.village_id;
 // `war(vidA, vidB)` (optional, 2026-11-25): true when two villages are at war (js/villages.js atWar) — their people fight.
+// A rival band's hero (rival-party.mjs, 2026-12-06): snapshot rival_party (its party id), rival_target (the village id
+// it raids, '' for a den), hostile_to_csv (the heroes it fights).
+export const isRivalSnap = (p) => !!p?.rival_party && !p.owner_peer_id;
 export function villageNeutral(a, b, war = null) {
+  // rival bands (2026-12-06) — neutral to each other and to everyone but wild monsters, the villagers of the village
+  // they raid, and the heroes (and their units) on their hostile list
+  const ra = isRivalSnap(a), rb = isRivalSnap(b);
+  if (ra || rb) {
+    if (ra && rb) return true;
+    const riv = ra ? a : b, other = ra ? b : a;
+    if (!other || isWildMonsterSnap(other)) return false;
+    if (isVillagerSnap(other)) return !(riv.rival_target && other.village_id === riv.rival_target);
+    const hostile = String(riv.hostile_to_csv || '').split(',').filter(Boolean);
+    return ![other.peer_id, other.owner_peer_id, other.shadow_of, other.standin_of].some(k => k && hostile.includes(k));
+  }
   const va = isVillagerSnap(a), vb = isVillagerSnap(b);
   if (!va && !vb) return false;
   if (va && vb) return !(war && a.village_id !== b.village_id && war(a.village_id, b.village_id));

@@ -92,7 +92,19 @@ function targeted(id, sha) {
     add('dead ally tile not protected', W(tiles, { tokens: [tk({ q: -1, r: 0, value: 1 })] }, { life: { A: 0 } }), c0);
     add('disabled air', W(tiles, { tokens: [tk()] }, { disabled: { C: ['elem_air'] } }), c0);
   }
-  if (id === 'effect_metaphysics' || id === 'effect_disruption') {
+  if (id === 'effect_metaphysics') {
+    for (const s of salts.slice(0, 4)) {
+      add(`squeeze one ${s}`, W(tiles, {}), { ...c0, salt: s });
+      add(`∀ squeeze ${s}`, W(tiles, {}), { ...c0, salt: s, every: true });
+    }
+    add('nobody next to the target', W({ ...tiles, F: { q: 6, r: 6 } }, {}), c0);
+    add('only an ally next to the target', W({ ...tiles, F: { q: 6, r: 6 }, A: { q: 1, r: -1 } }, {}), c0);
+    add('dead neighbour', W(tiles, {}, { life: { F: 0 } }), c0);
+    add('nobody in reach', W(far, {}), c0);
+    add('no target', W(tiles, {}), { ...c0, target: null });
+    add('∀ alone', W({ C: { q: 0, r: 0 }, E: { q: 1, r: 0 } }, {}), { ...c0, every: true });
+  }
+  if (id === 'effect_disruption') {
     const mk = (t, extra = {}, opts) => W(t, { tokens: [sacred], traps: [poison], ...extra }, opts);
     for (const s of salts.slice(0, 3)) {
       add(`no enemy adjacent → move ${s}`, mk(far), tile(2, 2, { salt: s }));
@@ -122,17 +134,18 @@ function targeted(id, sha) {
   }
   if (id === 'effect_mind_blast') {
     const mk = (t, extra = {}, opts) => W(t, { tokens: [sacred, { ...sacred, id: 'm1', q: 0, r: 0, item: 'Clock Tower', owner: 'C' }], traps: [poison, { ...poison, id: 'tm', q: 0, r: 0, owner: 'C' }], ...extra }, opts);
-    const pb = { step: 1, of: 1, kept: [4] };
+    const pb = { step: 1, of: 1, kept: [4] }, bs = { every: true, of: 2, step: 2, kept: [4], bswap: { q: 3, r: 1, label: 'Mill' } };
     for (const s of salts.slice(0, 4)) {
-      add(`switch with a unit ${s}`, mk(far), tile(5, 0, { ...pb, salt: s }));
-      add(`switch empty tile ${s}`, mk(far), tile(3, 3, { ...pb, salt: s }));
-      add(`switch, roll now ${s}`, mk(far), tile(5, 0, { salt: s }));
-      add(`damage ${s}`, mk(tiles), { ...c0, salt: s });
+      add(`damage + switch ${s}`, mk(tiles), { ...c0, ...pb, salt: s });
+      add(`damage, roll now ${s}`, mk(tiles), { ...c0, salt: s });
+      add(`∀ switch with the best ${s}`, mk(tiles), { ...c0, ...bs, salt: s });
+      add(`∀ casting ${s}`, mk(tiles), { ...c0, ...bs, step: 1, kept: null, salt: s });
     }
-    add('switch with an obstacle', mk(far, { obstacles: [{ id: 'o1', owner: 'E', q: 2, r: 2 }] }), tile(2, 2, pb));
-    add('switch with the adjacent enemy', mk(tiles), tile(1, 0, pb));
-    add('switch with a dead unit', mk(far, {}, { life: { E: 0 } }), tile(5, 0, pb));
-    add('tile = my tile', mk(far), tile(0, 0, pb));
+    add('∀ nobody in reach', mk(far), { ...c0, ...bs });
+    add('∀ nothing better → plain switch', mk(tiles), { ...c0, ...bs, bswap: undefined });
+    add('nobody in reach', mk(far), { ...c0, ...pb });
+    add('dead target', mk(tiles, {}, { life: { E: 0 } }), { ...c0, ...pb });
+    add('no target', mk(tiles), { ...c0, ...pb, target: null });
     add('tile 11 away', mk(far), tile(11, 0, pb));
     add('tile 10 away', mk(far), tile(10, 0, pb));
     add('casting (step 1/2)', mk(far), tile(5, 0, { elements: ['elem_concentration', 'elem_concentration'], step: 1, of: 2, kept: null }));
@@ -269,18 +282,21 @@ export function e2cBranch(id, cast, o) {
     if (o.rolls.some(r => String(r.elem).startsWith('pull:') && !r.ok)) b.push('pull roll failed');
     if (o.hits.length && !o.rolls.length) b.push('smash');
   }
-  if (id === 'effect_metaphysics' || id === 'effect_disruption') {
+  if (id === 'effect_metaphysics') {
+    if (o.links.length === 1) b.push('squeeze one');
+    if (o.links.length > 1) b.push('∀ squeeze');
+    if (o.hits.length && !o.links.length) b.push('no one to squeeze');
+  }
+  if (id === 'effect_disruption') {
     for (const r of o.relocations) b.push(`moved ${r.kind}`);
     if (has('no free tile within 10 chosen')) b.push('dest refused');
     if (has('nothing nearby to move') || has('no trap in view to move')) b.push('nothing to move');
     if (cast.target?.kind === 'tile' && o.hits.length) b.push('tile cast deals damage');
   }
   if (id === 'effect_mind_blast') {
-    if (o.moves.length === 2) b.push('switch with a unit');
-    if (o.moves.length === 1) b.push('switch without a unit');
-    if (o.relocations.length) b.push('switch moves things');
-    if (o.relocations.some(r => r.kind === 'obstacle')) b.push('switch moves an obstacle');
-    if (has('tile to switch')) b.push('switch refused');
+    if (o.relocations.some(r => r.via === 'mind_blast')) b.push('switch with the target');
+    if (o.relocations.some(r => r.via === 'mind_blast_every')) b.push('∀ switch');
+    if (has('nobody in reach — the cast still completes')) b.push('still completes');
     if (o.hits.some(h => h.selfDamageEqual)) b.push('self damage equal');
   }
   if (id === 'effect_awake') {
@@ -299,9 +315,9 @@ export function e2cBranch(id, cast, o) {
 }
 export const E2C_BRANCHES = {
   effect_throw: ['pull ok', 'pull failed', 'pull roll failed', 'smash', 'status done', 'status fizzled', 'status retry', 'status blocked'],
-  effect_metaphysics: ['moved token', 'moved trap', 'dest refused', 'nothing to move', 'tile cast deals damage', 'damage', 'status done', 'status fizzled', 'status blocked'],
+  effect_metaphysics: ['squeeze one', '∀ squeeze', 'no one to squeeze', 'damage', 'status done', 'status fizzled', 'status blocked'],
   effect_disruption: ['moved trap', 'dest refused', 'nothing to move', 'tile cast deals damage', 'damage', 'status done', 'status fizzled', 'status blocked'],
-  effect_mind_blast: ['switch with a unit', 'switch without a unit', 'switch moves things', 'switch moves an obstacle', 'switch refused', 'self damage equal', 'status done', 'status fizzled', 'status casting', 'status retry', 'status blocked'],
+  effect_mind_blast: ['switch with the target', '∀ switch', 'still completes', 'self damage equal', 'status done', 'status fizzled', 'status casting', 'status retry', 'status blocked'],
   effect_awake: ['ally moved', 'me moved', 'building moved', 'wall moved', 'tick token', 'tick roll failed', 'permanent + channel', 'plan none', 'dest refused', 'needs a tile', 'status done', 'status fizzled', 'status blocked'],
 };
 

@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_ice_blast",
   "name": "Ice blast",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,19 +15,22 @@
   "kind": "damage",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "The enemy loses its next action (lock)."
   },
-  "text": "+ You may put a Water AND Fire permanent bonus token on your tile. + Also put a damage-shield Water or Fire token on your tile.",
+  "text": "Damage. Also put a defence token on your tile (it counts as a 0.6 HP bonus, and is cumulative) and a Water or Fire bonus token on your tile.",
   "flags": {
     "damage": "pointbuy",
     "scope": "target",
     "selfTileTokens": [
+      "elem_water"
+    ],
+    "tileTokenChoice": [
       "elem_water",
       "elem_fire"
     ],
-    "selfShieldTokens": [
-      "elem_water"
-    ]
+    "defenceToken": 6,
+    "everyLock": 1
   },
   "bot": {
     "tags": [
@@ -88,7 +91,7 @@
       "effect_fossilization"
     ],
     "logic": {
-      "description": "Implemented point-buy damage (Water, Fire → Matter) to one enemy in contact, Σ kept ÷10 rounded half up; at completion the caster also buys a Water bonus token and a Fire bonus token (Rule 12 tile tokens) and a Water damage-shield token (Rule 20) on its own tile. Any failed token roll makes the whole cast retry. Aura / Aura ∀ widen the hit.",
+      "description": "Implemented point-buy damage (Water, Fire → Matter) to one enemy in contact, Σ kept ÷10 rounded half up; at completion the caster also buys a Water bonus token and a Fire bonus token (Rule 12 tile tokens) and a Water damage-shield token (Rule 20) on its own tile. Any failed token roll makes the whole cast retry. Aura / Aura ∀ widen the hit. 2026-12-06 (user): the damage-shield token and the second bonus token are gone — a defence token (kind defence, 6 tenths of HP, adds up on its tile; a hit on a unit standing there is cut by round(Σ/10) HP and the token is used up) and ONE Water or Fire bonus token (the elem picked on the card, else the higher stat); ∀ locks the target 1 action.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -461,27 +464,92 @@
         ]
       },
       {
-        "call": [
-          "self_tile_token",
-          "elem_water",
-          "bonus",
-          "tile"
+        "if": [
+          {
+            "var": "cast.every"
+          },
+          {
+            "map": [
+              {
+                "var": "recipients"
+              },
+              {
+                "call": [
+                  "lock_n",
+                  {
+                    "var": "def"
+                  },
+                  1
+                ]
+              },
+              "def"
+            ]
+          }
         ]
       },
       {
         "call": [
           "self_tile_token",
-          "elem_fire",
+          {
+            "if": [
+              {
+                "in": [
+                  {
+                    "var": "cast.elem"
+                  },
+                  [
+                    "elem_water",
+                    "elem_fire"
+                  ]
+                ]
+              },
+              {
+                "var": "cast.elem"
+              },
+              {
+                "if": [
+                  {
+                    ">": [
+                      {
+                        "call": [
+                          "my_stat",
+                          "elem_fire"
+                        ]
+                      },
+                      {
+                        "call": [
+                          "my_stat",
+                          "elem_water"
+                        ]
+                      }
+                    ]
+                  },
+                  "elem_fire",
+                  "elem_water"
+                ]
+              }
+            ]
+          },
           "bonus",
           "tile"
         ]
       },
       {
-        "call": [
-          "self_tile_token",
-          "elem_water",
-          "shield",
-          "shield"
+        "emit": [
+          "tokens",
+          {
+            "obj": {
+              "kind": "defence",
+              "elem": "elem_water",
+              "value": 6,
+              "q": {
+                "var": "my_tile.q"
+              },
+              "r": {
+                "var": "my_tile.r"
+              }
+            }
+          }
         ]
       },
       {

@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_meteor_shower",
   "name": "Meteor Shower",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -16,13 +16,15 @@
   "kind": "damage",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "Becomes a permanent with this ability: its holder casts the effect from it without losing it (peer.mjs permCast)."
   },
   "text": "Damages all known creatures at once.",
   "flags": {
     "damage": "pointbuy",
     "scope": "everyone",
-    "range": 10
+    "range": 10,
+    "everyCastFrom": true
   },
   "bot": {
     "tags": [
@@ -283,6 +285,51 @@
         ]
       },
       {
+        "if": [
+          {
+            "and": [
+              {
+                "var": "cast.every"
+              },
+              {
+                "!": [
+                  {
+                    "var": "cast._channel_tick"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "seq": [
+              {
+                "note": [
+                  "∀ it stands as a permanent — cast it from there"
+                ]
+              },
+              {
+                "emit": [
+                  "permanents",
+                  {
+                    "obj": {
+                      "on": {
+                        "var": "me"
+                      },
+                      "id": {
+                        "var": "effect_id"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "return": null
+              }
+            ]
+          }
+        ]
+      },
+      {
         "call": [
           "targets",
           "everyone",
@@ -332,5 +379,8 @@
         ]
       }
     ]
+  },
+  "ui": {
+    "perm_help": "Doubled (∀): it becomes a permanent — click it to cast Meteor Shower from it; the permanent stays."
   }
 }

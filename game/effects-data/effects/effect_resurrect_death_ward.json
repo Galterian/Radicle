@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_resurrect_death_ward",
   "name": "Resurrect / Death Ward",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -14,9 +14,10 @@
   "kind": "summon",
   "duration": "cast",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "You may resurrect a fallen creature on any tile (within 10 hexes) to become your ally."
   },
-  "text": "Start spawning an archived creature as an ally until Stat spent rounds to that creature's Stats. When creature vanishes it goes back to archives. Alt (Death Ward): on target's death, move it out of dimension with 1 life.",
+  "text": "Start spawning an archived creature as an ally until Stat spent rounds to that creature's Stats. When creature vanishes it goes back to archives. Alt (Death Ward): on target's death, move this creature 5 hexes away and it stands at 1 HP.",
   "flags": {
     "permanent": true,
     "statBuy": true,
@@ -25,7 +26,8 @@
     "summon": {
       "kind": "resurrect",
       "label": "Resurrect"
-    }
+    },
+    "everyReviveRange": 10
   },
   "card": {
     "name": "Resurrect / Death Ward",
@@ -79,7 +81,7 @@
       "effect_possess_phylactery"
     ],
     "logic": {
-      "description": "Implemented stat buy (channeling). Three-way (pc ruling): a dead unit lying adjacent to the caster is raised (a player with full life; a monster becomes the caster ally) — it must still lie there at completion; else an archived creature is spawned as an ally (need = its stat sum); else a Death Ward is put on a right-clicked living adjacent ally: when that ally would die the damage is cut so it keeps 1 HP, it is moved to its entry hex if free, and the ward is spent (need 0 for a ward). Every emission banks the caster stat behind the element going out (card elements round-robin) until the bank is at least the need (the raised / spawned unit stat sum, 0 for a Death Ward); no dice, so nothing fails — a low stat only takes longer. The creature appears as the caster ally on completion and the card stays as a permanent with FIXED power 6 (Rule 24: the destroyer needs a 6); on destruction the creature vanishes and its card goes to the owner archive. With nothing to raise, spawn or ward the cast fizzles. Vitality is the only element, so every emission banks the caster Vitality.",
+      "description": "Implemented stat buy (channeling). Three-way (pc ruling): a dead unit lying adjacent to the caster is raised (a player with full life; a monster becomes the caster ally) — it must still lie there at completion; else an archived creature is spawned as an ally (need = its stat sum); else a Death Ward is put on a right-clicked living adjacent ally: when that ally would die the damage is cut so it keeps 1 HP, it is moved to its entry hex if free, and the ward is spent (need 0 for a ward). Every emission banks the caster stat behind the element going out (card elements round-robin) until the bank is at least the need (the raised / spawned unit stat sum, 0 for a Death Ward); no dice, so nothing fails — a low stat only takes longer. The creature appears as the caster ally on completion and the card stays as a permanent with FIXED power 6 (Rule 24: the destroyer needs a 6); on destruction the creature vanishes and its card goes to the owner archive. With nothing to raise, spawn or ward the cast fizzles. Vitality is the only element, so every emission banks the caster Vitality. 2026-12-06 (user): the Death Ward puts the unit at 1 HP on a free walkable hex exactly 5 away (sha-picked from the victim id and the clock; none free → it stays where it is) instead of its entry hex; ∀ (flags.everyReviveRange 10) the fallen creature to raise may lie on any tile within 10 (hooks/summon.json summon_plan; a player corpse still has to lie next to me).",
       "prerequisites": [
         {
           "id": "action_may_cast",

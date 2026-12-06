@@ -143,7 +143,8 @@ function summonPlan(ctx, { effect_id, every, self, here: at, target, side, peers
   const here = { tile_q: at.q, tile_r: at.r };
   if (effect_id === RESURRECT) {
     const adj = peers.filter(p => p && p.peer_id !== self && Number.isInteger(p.tile_q) && ctx.hexDistance(here, p) <= 1);
-    const dead = adj.filter(p => (p.life ?? 1) <= 0);
+    // 2026-12-06: ∀ a fallen creature on any tile within 10 as well (a player corpse still next to me)
+    const dead = peers.filter(p => p && p.peer_id !== self && Number.isInteger(p.tile_q) && (p.life ?? 1) <= 0 && (ctx.hexDistance(here, p) <= 1 || (!!every && !!p.creature_id && ctx.hexDistance(here, p) <= 10)));
     const pick = (typeof target === 'string' && dead.find(p => p.peer_id === target)) || dead.sort((a, b) => a.peer_id.localeCompare(b.peer_id))[0];
     if (pick) return { op: 'set', summon: { revive: pick.peer_id, creature_id: pick.creature_id || null, is_player: !pick.creature_id, name: pick.name, need: statSum(pick) } };
     if (archived) return { op: 'set', summon: { creature_id: archived.creature_id, name: archived.name, need: archived.stat_sum, archive_card_id: archived.card_id } };
@@ -155,7 +156,7 @@ function summonPlan(ctx, { effect_id, every, self, here: at, target, side, peers
   if (every) {
     const c = peers.filter(p => p && p.peer_id !== self && p.creature_id && ctx.sideOf(p.alliance) !== side && p.life > 0 && ctx.hexDistance(here, p) <= 10)
       .sort((a, b) => ctx.hexDistance(here, a) - ctx.hexDistance(here, b) || a.peer_id.localeCompare(b.peer_id))[0];
-    if (c) return { op: 'set', summon: { bind: c.peer_id, creature_id: c.creature_id, name: c.name, need: statSum(c) } };
+    if (c) return { op: 'set', summon: { creature_id: c.creature_id, name: c.name, need: statSum(c) } };   // 2026-12-06: a new one like it (no bind)
   }
   if (archived) return { op: 'set', summon: { creature_id: archived.creature_id, name: archived.name, need: archived.stat_sum, archive_card_id: archived.card_id } };
   if (dealt?.bind || dealt?.archive_card_id) { const cid = dealt.creature_id, cr = ctx.creature(cid); return { op: 'set', summon: { creature_id: cid, name: cr?.name || cid, need: cr?.stat_sum ?? 0 } }; }

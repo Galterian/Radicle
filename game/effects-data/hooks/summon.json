@@ -1,7 +1,7 @@
 {
   "schema": "chaosd6.effect-hooks/1",
   "id": "summon",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "description": "Stat-buy family (Summoning, Golems, Elementals, Resurrect / Death Ward): the creature a queued card raises (summon_plan) and what a paid stat buy does (summon_paid; family replacement ruling 2026-11-12; a same-type recast (Golems, Elementals, Summoning, Resurrect) discards the old held card and ends the creature the previous cast raised; a Resurrect recast also clears the Death Ward the earlier cast placed, rulings 2026-11-19).",
   "subs": {
     "fam_of": {
@@ -122,19 +122,99 @@
                           {
                             "filter": [
                               {
-                                "var": "adj"
+                                "var": "peers"
                               },
                               {
-                                "<=": [
+                                "and": [
                                   {
-                                    "??": [
+                                    "bool": [
                                       {
-                                        "var": "p.life"
-                                      },
-                                      1
+                                        "var": "p"
+                                      }
                                     ]
                                   },
-                                  0
+                                  {
+                                    "!==": [
+                                      {
+                                        "var": "p.peer_id"
+                                      },
+                                      {
+                                        "var": "self"
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "int_q": [
+                                      {
+                                        "var": "p.tile_q"
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "<=": [
+                                      {
+                                        "??": [
+                                          {
+                                            "var": "p.life"
+                                          },
+                                          1
+                                        ]
+                                      },
+                                      0
+                                    ]
+                                  },
+                                  {
+                                    "or": [
+                                      {
+                                        "<=": [
+                                          {
+                                            "hex_distance": [
+                                              {
+                                                "var": "H"
+                                              },
+                                              {
+                                                "var": "p"
+                                              }
+                                            ]
+                                          },
+                                          1
+                                        ]
+                                      },
+                                      {
+                                        "and": [
+                                          {
+                                            "bool": [
+                                              {
+                                                "var": "every"
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "bool": [
+                                              {
+                                                "var": "p.creature_id"
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "<=": [
+                                              {
+                                                "hex_distance": [
+                                                  {
+                                                    "var": "H"
+                                                  },
+                                                  {
+                                                    "var": "p"
+                                                  }
+                                                ]
+                                              },
+                                              10
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
                                 ]
                               },
                               "p"
@@ -566,9 +646,6 @@
                         "op": "set",
                         "summon": {
                           "obj": {
-                            "bind": {
-                              "var": "c.peer_id"
-                            },
                             "creature_id": {
                               "var": "c.creature_id"
                             },

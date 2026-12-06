@@ -358,7 +358,7 @@ const both = (label, name, ctx, args, check) => { for (const m of ENGINES) ok(`$
   const body = src.slice(src.indexOf('async function spawnPhantom('), src.indexOf('async function spawnCompanion('));
   const iRel = body.indexOf('if (heldCards.some(c => c.effect_id === permId)) releaseHeld(permId);');
   ok('Phantom recast: spawnPhantom releases the held old card before any await / return', iRel > 0 && iRel < body.indexOf('await') && iRel < body.indexOf('return'));
-  const er = src.indexOf('const leave = held ? holdCard : dropCard;'), call = src.indexOf('spawnPhantom(eff.effect_id)'), call2 = src.indexOf('onSummoned(eff.effect_id, oc.summon)');
+  const er = src.indexOf('const leave = held ? holdCard : dropCard;'), call = src.indexOf('spawnPhantom(eff.effect_id'), call2 = src.indexOf('onSummoned(eff.effect_id, oc.summon)');
   ok('timing: onSummoned / spawnPhantom (doResolution) come before the new card is held (endRound holdCard)', call > 0 && call2 > 0 && er > call && er > call2);
 }
 
@@ -505,7 +505,7 @@ for (const [k, t] of applyTally) ok(`${k}: inline state = records state ${t.same
     const statSumOf = (cid) => { const cr = c.creature(cid); return cr ? cr.stat_sum : 0; };
     if (card.effect_id === RES) {
       const adj = a.peers.filter(p => p && p.peer_id !== a.self && Number.isInteger(p.tile_q) && hd(here, p) <= 1);
-      const dead = adj.filter(p => (p.life ?? 1) <= 0);
+      const dead = a.peers.filter(p => p && p.peer_id !== a.self && Number.isInteger(p.tile_q) && (p.life ?? 1) <= 0 && (hd(here, p) <= 1 || (!!every && !!p.creature_id && hd(here, p) <= 10)));   // 2026-12-06: Resurrect ∀ reach 10
       const pick = (typeof target === 'string' && dead.find(p => p.peer_id === target)) || dead.sort((x, y) => x.peer_id.localeCompare(y.peer_id))[0];
       if (pick) { card.summon = { revive: pick.peer_id, creature_id: pick.creature_id || null, is_player: !pick.creature_id, name: pick.name, need: (pick.stat_vitality || 0) + (pick.stat_world || 0) + (pick.stat_matter || 0) + (pick.stat_will || 0) }; return; }
       if (arch) { card.summon = { creature_id: arch.creature_id, name: arch.name, need: arch.stat_sum, archive_card_id: arch.card_id }; return; }
@@ -518,7 +518,7 @@ for (const [k, t] of applyTally) ok(`${k}: inline state = records state ${t.same
     if (every) {
       const x = a.peers.filter(p => p && p.peer_id !== a.self && p.creature_id && sideOf(p.alliance) !== MY_SIDE && p.life > 0 && hd(here, p) <= 10)
         .sort((p, q2) => hd(here, p) - hd(here, q2) || p.peer_id.localeCompare(q2.peer_id))[0];
-      if (x) { card.summon = { bind: x.peer_id, creature_id: x.creature_id, name: x.name, need: (x.stat_vitality || 0) + (x.stat_world || 0) + (x.stat_matter || 0) + (x.stat_will || 0) }; return; }
+      if (x) { card.summon = { creature_id: x.creature_id, name: x.name, need: (x.stat_vitality || 0) + (x.stat_world || 0) + (x.stat_matter || 0) + (x.stat_will || 0) }; return; }   // 2026-12-06: no bind
     }
     if (arch) card.summon = { creature_id: arch.creature_id, name: arch.name, need: arch.stat_sum, archive_card_id: arch.card_id };
     else if (card.summon?.bind || card.summon?.archive_card_id) { const cid = card.summon.creature_id; card.summon = { creature_id: cid, name: c.creature(cid)?.name || cid, need: statSumOf(cid) }; }

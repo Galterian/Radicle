@@ -68,8 +68,22 @@ export function trapKindFor(seed, v, slot, gen, kinds) {
   return kinds[Math.floor(roll(seed, `${v.id}:kind:${slot}:${gen}`) * kinds.length) % kinds.length];
 }
 const RX = /^vtrp:(vil:-?\d+,-?\d+):(\d+):(\d+)$/;
-export const isVillageTrapId = (id) => RX.test(String(id || ''));
+export const isVillageTrapId = (id) => RX.test(String(id || '')) || HRX.test(String(id || ''));
 export const villageTrapId = (vid, slot, gen) => `vtrp:${vid}:${slot}:${gen}`;
+// A HIRED wizard's traps (user 2026-12-06: "hire the wizard to place 10 traps for me or until 50 turns passed"): laid
+// on the hexes its hero orders, `vtrp:hire:<wizard label>:<n>` { v, owner: the hero's peer id, side: its alliance, q, r,
+// effect_id, mode, n?, range?, site: 'order', turn, at } — they spring only on the OWNER's enemies and are seen by the
+// owner and its side. The village's own slots (trapSlots / nextTrap) never count them.
+const HRX = /^vtrp:hire:([A-Za-z0-9_.-]+):(\d+)$/;
+export const heroTrapId = (wizLabel, n) => `vtrp:hire:${wizLabel}:${n}`;
+export const isHeroTrapId = (id) => HRX.test(String(id || ''));
+export const HIRED_WIZARD = { turns: 50, traps: 10 };
+// How many traps the hired wizard `wizLabel` laid since action `sinceAt` (gone ones count: they were laid).
+export function heroTrapsLaid(edits, wizLabel, sinceAt = 0) {
+  const ids = new Set();
+  for (const e of edits instanceof Map ? edits.values() : edits || []) { const m = HRX.exec(String(e?.id || '')); if (m && m[1] === wizLabel && !e.gone && (e.at ?? 0) >= sinceAt) ids.add(e.id); }
+  return ids.size;
+}
 // Every laying of a village's traps in a merged edit map / list (worldLens edits: one per id, gone wins):
 // → Map slot → { gen, edit, gone } for the slot's newest gen.
 export function trapSlots(edits, vid) {
@@ -92,13 +106,16 @@ export function armedVillageTraps(edits, vid = null) {
   const byId = new Map();
   for (const e of edits instanceof Map ? edits.values() : edits || []) {
     const id = String(e?.id || '');
-    if (!RX.test(id) || (vid && e.v !== vid)) continue;
+    // a village's own (vid given: only its slots) — with vid null also the hired wizards' traps (owner set)
+    if (!(RX.test(id) || (!vid && HRX.test(id))) || (vid && e.v !== vid)) continue;
     const cur = byId.get(id);
     if (!cur) byId.set(id, e);
     else if (e.gone && !cur.gone) byId.set(id, e);
+    else if (!e.gone && !cur.gone && !cur.owner && e.owner) byId.set(id, e);   // a bare gone-less copy never hides the owner
   }
-  return [...byId.values()].filter(e => !e.gone && Number.isInteger(e.q) && Number.isInteger(e.r) && typeof e.effect_id === 'string')
-    .map(e => ({ id: e.id, v: e.v, slot: e.slot, gen: e.gen, q: e.q, r: e.r, effect_id: e.effect_id, mode: TRAP_MODES.includes(e.mode) ? e.mode : 'damage', n: Number.isInteger(e.n) ? e.n : 2, range: Number.isInteger(e.range) ? e.range : 15, site: e.site || '' }))
+  return [...byId.values()].filter(e => !e.gone && Number.isInteger(e.q) && Number.isInteger(e.r) && typeof e.effect_id === 'string' && (!HRX.test(e.id) || typeof e.owner === 'string'))
+    .map(e => ({ id: e.id, v: e.v, slot: e.slot, gen: e.gen, q: e.q, r: e.r, effect_id: e.effect_id, mode: TRAP_MODES.includes(e.mode) ? e.mode : 'damage', n: Number.isInteger(e.n) ? e.n : 2, range: Number.isInteger(e.range) ? e.range : 15, site: e.site || '',
+      ...(HRX.test(e.id) ? { owner: e.owner, side: typeof e.side === 'string' ? e.side : '' } : {}) }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 // What the wizard lays next: the nearest site (to `me`) whose slot holds no armed trap and whose last trap went off

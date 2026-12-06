@@ -71,6 +71,7 @@ export function systemPrompt({ role, name }) {
     `Cards: A attack (adjacent), M move, B block, P posture (casts need it). ${COMBAT_HINT}`,
     'Pick one numbered option. Reply JSON {"choice": n, "say": "..."}.',
     `"say": a short in-character shout, max 6 words, never naming the card or the option (like: ${lines}), or "".`,
+    'A "say" may end with ONE fitting emoji (like 😤 🔥 🛡️ 💀 😂).',   // user 2026-12-06: emoji make the balloons funnier
   ].join('\n');
 }
 
@@ -176,7 +177,8 @@ export function banterSystemPrompt() {
     'Rules: every line is SHORT (4 to 9 words) and different; speakers tease, threaten, joke and answer each other;',
     'call the OTHER units by name, never yourself; monsters growl or speak broken words; builders grumble about walls and stones.',
     'Never mention cards, dice, numbers, turns or the game. Reply JSON {"lines": [{"who": n, "line": "..."}]}.',
-    'Example (other names): Grok: "Me smash tiny wall!" / Mira: "That wall cost me three fingernails, Grok." / Sir Hob: "Stand back, Mira, I shall bravely watch." / Grok: "Knight smell like soup."',
+    'Most lines end with ONE fitting emoji that makes it funnier.',   // user 2026-12-06
+    'Example (other names): Grok: "Me smash tiny wall! 💪" / Mira: "That wall cost me three fingernails, Grok. 😩" / Sir Hob: "Stand back, Mira, I shall bravely watch. 🛡️" / Grok: "Knight smell like soup. 🍲"',
   ].join('\n');
 }
 // units: [{ name, what (creature / class name or ''), role (hero|team|builder|rival|monster), friend (bool, from the hero's side) }]
