@@ -28,14 +28,14 @@
             "targets_tile": false
           },
           "logic": {
-            "description": "Attack card (A). Needs the card in hand and an enemy in contact (or an empty tile, which makes it a one-hex movement intent without damage). Combat damage = 1 against every action but Block (Posture, Empty Posture, Empty Move, Move, Attack — user ruling 2026-11-05), 0 vs Block (B>A: the attacker takes 1 from the blocker unless they hold Ranged Weapon). Cannot emit non-instant effects (Reaver excepted); instants ride on it. Rule 15 follow: an Attack may chase a moving target.",
+            "description": "Attack card (A). Needs the card in hand and an enemy in contact (or an empty tile, which makes it a one-hex movement intent without damage). Combat damage = 1 vs Posture, Empty Posture and Empty Move (A>P), 0 vs Move and vs another Attack (neutral — user ruling 2026-12-07), 0 vs Block (B>A: the attacker takes 1 from the blocker unless they hold Ranged Weapon). Cannot emit non-instant effects (Reaver excepted); instants ride on it. Rule 15 follow: an Attack may chase a moving target.",
             "prerequisites": [
               {"id": "card_in_hand", "description": "An Attack card is in the caster's hand.", "when": {"!!": {"var": "caster.hand_has.A"}}},
               {"id": "target_in_contact", "description": "The right-clicked target is in contact (distance <= 1).", "when": {"rule": ["in_contact", {"dist": {"var": "dist"}}]}},
               {"id": "enemy_or_tile", "description": "The target is an enemy unit or an empty tile.", "when": {"or": [{"==": [{"var": "target.kind"}, null]}, {"rule": ["is_enemy", {"a_alliance": {"var": "caster.alliance"}, "b_alliance": {"var": "target.alliance"}}]}]}}
             ],
             "effects": [
-              {"id": "combat_damage", "description": "Matrix damage of the Attack against the defender's action (1 against everything but Block, vs B 0).", "target": "target", "unit": "damage", "value": {"rule": ["rps_edge", {"actor": {"var": "caster.action"}, "defender": {"var": "defender.action"}}]}},
+              {"id": "combat_damage", "description": "Matrix damage of the Attack against the defender's action (1 vs P / EP / EM, 0 vs Move, Attack and Block — user ruling 2026-12-07).", "target": "target", "unit": "damage", "value": {"rule": ["rps_edge", {"actor": {"var": "caster.action"}, "defender": {"var": "defender.action"}}]}},
               {"id": "damage_taken_from_block", "description": "Damage the attacker takes back from a blocking defender: 1, or 0 with Ranged Weapon.", "target": "caster", "unit": "damage", "value": {"if": [{"and": [{"==": [{"var": "defender.action"}, "B"]}, {"!": {"includes": [{"var": "caster.permanents"}, "skill_ranged_weapon"]}}]}, {"rule": ["rps_edge", {"actor": "B", "defender": "A"}]}, 0]}},
               {"id": "hexes_moved", "description": "Swinging into an empty tile steps one hex toward it; a unit target is not approached.", "target": "caster", "unit": "hexes", "value": {"if": [{"==": [{"var": "target.kind"}, null]}, 1, 0]}},
               {"id": "may_cast_non_instant", "description": "Attack does not emit (Rule 20), except the Reaver stance.", "target": "caster", "unit": "tokens", "value": {"or": [{"rule": ["action_can_cast_non_instant", {"action": {"var": "caster.action"}}]}, {"includes": [{"var": "caster.permanents"}, "class_reaver"]}]}}

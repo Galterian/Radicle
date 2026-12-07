@@ -3681,7 +3681,9 @@ function connect() {
             const dmgDelay = d.bonus ? 0 : seqDelay;
             if (state._loggedDmg.has(key)) continue;
             state._loggedDmg.add(key);
-            logUI(`  DMG ${d.amount} → ${peerShort(d.target)}`, 'damage', { peerId: d.target });
+            // the two actions behind an action hit, "(A > EM)" (user 2026-12-07: on any non-zero damage)
+            const vs = typeof d.vs === 'string' && /^[A-Z]{1,2} > [A-Z]{1,2}$/.test(d.vs) ? d.vs : '';
+            logUI(`  DMG ${d.amount} → ${peerShort(d.target)}${vs ? ` (${vs})` : ''}`, 'damage', { peerId: d.target });
             // Floating "-N❤️" over the map, lerping dealer→victim.
             const atk = d.attacker ? state.entities.find(e => e.peer_id === d.attacker) : null;
             const tgt = state.entities.find(e => e.peer_id === d.target);
@@ -3698,6 +3700,7 @@ function connect() {
                 toQ: tgt.tile_q,
                 toR: tgt.tile_r,
                 amount: d.amount,
+                vs,
                 startAt: performance.now() + dmgDelay,
                 duration: 2200,
               });

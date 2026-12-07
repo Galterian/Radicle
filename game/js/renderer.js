@@ -1340,7 +1340,7 @@ export function createRenderer(canvas, state) {
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0,0,0,0.75)';
         ctx.fillStyle = '#ff8888';
-        const text = `-${f.amount}❤`;
+        const text = `-${f.amount}❤${f.vs ? `  (${f.vs})` : ''}`;   // "-1❤  (B > A)": the actions behind an action hit, two spaces before the bracket (user 2026-12-07)
         ctx.strokeText(text, x, y);
         ctx.fillText(text, x, y);
         ctx.restore();

@@ -195,7 +195,7 @@ export function battleLanding({ core, actions = [], rules = [], named = [], href
         ad.can_cast_non_instant_effects ? pillTag('emits') : null) });
   };
   const cards = actions.filter(a => ACT_CODES.has(dataOf(a).code)), meta = actions.filter(a => !ACT_CODES.has(dataOf(a).code));
-  const beats = section('Who beats whom', 'The 4-cycle of the action cards, and the empty actions the winners still hit (1 damage each). Attack also deals 1 to a Move or another Attack — only Block stops it. Click a circle or a card for its rules; the full grid below shows every pairing.',
+  const beats = section('Who beats whom', 'The 4-cycle of the action cards, and the empty actions the winners still hit (1 damage each). Every other pairing is neutral — Attack vs Move and Attack vs Attack too. Click a circle or a card for its rules; the full grid below shows every pairing.',
     el('div', { class: 'lp-split' },
       edges.length ? el('div', { class: 'lp-cycle-wrap' }, cycleDiagram(edges, (c) => (actByCode.has(c) ? href(actByCode.get(c).id) : null))) : null,
       el('div', { class: 'lp-grid' }, cards.map(actionBox))),
@@ -354,4 +354,77 @@ export function summaryPage({ title, kicker, purpose, json, cid, kids = [], href
     }))) : null;
 
   return el('div', { class: 'lp lp-summary' }, hero, inside, groupSec, elemSec, relSec, gallery, footer || null);
+}
+
+/* ------------------------------------------------------------------ the rulebook's start page (overviewLanding) */
+// User 2026-12-07: "As the landing page use more descriptive page with flows diagram of boxes containing boxes … a
+// visual overall summary". One flow, world → unit → round → after the fight → underneath, every stage a box holding the
+// collections it is made of (each a box of its own, with its key entries as chips), the Battle System's cycle inline.
+/**
+ * @param o.info(id)  → { label, href, count, purpose } of a collection (by id), or null when absent
+ * @param o.entries(id) → the loaded entries of a collection ([] when not loaded) — chips of its key entries
+ * @param o.href(id, cid?) → '#/…' of one entry
+ * @param o.edges     the matrix edges with a positive bonus [{actor, defender, bonus}] (the cycle mini-diagram)
+ * @param o.hrefOfCode(code) → '#/…' of an action card
+ */
+export function overviewLanding({ info, entries = () => [], href, edges = [], hrefOfCode = () => null }) {
+  // a collection as a box: title + count, its purpose, up to `n` of its entries as chips (boxes inside the box)
+  const coll = (id, sub, n = 6) => {
+    const c = info(id);
+    if (!c) return null;
+    const es = entries(id).slice(0, n);
+    return el('div', { class: 'ov-coll' },
+      el('a', { class: 'ov-coll-h', href: c.href }, el('span', { class: 'ov-coll-t' }, c.label), c.count !== undefined && c.count !== null ? el('span', { class: 'ov-n' }, c.count) : null),
+      sub ? el('div', { class: 'ov-coll-sub' }, sub) : null,
+      es.length ? el('div', { class: 'lp-chips' }, es.map(e => chip(e.name || e.id, href(e.id, id)))) : null);
+  };
+  // a stage: numbered, titled, a line of what happens there, and its boxes (some of them groups of boxes)
+  const stage = (n, title, what, kind, ...kids) => el('div', { class: `ov-stage ${kind}` },
+    el('div', { class: 'ov-stage-h' }, el('span', { class: 'lp-step' }, String(n)), el('span', { class: 'ov-stage-t' }, title)),
+    el('div', { class: 'ov-stage-sub' }, what),
+    el('div', { class: 'ov-stage-body' }, kids.flat().filter(Boolean)));
+  const group = (title, what, ...kids) => {
+    const k = kids.flat().filter(Boolean);
+    return k.length ? el('div', { class: 'ov-group' }, el('div', { class: 'ov-group-t' }, title), what ? el('div', { class: 'ov-coll-sub' }, what) : null, el('div', { class: 'ov-group-body' }, k)) : null;
+  };
+  const arrow = (label) => el('div', { class: 'ov-arrow', 'aria-hidden': 'true' }, el('span', null, '↓'), label ? el('span', { class: 'ov-arrow-l' }, label) : null);
+  const STEPS = [['Plan', '3 cards face down'], ['Reveal', 'all flip together'], ['Resolve', 'who beats whom + effects'], ['End', 'discard, draw up to 5']];
+  const round = el('div', { class: 'ov-round' },
+    STEPS.map(([s, what], i) => [i ? el('span', { class: 'lp-arrow' }, '→') : null, el('div', { class: 'ov-step' }, el('b', null, s), el('span', { class: 'muted small' }, what))]),
+    el('span', { class: 'ov-loop muted small' }, '↺ 3 actions = 1 round'));
+  const count = (id) => Number(info(id)?.count) || 0;
+  const total = ['rules', 'actions', 'effects', 'skills', 'classes', 'stats', 'elements', 'game_modes', 'gm_races', 'gm_villages', 'gm_npcs', 'gm_monsters', 'gm_buildings', 'gm_quests']
+    .reduce((s, id) => s + count(id), 0);
+
+  const hero = el('div', { class: 'lp-hero ov-hero' }, el('div', { class: 'lp-kicker' }, 'Dimensions — the living rulebook'),
+    el('h2', null, 'How the game fits together'),
+    el('div', { class: 'lp-hero-sub' }, 'A world of dimensions full of villages and monsters. Your unit brings stats, a class and a deck. Every encounter is played in rounds of three face-down actions. What is won is archived, and every rule here can be changed by a vote. Each box below is a page: click it to open it.'),
+    tiles(tile(total, 'rules, cards and models'), count('effects') ? tile(count('effects'), 'effects') : null, count('classes') ? tile(count('classes'), 'classes') : null, count('gm_npcs') ? tile(count('gm_npcs'), 'NPCs') : null));
+
+  const flowBox = el('div', { class: 'ov-flow' },
+    stage(1, 'The world', 'Dimensions are maps; each holds villages of a race, buildings, monster dens and quests. Doors link dimensions.', 'ov-k-world',
+      group('Dimensions', null, coll('game_modes', 'How a dimension is played'), coll('dimension_session', 'One live session of a dimension')),
+      group('Peoples', 'A race settles villages; their NPCs talk, trade, hire and raid.', coll('gm_races', 'Values, temper, speech'), coll('gm_villages'), coll('gm_npcs', null, 4)),
+      group('Dangers and goals', null, coll('gm_monsters'), coll('gm_buildings', 'Every building does something; some hide traps', 4), coll('gm_quests', null, 4), coll('terrain_items', null, 4))),
+    arrow('you enter it with'),
+    stage(2, 'Your unit', 'A hero or a creature: four stats made of elements, life from their sum, one class and a deck of cards.', 'ov-k-unit',
+      group('Body', 'Life = round(sum of stats / 10).', coll('stats', 'Vitality, World, Matter, Will', 4), coll('elements', 'Each stat is a group of elements', 10)),
+      group('Calling', null, coll('classes', 'Every unit has one; destroyable colour by colour', 6), coll('characters', 'Ready-made heroes', 4), coll('creatures', null, 3)),
+      group('Deck', '15+ cards: action cards to play, effects to cast (one element per emission), skills that ride on actions.', coll('actions', 'A, B, M, P and the empty EP / EM', 6), coll('effects', null, 6), coll('skills', null, 6))),
+    arrow('in contact, you play'),
+    stage(3, 'A round', 'Everybody in contact plays three actions; each action resolves at once for all of them.', 'ov-k-round',
+      round,
+      el('div', { class: 'ov-two' },
+        edges.length ? el('div', { class: 'ov-mini' }, el('div', { class: 'ov-group-t' }, 'Who beats whom'), cycleDiagram(edges, hrefOfCode)) : null,
+        group('The rules of it', null, coll('rules', 'The numbered paper rules', 8), coll('battle_system', 'The round, the matrix and the damage maths', 2)))),
+    arrow('and afterwards'),
+    stage(4, 'After the fight', 'Cards are won into the archive; a fallen unit drops a card to its killer. Teams propose new versions of any rule, test them and vote.', 'ov-k-after',
+      group('Change the rules', 'Every entry keeps its versions; a proposal is scored against the rebalance limit, then voted.', coll('governance', null, 4), coll('contradictions', 'Where the paper rules disagree with themselves', 4))),
+    arrow('all of it runs on'),
+    stage(5, 'Underneath', 'Every peer runs the same deterministic resolver and gossips its reveals; the maths of every entry is JsonLogic.', 'ov-k-under',
+      group('Peer to peer', null, coll('sync_protocol', null, 4), coll('hashgraph_events', null, 4)),
+      group('The logic', null, coll('logic_rules', 'Named rules shared by every collection', 6))));
+
+  return el('div', { class: 'lp lp-overview' }, hero,
+    section('The whole game on one page', 'Read it top to bottom: the world, the unit you bring into it, the round you play, what happens after it, and what it all runs on.', flowBox));
 }

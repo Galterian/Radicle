@@ -4,7 +4,7 @@
 // Every URL is relative: data/index.json, data/<file>, defs/<kind>/<id>.json, api/editor/<path>.
 import { el, activeVersion, diffJson, download, prettyId, debounce } from './util.js';
 import { RENDERERS, genericBody, moreFields, namedRuleBody, prose, pillTag, pillLink, statusPill, pillRow } from './renderers.js';
-import { battleLanding, summaryPage } from './landing.js';
+import { battleLanding, summaryPage, overviewLanding } from './landing.js';
 
 /* ------------------------------------------------------------------ jsonfmt (agent J) with a plain fallback */
 const FALLBACK_JSONFMT = {
@@ -46,7 +46,9 @@ const collLabelOfId = (id) => { const c = collOf(guessColl(id)); return c ? labe
 // Menu (user 2026-11-25): a tree. The URL name of a collection may differ from its id (the id is what proposals send).
 const ROUTE_AS = { characters: 'default_characters' };
 const LABEL_AS = { characters: 'Default characters', actions: 'Battle System' };
-const ADDITIONAL = new Set(['characters', 'creatures', 'terrain_items', 'contradictions']);   // Paper rules → Additional
+// Paper rules → Additional (user 2026-12-07: Concept too — with Rules, Battle System and Stats inside it; the start page's
+// overview explains the concepts instead)
+const ADDITIONAL = new Set(['concept', 'characters', 'creatures', 'terrain_items', 'contradictions']);
 const OPEN_RULES = new Set(['effects', 'skills', 'classes', 'gm_monsters', 'gm_npcs', 'gm_quests']);
 const routeId = (c) => c?.route || c?.id;
 const labelOf = (c) => c.label || prettyId(c.id);
@@ -574,7 +576,7 @@ function renderHome() {
   S.onHome = true;
   renderNav();   // paints the tree too
   const s = S.session;
-  setDetail(el('div', { class: 'welcome card' },
+  setDetail(homeOverview(), el('div', { class: 'welcome card' },
     el('h2', null, S.index.name || 'Dimensions — living rulebook'),
     el('p', null, 'Browse the data layer of Dimensions: rules, effects, skills, classes, creatures, terrain and the P2P contract. ' +
       'Pick a collection; every entry shows its card, its JsonLogic, its version history and — for skills, effects and classes — the definition file.'),
@@ -583,6 +585,28 @@ function renderHome() {
         : 'This node is not signed in, so the editor is read-only. Set your team in the startup menu.'),
     (S.index.notes || []).length ? el('details', { class: 'notes' }, el('summary', null, 'About the data layer'), el('ul', null, S.index.notes.map(n => el('li', null, n)))) : null),
   summaryPage({ title: 'The rulebook', kicker: 'Overview', json: null, kids: kidsOf({ kids: buildTree() }), href: hrefOf, collLabelOfId }));
+}
+
+// The start page's overview (landing.js overviewLanding): drawn at once from the index, then again once the small
+// collections it shows chips of (and the matrix for its cycle) are loaded — if the start page is still open.
+const OVERVIEW_LOAD = ['battle_system', 'actions', 'rules', 'stats', 'elements', 'classes', 'effects', 'skills', 'game_modes', 'gm_races', 'gm_villages', 'governance', 'sync_protocol', 'hashgraph_events', 'contradictions', 'characters'];
+function homeOverview() {
+  const holder = el('div', { class: 'ov-holder' });
+  const paint = () => {
+    const ents = (id) => S.loaded.get(collOf(id)?.file)?.entries || [];
+    const core = ents('battle_system')[0], d = core ? activeVersion(core)?.data : null;
+    const codes = new Set(['A', 'B', 'M', 'P', 'EP', 'EM']);
+    const edges = (d?.resolution_matrix?.edges || []).filter(e => codes.has(e.actor) && codes.has(e.defender) && Number(e.bonus_damage_to_actor) > 0)
+      .map(e => ({ actor: e.actor, defender: e.defender, bonus: Number(e.bonus_damage_to_actor) }));
+    const actByCode = new Map(ents('actions').map(a => [activeVersion(a)?.data?.code, a.id]));
+    holder.replaceChildren(overviewLanding({
+      info: (id) => { const c = collOf(id); return c ? { label: labelOf(c), href: '#/' + routeId(c), count: countOf(c), purpose: purposeOf(c) } : null; },
+      entries: ents, href: hrefOf, edges, hrefOfCode: (code) => (actByCode.has(code) ? hrefOf(actByCode.get(code), 'actions') : null) }));
+  };
+  paint();
+  const need = OVERVIEW_LOAD.map(collOf).filter(c => c && !S.loaded.has(c.file));
+  if (need.length) Promise.allSettled(need.map(c => getCollection(c.file))).then(() => { if (holder.isConnected) paint(); });
+  return holder;
 }
 
 // Summary pages (user 2026-12-07: "a beautiful summary page for any page that contains subitems"): a collection, a

@@ -126,7 +126,7 @@
       ]
     },
     "rule_6_empty_posture_move": {
-      "description": "Empty Posture / Empty Move. EP is the no-op action: it gains no matrix edge (pc: 'EP no benefits'), may still emit an element, and always returns to the hand. The same card may be declared first as Empty Move: the unit advances halfway toward its target (ceil(dist/2) hexes). For the resolution matrix an empty is read as the action it loses to: Attack treats EP and EM as Posture (A vs EP / EM = 1, like A vs P since the 2026-11-05 ruling), Posture treats them as Move (P vs EP / EM = 1); Move and Block beat neither (user 2026-12-07: Block does not beat EM — it reads EM as Move, and Move beats Block). A forced EP (Rule 1/7) may not be converted into EM. Reaver exception (pc): its EP and EM fight as Attack.",
+      "description": "Empty Posture / Empty Move. EP is the no-op action: it gains no matrix edge (pc: 'EP no benefits'), may still emit an element, and always returns to the hand. The same card may be declared first as Empty Move: the unit advances halfway toward its target (ceil(dist/2) hexes). For the resolution matrix an empty is read as the action it loses to: Attack treats EP and EM as Posture (A vs EP / EM = 1, like A vs P), Posture treats them as Move (P vs EP / EM = 1); Move and Block beat neither (user 2026-12-07: Block does not beat EM — it reads EM as Move, and Move beats Block). A forced EP (Rule 1/7) may not be converted into EM. Reaver exception (pc): its EP and EM fight as Attack.",
       "prerequisites": [
         { "id": "empty-action", "description": "The caster declared Empty Posture or Empty Move.", "when": { "in": [{ "var": "caster.action" }, ["EP", "EM"]] } }
       ],
@@ -146,7 +146,7 @@
       ]
     },
     "rule_7_turn_round_sequence": {
-      "description": "Turn structure. Units in contact commit their action cards face down simultaneously each action; cards flip, instants and skills may still be played, targets are pointed out and the resolution matrix applies: Attack deals 1 to every action but Block (A vs P = 1, user ruling 2026-11-05), Posture 1 to M / EM / EP, Move 1 to Block, and Block deals 1 back to an attacker (B vs A = 1); Attack vs Block = 0. Effects are emitted only on P/EP. After the third action of the engine turn, characters may discard and draw up to 5 (Rule 10); monsters never discard. A unit facing an opponent with more actions per round fills the gap with forced Empty Postures.",
+      "description": "Turn structure. Units in contact commit their action cards face down simultaneously each action; cards flip, instants and skills may still be played, targets are pointed out and the resolution matrix applies: damage only on the cycle edges, 1 each (user ruling 2026-12-07): Attack 1 to P / EP / EM, Posture 1 to M / EM / EP, Move 1 to Block, and Block deals 1 back to an attacker (B vs A = 1); Attack vs Move, Attack vs Attack and Attack vs Block are 0. Effects are emitted only on P/EP. After the third action of the engine turn, characters may discard and draw up to 5 (Rule 10); monsters never discard. A unit facing an opponent with more actions per round fills the gap with forced Empty Postures.",
       "prerequisites": [
         { "id": "units-in-contact", "description": "The resolution matrix applies between units in contact.", "when": { "rule": ["in_contact", { "dist": { "var": "dist" } }] } }
       ],

@@ -5776,21 +5776,18 @@ async function doResolution() {
     if (!quiet) natFx.push({ effect_id: fa.effect_id, on: r.actor, by, kind: 'aim' });
     if (r.actor === PEER_ID_STRING || by === PEER_ID_STRING) log(`[${PEER_LABEL}] natural anger: ${natName(r.actor)} may only aim at ${natName(by)}${aimed ? ` (not ${natName(aimed)})` : ''}`);
   }
-  // Combat damage straight off the resolution matrix: Attack has a base of 1,
-  // every other action 0, plus the edge for (actor, defender). Empty actions
-  // are read as the action they lose to (data note on the EP/EM rows): an
-  // Attack sees EP as Posture, a Posture sees EP and EM as Move, a Block sees
-  // EM as Move. So A→P 2, A→B 0, P→M/EM/EP 1, M→B 1, B→A 1, everything else 0.
-  const mapDef = (atk, def) => def === 'EP' ? ({ A: 'P', P: 'M', M: 'EP', B: 'EP' }[atk] || def) : def === 'EM' ? ({ A: 'EM', P: 'M', M: 'EM', B: 'M' }[atk] || def) : def;
-  // User ruling 2026-11-05: Attack deals base 1 against every non-Block action
-  // — Posture, Empty Posture, Empty Move, Move, Attack all take 1. (Was 2 vs
-  // P/EP under paper rules.) Block remains 0 + 1 back. The cycle A>P>M>B>A
-  // still holds for every edge *except* the Attack→Posture one which now
-  // flattens; Posture still outputs its own emission damage.
-  const edgeDmg = (atk, def) => {
-    if (atk === 'A' && (def === 'EP' || def === 'EM' || def === 'P')) return 1;
-    return Math.max(0, (atk === 'A' ? 1 : 0) + (edgeMap[atk]?.[mapDef(atk, def)] ?? 0));
-  };
+  // Combat damage straight off the resolution matrix: the edge for (actor,
+  // defender). Empty actions are read as the action they lose to (data note on
+  // the EP/EM rows): an Attack sees EP and EM as Posture, a Posture sees them as
+  // Move, a Block sees EM as Move. So A→P/EP/EM 1, P→M/EM/EP 1, M→B 1, B→A 1,
+  // everything else 0 (A→M, A→A, A→B included).
+  // (An Attack reads EM as Posture too, so a peer still on battle_system 1.0.0 — no A→EM edge — deals the same.)
+  const mapDef = (atk, def) => def === 'EP' ? ({ A: 'P', P: 'M', M: 'EP', B: 'EP' }[atk] || def) : def === 'EM' ? ({ A: 'P', P: 'M', M: 'EM', B: 'M' }[atk] || def) : def;
+  // User ruling 2026-12-07 (supersedes the 2026-11-05 "Attack deals 1 to every non-Block action"): damage comes ONLY
+  // from the cycle edges, 1 each — Attack → Posture / EP / EM, Posture → Move / EM / EP, Move → Block, Block → Attack.
+  // Attack vs Move and Attack vs Attack are neutral; Attack vs Block is 0 (the blocker hits back). No base damage.
+  // Posture still outputs its own emission damage. Bonus rounds keep their own base (doResolution: `bonusRound`).
+  const edgeDmg = (atk, def) => Math.max(0, Math.min(1, edgeMap[atk]?.[mapDef(atk, def)] ?? 0));
   const hitDmg = (def) => edgeDmg('A', def);
 
   // Rule 9 / class static abilities: EP combat-type reassignment. Applied
@@ -6621,7 +6618,8 @@ async function doResolution() {
   const assassinScored = new Set();
   const senseFired = new Set();          // Super Sense holders who already evaded their one point this action
   // `why` (display only — the death banner names it; never hashed): 'Attack', 'fire token', 'trap Fireball'…
-  const addDmg = (victim, attacker, amount, source = 'action', why = '') => {
+  // `vs` (display only, never hashed): the two actions behind an action hit, 'A > EM' (user 2026-12-07)
+  const addDmg = (victim, attacker, amount, source = 'action', why = '', vs = '') => {
     // Natural Love / Awe / Fear / Anger: an afflicted attacker's damage does not land (no point taken, nothing spent).
     if (amount > 0 && natBlocked(attacker, victim)) return;
     const list = damage.get(victim) || [];
@@ -6638,7 +6636,7 @@ async function doResolution() {
       if (di.spend) channelsBroken.push({ owner: victim, effect_id: pid, why: `${was - amount} point(s) of damage evaded` });
       if ((victim === PEER_ID_STRING || attacker === PEER_ID_STRING) && amount !== was) log(`[${PEER_LABEL}] ${pid}: ${victim.slice(0, 8)} evades ${was - amount} point(s) of ${attacker.slice(0, 8)}'s ${source} damage`);
     }
-    list.push({ attacker, amount, source, ...(why ? { why } : {}) });
+    list.push({ attacker, amount, source, ...(why ? { why } : {}), ...(vs ? { vs } : {}) });
     damage.set(victim, list);
     // Contagion (City-Heart Relic, 2026-12-07): the holder's reflect rider sends the damage back; reflected damage is never reflected again
     const refl = amount > 0 && source !== 'reflect' && attacker && attacker !== victim && view.has(attacker) ? ridersOf(view.get(victim)?.relic_riders_csv).reflect : 0;
@@ -6750,7 +6748,8 @@ async function doResolution() {
     if (code === 'A' && defCode === 'A' && dmg > 0 && attacksOn(byActor.get(defId), r.actor) && ridersOf(def.relic_riders_csv).attack_wins_ties && !ridersOf(atk.relic_riders_csv).attack_wins_ties) {
       log(`[${PEER_LABEL}] relic: ${def.name || defId.slice(0, 8)} wins the Attack tie against ${atk.name || r.actor.slice(0, 8)} (Horns of Sartek)`); dmg = 0;
     }
-    addDmg(defId, r.actor, dmg, 'action', code === 'A' ? 'Attack' : code === 'B' ? 'Block' : code);
+    // `why` stays the bare word: the Noble's lifesteal reads why === 'Attack' (classes-data oracle); the pairing rides in `vs`
+    addDmg(defId, r.actor, dmg, 'action', code === 'A' ? 'Attack' : code === 'B' ? 'Block' : code, `${code} > ${defCode}`);
     if (dmg > 0 && !bonusRound) chargeOnHit(r, code, defId, dmg, crit);   // phase E: Katana count, Martial arts, Steal
   };
   // ---- phase E: what charged items do inside a strike ----
@@ -8943,7 +8942,7 @@ async function doResolution() {
   await emitEnvelope({ type: 'evt_state_hash', payload: {
     state_hash: fxRes?.abstain || skRes?.abstain || clRes?.abstain || clVer.abstain /* phase 6: class version gate */ || fxVer.abstain /* F9: effect version gate */ || skVer.abstain /* SV: skill version gate */ ? '' : stateHash,   // S4: abstain also = a foreign skill I could not load; CH: … or a foreign class
     region: regionState,
-    damage_applied: [...damage.entries()].flatMap(([t, list]) => list.map(d => ({ target: t, amount: d.amount, attacker: d.attacker, source: d.source || 'action', bonus: !!d.bonus }))),
+    damage_applied: [...damage.entries()].flatMap(([t, list]) => list.map(d => ({ target: t, amount: d.amount, attacker: d.attacker, source: d.source || 'action', bonus: !!d.bonus, ...(d.vs ? { vs: d.vs } : {}) }))),
     bonus_rounds: bonusRuns.length,
     vanished: vanishedThisAction.splice(0),
     journey_results: [...journeyResults.entries()].map(([actor, j]) => ({ actor, ...j })),
