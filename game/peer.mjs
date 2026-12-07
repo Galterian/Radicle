@@ -4456,6 +4456,7 @@ function standingOrder() {
 function headingTile() {
   if (IS_HUMAN) return standingTarget ? { q: standingTarget.q, r: standingTarget.r } : null;
   if (ttHeading && (hg.action - ttHeading.action <= 1 || /^(out|back)$/.test(ttSt?.scout?.st || '')) && (ttHeading.q !== entity.tile.q || ttHeading.r !== entity.tile.r)) return { q: ttHeading.q, r: ttHeading.r };   // a scout of my team: its waypoint (team dialogues)
+  { let h = null; try { h = ttHeadingNow(); } catch {} if (h && (h.q !== entity.tile.q || h.r !== entity.tile.r)) return h; }   // a scout not planned yet this leg: the waypoint its plan picks
   if (!lastMoveAim || hg.action - lastMoveAim.action > 1) return null;
   if (lastMoveAim.q === entity.tile.q && lastMoveAim.r === entity.tile.r) {
     const fr = lastMoveAim.from;
@@ -9615,6 +9616,9 @@ function myLedgerUnit() { return { peer_id: PEER_ID_STRING, world_edits_json: JS
 function villageLedger() { return ledgerUnits([...livePeers().filter(Boolean), myLedgerUnit()]); }
 const ledgerEdits = (ledger) => ledger.flatMap(u => { try { return JSON.parse(u.world_edits_json || '[]').map(e => ({ ...e, by: u.peer_id })); } catch { return []; } });
 let agendaLast = '', agendaSayAt = -99, agendaSayN = 0, agendaCtxCache = null;
+// one visit of a stranger (2026-12-07): stranger id → { last: action seen near, said: kind → times }; a visit ends after
+// SAY_GAP actions without the stranger within 12 hexes
+const SAY_NEAR = Number(ENV.SAY_NEAR ?? 6), SAY_GAP = 9, agendaVisits = new Map();
 // |hero alignment − my village race's alignment| (a hero's snapshot alignment_pct; 50 when it has none yet)
 const alignGap = (h) => NPC_DEF ? Math.abs((Number.isFinite(h?.alignment_pct) ? h.alignment_pct : 50) - raceAlignment(NPC_DEF.race)) : 0;
 const thankedQuests = new Set();
@@ -10551,12 +10555,25 @@ function applyNpcPlan(p) {
   return true;
 }
 // A line for the goal's `say` (greet / quest / thanks / lore / warn) — at most one every 3 actions.
+function agendaVisit(ctx) {
+  const s = ctx.stranger;
+  for (const [id, r] of agendaVisits) if (hg.action - r.last > SAY_GAP) agendaVisits.delete(id);
+  if (!s?.id) return null;
+  let r = agendaVisits.get(s.id);
+  if (!r) agendaVisits.set(s.id, r = { last: hg.action, said: {} });
+  r.last = hg.action;
+  return r;
+}
 function agendaSay(kind, ctx) {
   if (!NPC_DEF || hg.action - agendaSayAt < 3) return;
+  const s = ctx.stranger;
+  if (!s || !(s.dist <= SAY_NEAR)) return;   // nobody near to hear it
+  const visit = agendaVisit(ctx);
+  const qid = kind === 'thanks' ? s?._ready?.[0] : s?._open?.[0];
+  const said = `${kind}${qid ? `|${qid}` : ''}`, times = visit?.said[said] || 0;
+  if (times >= (kind === 'lore' ? Math.max(1, NPC_DEF.lines?.lore?.length || 1) : 1)) return;   // said this visit already
   const { v } = agendaCtxCache || {};
   const me = { q: entity.tile.q, r: entity.tile.r };
-  const s = ctx.stranger;
-  const qid = kind === 'thanks' ? s?._ready?.[0] : s?._open?.[0];
   const q = qid ? GAMEMODELS.quests[qid] : null;
   const nameOf = (id) => data.effects?.[id]?.name || String(id || '').replace(/^(effect|skill)_/, '').replace(/_/g, ' ');
   const monsters = livePeers().filter(p => isWildMonsterSnap(p) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= 60).map(p => ({ q: p.tile_q, r: p.tile_r, name: p.name || data.creatures[p.creature_id]?.name || 'monster' }));
@@ -10567,6 +10584,7 @@ function agendaSay(kind, ctx) {
   });
   if (!text) return;
   agendaSayN++; agendaSayAt = hg.action;
+  if (visit) visit.said[said] = times + 1;
   if (kind === 'thanks' && qid && s) thankedQuests.add(`${s.id}|${qid}`);
   pendingSay = { action: hg.action, text: text.charAt(0).toUpperCase() + text.slice(1) };
   console.log(`[${PEER_LABEL}] ${NPC_DEF.name} says (${kind}): "${pendingSay.text}"`);
@@ -10583,7 +10601,10 @@ function agendaPlan() {
   if (!g) return false;
   if (g.id !== agendaLast) { agendaLast = g.id; console.log(`[${PEER_LABEL}] agenda (${NPC_DEF ? NPC_DEF.role : 'monster'}): ${g.id} → ${g.goal?.do}${ctx.foe ? ` (foe d${ctx.foe.dist})` : ''}${ctx.stranger ? ` (stranger d${ctx.stranger.dist}, rep ${ctx.stranger.rep})` : ''}`); }
   if (!NPC_DEF && (g.goal?.do === 'attack' || g.goal?.do === 'cast')) return false;   // monsters: the rules fight
+  if (NPC_DEF) agendaVisit(ctx);
   if (g.goal?.say) agendaSay(g.goal.say, ctx);
+  else if (NPC_DEF && ctx.stranger && !(g.goal?.do === 'attack' || g.goal?.do === 'cast') && !Object.keys(agendaVisits.get(ctx.stranger.id)?.said || {}).length)   // anyone of the village: a word when a stranger first comes near
+    agendaSay(ctx.village && ctx.stranger.rep < ctx.village.rep?.hostile && NPC_DEF.lines?.warn?.length ? 'warn' : 'greet', ctx);
   const plan = goalPlan(g.goal, ctx);
   if (plan === 'rules' || plan === 'done') return plan === 'done';
   if (plan === 'build') { builderFallback(); return true; }
@@ -11746,6 +11767,42 @@ async function mind8B(o, timeoutMs = 90_000) {   // the 8B only (OCI; a desktop 
   }
   return null;
 }
+// ---- spoken lines in the player's language (tts-translate.mjs; /tts calls translateLine) -----------------------------
+// Each (line, language) is translated once for everybody: this device's cache, then the others (evt_tr_seek →
+// evt_tr), then the 8B route of a human player's peer. A new translation goes to every peer (evt_tr) — results only.
+const trWaits = new Map();   // key → resolve
+let trMod = null, trCfgs = [];   // trCfgs: a human player's 8B route (parleyLlmConfigs ^8B), filled once known
+// only a player's own peer (it serves the UI and its /tts): NPCs, bots' companions and monsters neither speak nor keep
+if (IS_HUMAN) import('./tts-translate.mjs').then((T) => {
+  trMod = T;
+  T.configureTranslator({
+    dir: path.join(profileDir(), 'tts-tr'),
+    configs: () => trCfgs.filter(c => (parleyLlmRest.get(c.url) || 0) <= Date.now()),
+    askJson,
+    slotsFree,
+    askPeers: (rec) => new Promise((resolve) => {
+      const t = setTimeout(() => { trWaits.delete(rec.key); resolve(null); }, 4000);
+      t.unref?.();
+      trWaits.set(rec.key, (r) => { clearTimeout(t); trWaits.delete(rec.key); resolve(r); });
+      emitEnvelope({ type: 'evt_tr_seek', payload: { key: rec.key, lang: rec.lang }, viaBus: true }).catch(() => {});
+    }),
+    publish: (rec) => emitEnvelope({ type: 'evt_tr', payload: { rec }, viaBus: true }).catch(() => {}),
+    log: (m) => console.log(`[${PEER_LABEL}] ${m}`),
+  });
+  parleyLlmConfigs().then((cs) => { trCfgs = cs.filter(c => /^8B/.test(c.tag)); }).catch(() => {});
+}).catch((e) => console.warn(`[${PEER_LABEL}] tts-translate: not loaded (${e.message})`));
+function answerTrSeek(env) {
+  if (!trMod || env.actor_peer_id === PEER_ID_STRING) return;
+  const rec = trMod.translator()?.lookup(String(env.payload?.key || ''), env.payload?.lang);
+  if (rec) setTimeout(() => emitEnvelope({ type: 'evt_tr', payload: { rec }, viaBus: true }).catch(() => {}), Math.floor(Math.random() * 1500)).unref?.();
+}
+function receiveTr(env) {
+  if (!trMod || env.actor_peer_id === PEER_ID_STRING) return;
+  const rec = trMod.parseTrRecord(env.payload?.rec);
+  if (!rec) return;
+  trMod.translator()?.receive(rec);
+  trWaits.get(rec.key)?.(rec);
+}
 // ---- an NPC writes its own mind, lazily (user 2026-12-07: "no character will reach it soon") ------------------------
 // A village NPC's peer comes to life when a hero first discovers its village (lazy). From then on it works through its
 // jobs, ONE 8B call at a time and only while the 8B is free (every /slots slot idle — never in the way of a live call):
@@ -11780,6 +11837,27 @@ try {
     }
   }
 } catch (e) { console.warn(`[${PEER_LABEL}] npc mind: ${MIND_FILE} unreadable (${e.message}) — written anew`); }
+// Minds are written ONCE for everybody (user 2026-12-07: "all the players … should sync the generated from 8B
+// information about all the NPCs they know, not to ask the 8B to generate it each time a new player sees the same
+// village"). Every device keeps the minds it heard (npc-minds/<dim>/heard/<label>.json, heroes: receiveMind); an NPC
+// peer with no file of its own (a takeover by another device, a first start here) adopts this device's heard copy,
+// else asks every peer (evt_mind_seek, MIND_SEEK_MS) before its 8B writes a new one.
+const MIND_HEARD_DIR = path.join(profileDir(), 'npc-minds', mindSafe(DIM_NAME), 'heard');
+const MIND_SEEK_MS = 20_000;
+let mindSeekUntil = 0;
+function adoptMind(m, from, publish = true) {   // publish = false at boot: the snapshot carries mind_n from the first publish on
+  myMind = { ...mindPublic(m), factsIn: {}, used: { q: {}, info: null } };
+  saveMind(false);
+  console.log(`[${PEER_LABEL}] npc mind: adopted v${myMind.ver} from ${from} — no 8B call (profile ${myMind.profile.by}, ${myMind.quizzes.length} quiz(zes), ${myMind.info.length} info)`);
+  if (publish) publishPublicState().catch(() => {});
+}
+if (MIND_ON && !myMind) {
+  try {
+    const f = path.join(MIND_HEARD_DIR, `${mindSafe(MIND_LABEL)}.json`);
+    const m = fsSync.existsSync(f) ? parseMind(JSON.parse(fsSync.readFileSync(f, 'utf8'))) : null;
+    if (m) adoptMind(m, 'the copy this device heard', false);
+  } catch (e) { console.warn(`[${PEER_LABEL}] npc mind: heard copy unreadable (${e.message})`); }
+}
 function saveMind(changed = true) {
   if (changed) myMind.ver = (myMind.ver || 0) + 1;
   try { fsSync.mkdirSync(path.dirname(MIND_FILE), { recursive: true }); fsSync.writeFileSync(MIND_FILE, JSON.stringify(myMind)); } catch (e) { console.warn(`[${PEER_LABEL}] npc mind: not saved (${e.message})`); }
@@ -11837,6 +11915,14 @@ async function mindTick() {
   if (myMind) noteUsedQuizzes();
   const job = mindNextJob(v);
   if (!job) return false;
+  if (job.kind === 'profile') {   // somebody may hold my mind already: ask first, write only when nobody answered
+    if (!mindSeekUntil) {
+      mindSeekUntil = Date.now() + MIND_SEEK_MS;
+      emitEnvelope({ type: 'evt_mind_seek', payload: { label: MIND_LABEL }, viaBus: true }).catch(() => {});
+      console.log(`[${PEER_LABEL}] npc mind: none of my own — asking the others for ${MIND_LABEL}'s mind first`);
+    }
+    if (Date.now() < mindSeekUntil) return false;
+  }
   const cfg = (await parleyLlmConfigs()).find(c => /^8B/.test(c.tag) && (parleyLlmRest.get(c.url) || 0) <= Date.now());
   if (!cfg || !(await slotsFree(cfg))) return false;   // the 8B is busy (or resting): later
   mindWriting = true;
@@ -11918,10 +12004,37 @@ const npcMinds = new Map(), heardMinds = new Map(), mindAskedAt = new Map(), min
 function receiveMind(env) {
   const m = parseMind(env.payload?.mind), label = homeLabel(String(env.payload?.label || ''));
   if (!m || !label) return;
-  const was = heardMinds.get(label);
+  if (MIND_ON && label === MIND_LABEL) { if (!myMind) adoptMind(m, env.actor_peer_id); return; }   // my own mind, from whoever kept it
+  const was = heardMinds.get(label) || heardMindFromDisk(label);
   if (was && was.ver > m.ver) return;
   heardMinds.set(label, m);
+  if (!was || was.ver !== m.ver) saveHeardMind(label, m);
   if (!was || was.ver !== m.ver) console.log(`[${PEER_LABEL}] npc mind: heard ${label}'s mind v${m.ver} (profile ${m.profile.by}, ${m.quizzes.length} quiz(zes), ${m.info.length} info, ${Object.keys(m.reactions).length} answers)`);
+}
+function heardMindFromDisk(label) {
+  try {
+    const f = path.join(MIND_HEARD_DIR, `${mindSafe(label)}.json`);
+    const m = fsSync.existsSync(f) ? parseMind(JSON.parse(fsSync.readFileSync(f, 'utf8'))) : null;
+    if (m) heardMinds.set(label, m);
+    return m;
+  } catch { return null; }
+}
+function saveHeardMind(label, m) {
+  try {
+    fsSync.mkdirSync(MIND_HEARD_DIR, { recursive: true });
+    const f = path.join(MIND_HEARD_DIR, `${mindSafe(label)}.json`), tmp = `${f}.${process.pid}.tmp`;
+    fsSync.writeFileSync(tmp, JSON.stringify(mindPublic(m))); fsSync.renameSync(tmp, f);
+  } catch (e) { console.warn(`[${PEER_LABEL}] npc mind: heard copy of ${label} not saved (${e.message})`); }
+}
+// An NPC (a new device runs it) asks who holds its mind: whoever has it answers, after a short random wait so that
+// not everybody answers at once (the asker takes the first, the rest are dropped by the version check).
+function answerMindSeek(env) {
+  const label = homeLabel(String(env.payload?.label || ''));
+  if (!label || env.actor_peer_id === PEER_ID_STRING) return;
+  const m = (MIND_ON && label === MIND_LABEL && myMind) ? myMind : (heardMinds.get(label) || heardMindFromDisk(label));
+  if (!m) return;
+  setTimeout(() => emitEnvelope({ type: 'evt_mind', payload: { for_peer: env.actor_peer_id, label, mind: mindPublic(m) }, viaBus: true }).catch(() => {}),
+    Math.floor(Math.random() * 3000)).unref?.();
 }
 function mindOf(c) {
   const label = homeLabel(unitLabelOf(c.p));
@@ -11932,7 +12045,7 @@ function mindOf(c) {
     m = { b, profile: profileFallback(b, hash32(`${MAP_SEED}:prof:${label}`) % 97), quizzes: [], info: [], reactions: {}, heard: false };
     npcMinds.set(label, m);
   }
-  const heard = heardMinds.get(label);
+  const heard = heardMinds.get(label) || heardMindFromDisk(label);
   if (heard) Object.assign(m, { profile: heard.profile, quizzes: heard.quizzes, info: heard.info, reactions: heard.reactions, ver: heard.ver, heard: true });
   if (IS_HUMAN && c.p.mind_n && String(c.p.mind_n) !== String(heard?.ver ?? '') && Date.now() - (mindAskedAt.get(label) || 0) > 15_000) {   // written, or changed since I heard it
     mindAskedAt.set(label, Date.now());
@@ -12473,10 +12586,11 @@ function ttInfo() {
   const classes = [...new Set([entity.classId, ...(NPC_DEF?.unit?.classes || [])].filter(Boolean))];
   const mix = roleMix({ actions, effects, skills, classes, breath: !!NPC_DEF?.unit?.breath, stats: entity.stats });
   const v = VILLAGE_ID ? villageById(MAP_SEED, VILLAGE_ID) : null, key = homeLabel(PEER_LABEL);
-  const b = v && GAMEMODELS ? npcBehaviour(MAP_SEED, v, key) : null;
+  const b = v ? npcBehaviour(MAP_SEED, v, key) : null;   // null without the catalog's behaviours (it checks)
   const race = NPC_DEF?.race || v?.race || '';
-  const facts = unitFacts({ seed: MAP_SEED, key, race, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[race]?.temper || '', creature: !!CREATURE_ID && !NPC_DEF, gender: NPC_DEF?.gender || myMind?.profile?.voice?.gender || '' });   // b1: the 8B profile's voice gender, when it has one
-  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, persona: b?.persona || null, life: entity.lifeMax, facts }), race, b, v };
+  const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !NPC_DEF;
+  const facts = unitFacts({ seed: MAP_SEED, key, race, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[race]?.temper || '', creature, gender: NPC_DEF?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
+  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female') }), race, b, v };
   return ttInfoCache;
 }
 // My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
@@ -12611,6 +12725,16 @@ function ttLook(sc, enemies, hero) {
   return null;
 }
 let ttScoutLogAt = -1;
+// out scouting or on the way back but no step planned yet (the order just came, a fight, a stall): the very waypoint
+// ttScoutPlan walks to — out: 8 hexes along its direction; back: the hero
+function ttHeadingNow() {
+  if (TT_OFF || !ttUnit()) return null;
+  const sc = ttS().scout;
+  if (!sc || !/^(out|back)$/.test(sc.st || '')) return null;
+  if (sc.st === 'out') return scoutGoal({ q: entity.tile.q, r: entity.tile.r }, sc.dir, 8);
+  const L = peersPublic.get(ttLeaderId());
+  return L && Number.isInteger(L.tile_q) ? { q: L.tile_q, r: L.tile_r } : null;
+}
 function ttScoutPlan(owner, enemies) {
   if (!ttUnit() || entity.life <= 0) return false;
   const S = ttS(), n = Number(ttJson(owner?.scout_json)[PEER_ID_STRING]) || 0, me = { q: entity.tile.q, r: entity.tile.r }, hero = { q: owner.tile_q, r: owner.tile_r };
@@ -14128,6 +14252,9 @@ function inboxApply(env) {
   if (env.type === 'evt_hand_request' && env.payload?.for_peer === PEER_ID_STRING) answerHandRequest(env);
   if (env.type === 'evt_mind_request' && env.payload?.for_peer === PEER_ID_STRING) answerMindRequest(env);   // 2026-12-07: an NPC's mind
   if (env.type === 'evt_mind' && env.payload?.for_peer === PEER_ID_STRING) receiveMind(env);
+  if (env.type === 'evt_mind_seek') answerMindSeek(env);   // 2026-12-07: who holds this NPC's mind? (results only, never a prompt)
+  if (env.type === 'evt_tr_seek') answerTrSeek(env);       // a spoken line in another language (tts-translate.mjs)
+  if (env.type === 'evt_tr') receiveTr(env);
   if (env.type === 'evt_mind_facts' && env.payload?.for_peer === PEER_ID_STRING) receiveMindFacts(env);
   if (env.type === 'evt_mind_used' && env.payload?.for_peer === PEER_ID_STRING) receiveMindUsed(env);
   if (env.type === 'evt_self_query') answerSelfQuery(env);   // S7 catch-up

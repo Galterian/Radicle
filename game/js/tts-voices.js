@@ -186,7 +186,7 @@ export function voicesFor(lang) {
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h >>> 0; };
 const roll = (key, salt, n) => fnv(`${key}:${salt}`) % n;
 const FEMALE = /\b(queen|princess|priestess|sorceress|enchantress|witch|huntress|matron|maiden|lady|mistress|siren|banshee|harpy|dryad|nymph|valkyrie|amazon|medusa|gorgon|succubus|nun|abbess|mother|sister|daughter|wife|widow|countess|duchess|empress|goddess|seeress|oracle)\b/i;
-const MALE = /\b(king|prince|lord|priest|monk|wizard|warlock|sorcerer|father|brother|son|duke|count|baron|emperor|god|master|chieftain|khan)\b/i;
+const MALE = /\b(king|prince|lord|priest|monk|wizard|warlock|sorcerer|sorceror|father|brother|son|duke|count|baron|emperor|god|master|chieftain|khan)\b/i;
 const BEAST = /\b(dog|wolf|hound|bear|boar|beast|golem|dragon|drake|wyrm|wyvern|serpent|spider|rat|bat|troll|ogre|giant|behemoth|basilisk|hydra|minotaur|gargoyle|elemental|horror|abomination|colossus|titan)\b/i;
 // sneaky (rogues, assassins, stalkers, spiders) → slower, lower, quieter; user 2026-12-07 "the sneaky rogue intimidating voice"
 const SNEAKY = /(assassin|stalker|shadow|spider|rogue|thief|cutpurse|spy|fence|blackguard|cultist|witch|night|shade)/i;
@@ -212,6 +212,24 @@ const TEMPER = { calm: [-1, -6], volatile: [2, 10], touchy: [3, 4] };   // GameM
 const TRAIT = [[/cold|grim|stern|dour|menacing|ruthless|sadistic|cruel/, -4, -6, -5], [/cheer|jovial|playful|merry|witty|bubbly/, 4, 5, 0], [/patient|wise|serene|gentle/, 0, -4, 0],
   [/nervous|anxious|eager|restless|greedy/, 2, 6, 0], [/proud|boastful|domineer|arrogant/, -2, -2, 5], [/cunning|sly|sneak|shrewd|scheming|devious|secretive|treacher|disloyal/, -3, -6, -15]];
 const clamp = (x, a, b) => Math.max(a, Math.min(b, Math.round(x)));
+// The personality must be HEARD (user 2026-12-07 on the phone: "always the standard female and male English voices,
+// no personality"): the tables above are relative; their sum is scaled by these before the seeded jitter.
+const PITCH_GAIN = 1.7, RATE_GAIN = 1.5;
+// A unit's gender from its name (the generator records none; user 2026-12-07: Hilda spoke as a man): a title first, then
+// the given name (the first word before a comma) — fantasy given names ending -a / -ia / -elle / -wen … read female,
+// a hard consonant male; anything else null (the caller seeds it).
+const F_END = /(a|ia|ie|ine|elle|ette|wen|wyn|lyn|ynn|ith|ra|ssa|is|ys|ah)$/i, M_END = /([bdgkmnrtvxz]|ck|th|on|or|ur|us|ar|in|im|ek|ik|ok)$/i;
+export function genderOfName(name, { creature = false } = {}) {   // creature: only a title counts ("Rakewalk Gargantuan" is no given name)
+  const n = String(name || '');
+  if (FEMALE.test(n)) return 'female';
+  if (MALE.test(n)) return 'male';
+  const first = (n.split(',')[0].trim().split(/\s+/)[0] || '').replace(/[^A-Za-z'-]/g, '');
+  if (creature && !n.includes(',')) return null;
+  if (first.length < 3 || /^(the|of|old|young|big|little)$/i.test(first)) return null;
+  if (F_END.test(first)) return 'female';
+  if (M_END.test(first)) return 'male';
+  return null;
+}
 /**
  * who = { key, lang, race, role, name, persona: {temper, traits[]}, life, hint: {gender, age, pitch, rate} }
  *  key   — stable per unit (dimension seed + home label): the same unit sounds the same on every device
@@ -221,8 +239,10 @@ export function voiceFor(who = {}) {
   const key = String(who.key || who.name || 'unit'), lang = normLang(who.lang), name = String(who.name || '');
   const role = String(who.role || ''), race = RACE[who.race] || [0, 0, []], h = who.hint || {};
   const beast = role === 'dragon' || BEAST.test(name), small = SMALL.test(name);
-  const gender = h.gender === 'female' || h.gender === 'male' ? h.gender
-    : FEMALE.test(name) ? 'female' : MALE.test(name) || beast ? 'male' : roll(key, 'g', 2) ? 'female' : 'male';
+  const byName = genderOfName(name, { creature: role === 'creature' || beast });
+  // the name wins over a seeded hint (a unit's name says who it is); the 8B's profile voice (hint.from8B) wins over both
+  const gender = (h.from8B && (h.gender === 'female' || h.gender === 'male')) ? h.gender
+    : byName || (h.gender === 'female' || h.gender === 'male' ? h.gender : beast ? 'male' : roll(key, 'g', 2) ? 'female' : 'male');
   let pitch = race[0], rate = race[1], volume = 0;
   const r = ROLE[role]; if (r) { pitch += r[0]; rate += r[1]; volume += r[2] || 0; }
   if (SNEAKY.test(name)) { pitch -= 3; rate -= 6; volume -= 15; }
@@ -234,6 +254,7 @@ export function voiceFor(who = {}) {
   if (h.age === 'old') { pitch -= 5; rate -= 10; } else if (h.age === 'young') { pitch += 5; rate += 5; }
   if (Number.isFinite(h.pitch)) pitch += h.pitch;
   if (Number.isFinite(h.rate)) rate += h.rate;
+  pitch *= PITCH_GAIN; rate *= RATE_GAIN;
   pitch += roll(key, 'p', 9) - 4; rate += roll(key, 'r', 9) - 4;   // two units with the same personality still differ a little
   // English: the race's accents first. Other languages: the language's own voices (a native accent beats variety —
   // bg / ja then differ by rate and pitch); a multilingual voice only when the language has none of that gender.

@@ -21,7 +21,13 @@ ok('the same unit → the same voice', JSON.stringify(voiceFor({ ...who, lang: '
 ok('Bulgarian → a native bg-BG voice', /^bg-BG-/.test(voiceFor({ ...who, lang: 'bg-BG' }).voice));
 ok('Japanese → a native ja-JP voice', /^ja-JP-/.test(voiceFor({ ...who, lang: 'ja-JP' }).voice));
 ok('Spanish (Spain) → an es-ES voice', /^es-ES-/.test(voiceFor({ ...who, lang: 'es-ES' }).voice));
-ok('the 8B hint decides the gender', voiceFor({ ...who, lang: 'en-US', hint: { gender: 'female' } }).gender === 'female' && voiceFor({ ...who, lang: 'en-US', hint: { gender: 'male' } }).gender === 'male');
+ok('the 8B hint decides the gender', voiceFor({ ...who, lang: 'en-US', hint: { gender: 'female', from8B: true } }).gender === 'female' && voiceFor({ ...who, lang: 'en-US', hint: { gender: 'male', from8B: true } }).gender === 'male');
+// 2026-12-07 on the phone: Hilda spoke as a man (a seeded hint beat her name)
+ok('the name beats a seeded hint: Hilda is a woman, Khazdun a man', voiceFor({ key: 'h', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Hilda, Wall Crossbow of Deepbarrow', hint: { gender: 'male' } }).gender === 'female'
+  && voiceFor({ key: 'k', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Khazdun, Gate Warden of Deepbarrow', hint: { gender: 'female' } }).gender === 'male');
+ok('a nameless creature keeps its seeded hint', voiceFor({ key: 'c', lang: 'en-US', role: 'creature', name: 'Rakewalk Gargantuan', hint: { gender: 'female' } }).gender === 'female');
+const dwarfGuard = voiceFor({ key: 'g', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Khazdun', persona: { temper: 'calm' } });
+ok('a dwarf guard is clearly lower and slower (heard, not subtle)', dwarfGuard.pitch <= -15 && dwarfGuard.rate <= -10, `(${dwarfGuard.pitch}Hz ${dwarfGuard.rate}%)`);
 const dragon = voiceFor({ key: 'd', lang: 'en-US', race: 'race_daemons', role: 'dragon', name: 'Fire Dragon' }), sprite = voiceFor({ key: 'd', lang: 'en-US', race: 'race_fey', role: 'villager', name: 'Faerie Sprite' });
 ok('a dragon is deeper and slower than a sprite', dragon.pitch < sprite.pitch && dragon.rate < sprite.rate, `(${dragon.pitch}Hz ${dragon.rate}% vs ${sprite.pitch}Hz ${sprite.rate}%)`);
 ok('rate and pitch stay within ±35', [dragon, sprite].every(v => Math.abs(v.rate) <= 35 && Math.abs(v.pitch) <= 35));

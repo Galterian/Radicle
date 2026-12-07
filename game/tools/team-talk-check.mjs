@@ -46,6 +46,8 @@ const cour = (p) => Array.from({ length: 30 }, (_, i) => unitFacts({ seed: 's', 
 eq('bold traits are never cowardly; timid traits never brave', [cour(brave).includes('cowardly'), cour(timid).includes('brave')], [false, false]);
 eq('both genders over keys; a creature may be neither', [new Set(Array.from({ length: 30 }, (_, i) => unitFacts({ seed: 's', key: `k${i}` }).gender)).size, Array.from({ length: 30 }, (_, i) => unitFacts({ seed: 's', key: `k${i}`, creature: true }).gender).includes('none')], [2, true]);
 eq('a stated gender wins', unitFacts({ seed: 's', key: 'k', gender: 'female' }).gender, 'female');
+eq('the name beats the seed (Hilda, Khazdun); a stated one beats the name', [unitFacts({ seed: 's', key: 'k1', name: 'Hilda, Brewer of Deepbarrow' }).gender, unitFacts({ seed: 's', key: 'k2', name: 'Khazdun, Guard of Deepbarrow' }).gender, unitFacts({ seed: 's', key: 'k1', name: 'Hilda', gender: 'male' }).gender], ['female', 'male', 'male']);
+eq('from8B rides on the hint only when asked', [!!voiceWho({ seed: 's', key: 'k', name: 'Hilda', from8B: true }).hint.from8B, !!voiceWho({ seed: 's', key: 'k', name: 'Hilda' }).hint.from8B], [true, false]);
 const who = (key, race, f) => voiceWho({ seed: 's', key, race, facts: f || unitFacts({ seed: 's', key, race }) });
 const vs = Array.from({ length: 60 }, (_, i) => voiceOf(who(`k${i}`, ['race_dwarves', 'race_orcs', 'race_high_elves', ''][i % 4])));
 eq('every voice is a neural voice and parses back', vs.every(v => voiceParse(voiceCsv(v)) && voiceParse(voiceCsv(v)).voice === v.voice), true);
