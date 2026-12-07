@@ -140,9 +140,9 @@ export const factsLine = (f) => `${f.gender === 'none' ? 'ageless thing' : f.gen
 // voiceWho = what a unit publishes (snapshot voice_who_json) so any device picks the same voice in any language: my
 // facts ride as the hint, so the voice is the gender and the age the unit itself says it is.
 // from8B: the gender came from the unit's 8B profile voice — then it beats the name in voiceFor
-export function voiceWho({ seed = '', key = '', race = '', role = '', name = '', persona = null, life = 0, facts, from8B = false, style = '' }) {
+export function voiceWho({ seed = '', key = '', race = '', role = '', name = '', unit = '', persona = null, life = 0, facts, from8B = false, style = '' }) {   // unit: the unit type (WBC3 look)
   const f = facts || unitFacts({ seed, key, race, persona, name, creature: role === 'creature' });
-  return { key: `${seed}:${key}`, race, role, name: String(name || '').slice(0, 60), persona: { temper: f.temper, traits: (persona?.traits || []).slice(0, 6) }, life: Number(life) || 0,
+  return { key: `${seed}:${key}`, race, role, name: String(name || '').slice(0, 60), ...(unit ? { unit: String(unit).slice(0, 40) } : {}), persona: { temper: f.temper, traits: (persona?.traits || []).slice(0, 6) }, life: Number(life) || 0,
     hint: { ...(f.gender === 'male' || f.gender === 'female' ? { gender: f.gender, ...(from8B ? { from8B: true } : {}) } : { pitch: -10, rate: -6 }), age: f.age_band, courage: f.courage, ...(style ? { style } : {}) } };
 }
 // → { voice, rate (%), pitch (Hz), gender } for a language (default English)

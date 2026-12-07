@@ -66,28 +66,38 @@ function sv(tag, attrs = {}, ...kids) {
   for (const c of kids.flat()) if (c !== null && c !== undefined) n.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
   return n;
 }
-// A > P > M > B > A on a diamond: an arrow from the winner to the loser, labelled with the edge's damage.
+// A > P > M > B > A on a diamond: an arrow from the winner to the loser, labelled with the edge's damage. The empty
+// actions sit outside it (user 2026-12-07 "I see no EP/EM in the scheme"): Empty Posture top right (Attack and Posture
+// hit it), Empty Move bottom left (Block hits it) — dashed, straight arrows.
+const CORE = new Set(['A', 'B', 'M', 'P']);
 function cycleDiagram(edges, hrefOfCode) {
-  const POS = { A: [160, 42], P: [278, 130], M: [160, 218], B: [42, 130] };
-  const NAME = { A: 'Attack', P: 'Posture', M: 'Move', B: 'Block' };
-  const R = 30;
-  const svg = sv('svg', { viewBox: '0 0 320 260', class: 'lp-cycle', role: 'img', 'aria-label': 'Who beats whom: ' + edges.map(e => `${NAME[e.actor]} beats ${NAME[e.defender]}`).join(', ') });
+  const POS = { A: [170, 48], P: [288, 136], M: [170, 224], B: [52, 136], EP: [300, 34], EM: [44, 236] };
+  const NAME = { A: 'Attack', P: 'Posture', M: 'Move', B: 'Block', EP: 'Empty Posture', EM: 'Empty Move' };
+  const LABEL = { ...NAME, EP: 'EP', EM: 'EM' };
+  const rOf = (c) => (CORE.has(c) ? 30 : 21);
+  const codes = Object.keys(POS).filter(c => CORE.has(c) || edges.some(e => e.actor === c || e.defender === c));
+  const svg = sv('svg', { viewBox: '0 0 340 270', class: 'lp-cycle', role: 'img', 'aria-label': 'Who beats whom: ' + edges.map(e => `${NAME[e.actor]} beats ${NAME[e.defender]}`).join(', ') });
   svg.appendChild(sv('defs', {}, sv('marker', { id: 'lp-head', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' },
     sv('path', { d: 'M0,0 L10,5 L0,10 z', class: 'lp-cycle-head' }))));
   for (const e of edges) {
+    if (!POS[e.actor] || !POS[e.defender]) continue;
     const [x1, y1] = POS[e.actor], [x2, y2] = POS[e.defender];
     const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
-    const mx = (x1 + x2) / 2 + uy * 24, my = (y1 + y2) / 2 - ux * 24;   // bowed outward (clockwise order)
-    const sx = x1 + ux * R, sy = y1 + uy * R, ex = x2 - ux * (R + 4), ey = y2 - uy * (R + 4);
-    svg.appendChild(sv('path', { d: `M${sx},${sy} Q${mx},${my} ${ex},${ey}`, class: 'lp-cycle-edge', 'marker-end': 'url(#lp-head)' }));
-    svg.appendChild(sv('text', { x: mx + uy * 10, y: my - ux * 10 + 4, class: 'lp-cycle-lbl', 'text-anchor': 'middle' }, `+${e.bonus}`));
+    const core = CORE.has(e.actor) && CORE.has(e.defender), bow = core ? 24 : 0;   // the cycle bows outward; empty edges run straight
+    const mx = (x1 + x2) / 2 + uy * bow, my = (y1 + y2) / 2 - ux * bow;
+    const sx = x1 + ux * rOf(e.actor), sy = y1 + uy * rOf(e.actor), ex = x2 - ux * (rOf(e.defender) + 4), ey = y2 - uy * (rOf(e.defender) + 4);
+    svg.appendChild(sv('path', { d: `M${sx},${sy} Q${mx},${my} ${ex},${ey}`, class: 'lp-cycle-edge' + (core ? '' : ' empty'), 'marker-end': 'url(#lp-head)' }));
+    const off = core ? 10 : 11;   // the label beside the arrow, on its outer side
+    svg.appendChild(sv('text', { x: mx + uy * off, y: my - ux * off + 4, class: 'lp-cycle-lbl', 'text-anchor': 'middle' }, `+${e.bonus}`));
   }
-  for (const [code, [x, y]] of Object.entries(POS)) {
-    const g = sv('g', { class: `lp-cycle-node act-${code}` }, sv('circle', { cx: x, cy: y, r: R }), sv('text', { x, y: y + 5, 'text-anchor': 'middle' }, NAME[code]));
+  for (const code of codes) {
+    const [x, y] = POS[code];
+    const g = sv('g', { class: `lp-cycle-node act-${code}` + (CORE.has(code) ? '' : ' empty') }, sv('circle', { cx: x, cy: y, r: rOf(code) }), sv('text', { x, y: y + 4.5, 'text-anchor': 'middle' }, LABEL[code]));
     const href = hrefOfCode(code);
     svg.appendChild(href ? sv('a', { href }, sv('title', {}, `${NAME[code]} — open the action card`), g) : g);
   }
-  svg.appendChild(sv('text', { x: 160, y: 134, class: 'lp-cycle-mid', 'text-anchor': 'middle' }, '↻ beats'));
+  svg.appendChild(sv('text', { x: 170, y: 140, class: 'lp-cycle-mid', 'text-anchor': 'middle' }, '↻ beats'));
+  if (codes.some(c => !CORE.has(c))) svg.appendChild(sv('text', { x: 336, y: 266, class: 'lp-cycle-note', 'text-anchor': 'end' }, 'EP / EM: read as the action they lose to (rule 6)'));
   return svg;
 }
 
@@ -153,7 +163,7 @@ export function battleLanding({ core, actions = [], rules = [], named = [], href
 
   // 3. who beats whom
   // an edge with a positive bonus = the actor wins (renderers.js rpsGrid reads it the same way)
-  const edges = (mm.edges || []).filter(e => ['A', 'B', 'M', 'P'].includes(e.actor) && ['A', 'B', 'M', 'P'].includes(e.defender) && Number(e.bonus_damage_to_actor) > 0)
+  const edges = (mm.edges || []).filter(e => ACT_CODES.has(e.actor) && ACT_CODES.has(e.defender) && Number(e.bonus_damage_to_actor) > 0)
     .map(e => ({ actor: e.actor, defender: e.defender, bonus: Number(e.bonus_damage_to_actor) }));
   const actionBox = (a) => {
     const ad = dataOf(a);
@@ -165,7 +175,7 @@ export function battleLanding({ core, actions = [], rules = [], named = [], href
         ad.can_cast_non_instant_effects ? pillTag('emits') : null) });
   };
   const cards = actions.filter(a => ACT_CODES.has(dataOf(a).code)), meta = actions.filter(a => !ACT_CODES.has(dataOf(a).code));
-  const beats = section('Who beats whom', 'The 4-cycle of the action cards. Click a circle or a card for its rules; the full grid is below.',
+  const beats = section('Who beats whom', 'The 4-cycle of the action cards, and the empty actions the winners still hit. Click a circle or a card for its rules; the full grid is below.',
     el('div', { class: 'lp-split' },
       edges.length ? el('div', { class: 'lp-cycle-wrap' }, cycleDiagram(edges, (c) => (actByCode.has(c) ? href(actByCode.get(c).id) : null))) : null,
       el('div', { class: 'lp-grid' }, cards.map(actionBox))),

@@ -187,12 +187,16 @@ const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h 
 const roll = (key, salt, n) => fnv(`${key}:${salt}`) % n;
 const FEMALE = /\b(queen|princess|priestess|sorceress|enchantress|witch|huntress|matron|maiden|lady|mistress|siren|banshee|harpy|dryad|nymph|valkyrie|amazon|medusa|gorgon|succubus|nun|abbess|mother|sister|daughter|wife|widow|countess|duchess|empress|goddess|seeress|oracle)\b/i;
 const MALE = /\b(king|prince|lord|priest|monk|wizard|warlock|sorcerer|sorceror|father|brother|son|duke|count|baron|emperor|god|master|chieftain|khan)\b/i;
-const BEAST = /\b(dog|wolf|hound|bear|boar|beast|golem|dragon|drake|wyrm|wyvern|serpent|spider|rat|bat|troll|ogre|giant|behemoth|basilisk|hydra|minotaur|gargoyle|elemental|horror|abomination|colossus|titan)\b/i;
+const BEAST = /\b(dog|wolf|hound|bear|boar|beast|golem|dragon|dragonliche|drake|wyrm|wyvern|serpent|spider|rat|bat|firebat|troll|ogre|giant|behemoth|basilisk|hydra|cryohydra|pyrohydra|minotaur|gargoyle|elemental|horror|abomination|colossus|titan|grond|elephant|nightmare|salamander|slime|spore|gazer|treant|oakman|ironbark|ghoul|zombie|husk|scarab|scorpion|ant|tyrannosaurus|triceratops|griffon|pterodactyl|gnoll|cyclops|yeti|reaper)\b/i;
+// engines (a WBC3 siege unit): no voice of their own — the crew's bark
+const SIEGE = /\b(ballista|catapult|battering ram|cannon|hellbore|firebomb|gobshooter)\b/i;
 // sneaky (rogues, assassins, stalkers, spiders) → slower, lower, quieter; user 2026-12-07 "the sneaky rogue intimidating voice"
 const SNEAKY = /(assassin|stalker|shadow|spider|rogue|thief|cutpurse|spy|fence|blackguard|cultist|witch|night|shade)/i;
 // child voices only for the small / young (en-US Ana, en-GB Maisie are children)
 const CHILD = new Set(['en-US-AnaNeural', 'en-GB-MaisieNeural']);
-const SMALL = /\b(imp|sprite|pixie|faerie|fairy|gnome|goblin|kobold|halfling|child|boy|girl|squire|apprentice|runner)\b/i;
+const SMALL = /\b(imp|sprite|pixie|faerie|fairy|gnome|goblin|kobold|halfling|child|boy|girl|squire|apprentice|runner|leprechaun|quasit|wisp|spriggan)\b/i;
+// a WBC3 race folder ('Dark Elves') → the GameModels race id ('race_dark_elves'); '' for the no-race groups
+export const raceKeyOf = (r) => (r && r !== 'none' ? `race_${String(r).toLowerCase().replace(/[^a-z]+/g, '_')}` : '');
 // race → [pitch Hz, rate %, the English accents it prefers]
 const RACE = {
   race_barbarians: [-8, 4, ['en-AU', 'en-NZ', 'en-GB']], race_dwarves: [-10, -2, ['en-GB', 'en-IE']], race_dark_dwarves: [-12, -4, ['en-GB', 'en-IE']],
@@ -259,10 +263,12 @@ const ST_TRAIT = [   // persona traits → style (GameModels' 16 personas), the 
   [/idealistic|naive|free-spirited|impulsive|eager/, 'young'],
 ];
 export function voiceStyle(who = {}) {
-  const h = who.hint || {}, name = String(who.name || ''), role = String(who.role || '');
+  const h = who.hint || {}, role = String(who.role || ''), unit = String(who.unit || ''), name = `${who.name || ''} ${unit}`.trim();   // the unit type (a WBC3 look: Troll) counts like the name
+  // a beast / an engine sounds like one whatever the 8B chose (user 2026-12-07: a Troll spoke with a beautiful voice)
+  if (role === 'dragon' || role === 'siege' || BEAST.test(name) || SIEGE.test(unit)) return 'beast';
   if (VOICE_STYLES.includes(h.style)) return h.style;   // the 8B's own choice for this personality
   const traits = (who.persona?.traits || []).join(' ').toLowerCase();
-  if (role === 'dragon' || role === 'siege' || BEAST.test(name)) return 'beast';
+  if (/succubus|siren/i.test(unit)) return 'sexy';
   if (role === 'creature') return SMALL.test(name) ? 'funny' : SNEAKY.test(name) ? 'sneaky' : Number(who.life) >= 7 ? 'beast' : 'angry';   // a monster: hostile by nature
   if (h.courage === 'cowardly') return 'coward';
   let st = (ST_TRAIT.find(([re]) => re.test(traits)) || [])[1] || '';
@@ -306,19 +312,22 @@ const CLICK = {
 };
 export const clickLine = (style, n = 0) => { const L = CLICK[style] || CLICK.plain; return L[((n % L.length) + L.length) % L.length]; };
 /**
- * who = { key, lang, race, role, name, persona: {temper, traits[]}, life, hint: {gender, age, pitch, rate, courage, style} }
+ * who = { key, lang, race, role, name, unit, persona: {temper, traits[]}, life, hint: {gender, age, pitch, rate, courage, style} }
+ *  unit  — the unit type (a WBC3 look's unit: 'Troll', 'Ice Maiden'): a beast, a small one, a title — like the name
  *  key   — stable per unit (dimension seed + home label): the same unit sounds the same on every device
  *  hint  — the unit's saved 8B personality voice (npc-mind profile `voice`), when there is one: its gender / age win
  */
 export function voiceFor(who = {}) {
-  const key = String(who.key || who.name || 'unit'), lang = normLang(who.lang), name = String(who.name || '');
+  const key = String(who.key || who.name || 'unit'), lang = normLang(who.lang), unit = String(who.unit || ''), name = `${who.name || ''} ${unit}`.trim();
   const role = String(who.role || ''), race = RACE[who.race] || [0, 0, []], h = who.hint || {};
-  const beast = role === 'dragon' || BEAST.test(name), small = SMALL.test(name);
-  const byName = genderOfName(name, { creature: role === 'creature' || beast });
+  const beast = role === 'dragon' || BEAST.test(name) || SIEGE.test(unit), small = SMALL.test(name);
+  // the unit type's title first ('Ice Maiden', 'Dwarf Lord'), then the given name
+  const byName = (FEMALE.test(unit) ? 'female' : MALE.test(unit) ? 'male' : null) || genderOfName(String(who.name || ''), { creature: role === 'creature' || beast });
   // the name wins over a seeded hint (a unit's name says who it is); the 8B's profile voice (hint.from8B) wins over both
   // a beast / an engine is no beauty: male and deep whatever a seed said (user 2026-12-07: a dragon spoke as a lady)
   const gender = (h.from8B && (h.gender === 'female' || h.gender === 'male')) ? h.gender
-    : byName || (beast || role === 'siege' || role === 'creature' ? 'male' : h.gender === 'female' || h.gender === 'male' ? h.gender : roll(key, 'g', 2) ? 'female' : 'male');
+    : beast && !FEMALE.test(name) ? 'male'   // a beast is no beauty, whatever its given name says (Kerstel the Troll)
+    : byName || (role === 'siege' || role === 'creature' ? 'male' : h.gender === 'female' || h.gender === 'male' ? h.gender : roll(key, 'g', 2) ? 'female' : 'male');
   const style = voiceStyle({ ...who, gender }), S = STYLE[style];
   let pitch = race[0], rate = race[1], volume = 0;
   const r = ROLE[role]; if (r) { pitch += r[0]; rate += r[1]; volume += r[2] || 0; }

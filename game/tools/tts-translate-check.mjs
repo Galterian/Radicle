@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createTranslator, trKey, parseTrRecord, needsTranslation } from '../tts-translate.mjs';
-import { voiceFor, voicesFor, ttsLanguages, normLang } from '../js/tts-voices.js';
+import { voiceFor, voicesFor, ttsLanguages, normLang, raceKeyOf } from '../js/tts-voices.js';
 import { parseProfile } from '../npc-mind.mjs';
 
 let fails = 0;
@@ -36,6 +36,15 @@ ok('a dwarf guard is clearly lower and slower (heard, not subtle)', dwarfGuard.p
 const dragon = voiceFor({ key: 'd', lang: 'en-US', race: 'race_daemons', role: 'dragon', name: 'Fire Dragon' }), sprite = voiceFor({ key: 'd', lang: 'en-US', race: 'race_fey', role: 'villager', name: 'Faerie Sprite' });
 ok('a dragon is deeper and slower than a sprite', dragon.pitch < sprite.pitch && dragon.rate < sprite.rate, `(${dragon.pitch}Hz ${dragon.rate}% vs ${sprite.pitch}Hz ${sprite.rate}%)`);
 ok('rate and pitch stay within ±35', [dragon, sprite].every(v => Math.abs(v.rate) <= 35 && Math.abs(v.pitch) <= 35));
+// the unit type (a WBC3 look) counts like the name (user 2026-12-07: "my Troll unit sounds with a beautiful voice")
+const troll = (h) => voiceFor({ key: 'kerstel', lang: 'en-US', race: 'race_orcs', name: 'Kerstel', unit: 'Troll', hint: h });
+ok('a Troll named Kerstel: male beast, even with a female seed or an 8B style', troll({ gender: 'female' }).gender === 'male' && troll({ gender: 'female' }).style === 'beast'
+  && troll({ style: 'sexy' }).style === 'beast' && troll({}).pitch <= -35, JSON.stringify(troll({ gender: 'female' })));
+ok('unit titles: an Ice Maiden is a woman, a Dwarf Lord a man, a Catapult a beast, a Pixie small and high',
+  voiceFor({ key: 'm', lang: 'en-US', name: 'Torvald', unit: 'Ice Maiden' }).gender === 'female' && voiceFor({ key: 'l', lang: 'en-US', name: 'Asa', unit: 'Dwarf Lord' }).gender === 'male'
+  && voiceFor({ key: 'c', lang: 'en-US', name: 'Old Bess', unit: 'Catapult' }).style === 'beast' && voiceFor({ key: 'p', lang: 'en-US', name: 'Lin', unit: 'Pixie' }).pitch > 0);
+ok('a Spider Priestess stays a woman', voiceFor({ key: 's', lang: 'en-US', name: 'Vel', unit: 'Spider Priestess', hint: { gender: 'male' } }).gender === 'female');
+ok('WBC3 race folder → race id', raceKeyOf('Dark Elves') === 'race_dark_elves' && raceKeyOf('none') === '' && raceKeyOf('') === '');
 ok('bg voices: own voices first, then the multilingual ones', voicesFor('bg')[0].name.startsWith('bg-BG-') && voicesFor('bg').some(v => v.multilingual));
 
 // ---- npc-mind voice hint

@@ -104,7 +104,8 @@ import { rollDice, placeStatBonusToken, placeBestStatToken, rule24Order, TILE_TO
 import { relicUses, relicState, whyNot as relicWhyNot, relicSides, relicOutcomes, relicEditId, relicOf, relicVsOk, relicTokenElem, ridersCsv, ridersOf, limitsCsv, limitsOf, useOf as relicUseOf, limitSwap, killerOf as relicKillerOf } from './relics.mjs';   // City-Heart Relics (2026-12-07)
 import { ROLES, ROLE_NAME, ROLE_ASK, ROLE_DOES, FORMATION_NEAR, SCOUT_SIGHT, SCOUT_MAX, SCOUT_TURNS, SCOUT_SKIP_NEAR, MISSION_TOKEN, MISSION_BONUS_TURNS, MISSION_MAX, MISSION_NEAR, roleMix, mixCsv, mixOf, roleLine, unitFacts, voiceWho, voiceOf, missionPick, missionDone, missionText, bestStat, formationSpot, spikerPrey, scoutDir, scoutGoal, reportText, TT_SYSTEM, ttPrompt, ttSchema, parseTT, ttFallback } from './team-talk.mjs';   // team dialogues (2026-12-07)
 import { ttsCached, ttsPrune, speakable } from './tts.mjs';   // edge-tts for the balloons (2026-12-07)
-import { langBase, voiceText, clickLine } from './js/tts-voices.js';   // b1: the voices of every language
+import { langBase, voiceText, clickLine, raceKeyOf } from './js/tts-voices.js';
+import { parseWbc3Ref } from './js/wbc3.js';   // a look ref → its unit type (the voice)   // b1: the voices of every language
 import { EFFECT_BOT } from './effects.mjs';
 import { effectKind } from './monster-deck.mjs';
 import { effectResultsOf, plannedLossResults, naturalResults } from './effect-results.mjs';
@@ -12617,7 +12618,8 @@ function ttInfo() {
   const race = NPC_DEF?.race || v?.race || '';
   const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !NPC_DEF;
   const facts = unitFacts({ seed: MAP_SEED, key, race, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[race]?.temper || '', creature, gender: NPC_DEF?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
-  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
+  const look = parseWbc3Ref(myLookId());   // my unit type (a WBC3 look: 'wbc3:Orcs/Troll') — the voice hears it (user 2026-12-07)
+  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || raceKeyOf(look?.race), role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look?.unit || '', persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
   return ttInfoCache;
 }
 // My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
@@ -12979,10 +12981,11 @@ const TTS_DIR = path.join(profileDir(), 'tts-cache'), TTS_CAP_BYTES = 10 * 1024 
 let ttsWarned = false, ttsTranslateMod, ttsClickN = 0;
 // the speaker's voice in that language: its published who (voice_who_json), else one seeded by its id
 function ttsVoiceFor(id, lang = '') {
-  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN ? '' : JSON.stringify(ttInfo().who), name: entity.name } : peersPublic.get(id);
+  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN ? '' : JSON.stringify(ttInfo().who), name: entity.name, life_max: entity.lifeMax, resources_id: myLookId() } : peersPublic.get(id);
   let who = null;
   try { who = p?.voice_who_json ? JSON.parse(p.voice_who_json) : null; } catch {}
-  return voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0 }, lang || undefined);
+  const look = parseWbc3Ref(p?.resources_id);   // a hero publishes no who: its look still says what it is (a Troll)
+  return voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: raceKeyOf(look?.race), unit: look?.unit || '' }, lang || undefined);
 }
 async function ttsServe(req, res) {
   const u = new URL(req.url, 'http://x'), id = String(u.searchParams.get('id') || ''), text = String(u.searchParams.get('text') || '').slice(0, 500), lang = String(u.searchParams.get('lang') || '');
