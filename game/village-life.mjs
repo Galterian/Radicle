@@ -224,7 +224,7 @@ export function archiveItems(archive, creatureTags = () => []) {
     : c?.kind === 'creature' ? { kind: 'creature', id: c.creature_id, tags: creatureTags(c.creature_id) } : null).filter(x => x && x.id);
 }
 export const rewardWords = (r, nameOf = (id) => id) => r.kind === 'reputation' ? `our trust in you grows by ${r.value}%` : r.kind === 'allies' ? `${r.count} of us will follow you`
-  : r.kind === 'effect' || r.kind === 'skill' ? `take this ${nameOf(r.id)}` : r.kind === 'enter' ? 'our gates are open to you' : '';
+  : r.kind === 'effect' || r.kind === 'skill' ? `take this ${nameOf(r.id)}` : r.kind === 'enter' ? 'our gates are open to you' : r.kind === 'epic' ? 'an epic 🌟 item from our Smith' : '';
 
 // A wild monster: a creature with no owner and no village.
 export const isWildMonsterSnap = (p) => !!p?.creature_id && !p.owner_peer_id && !p.npc_id && p.alliance === 'npc_b';

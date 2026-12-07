@@ -114,7 +114,8 @@ export const quizPeriod = (turn) => Math.floor((Number(turn) || 0) / MIND.quiz_e
 const cap = (s) => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
 // Without the 8B: Q1 from the race model (what it values / fears), Q2 an interview question answered by the team's
 // pattern (its first priority) — the wrong answers from other races' models. `others`: the other race models.
-export function quizFallback(b, others, seedStr) {
+// `otherWays`: other villages' patterns — Q2's wrong answers are their first priorities (the same kind of phrase).
+export function quizFallback(b, others, seedStr, otherWays = []) {
   const rnd = seeded(seedStr), R = b?.race || {}, P = b?.pattern || {};
   const pool = (k) => others.flatMap(o => o?.[k] || []).filter(Boolean);
   const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -129,7 +130,8 @@ export function quizFallback(b, others, seedStr) {
   const q1 = useFear ? build(`🧩 A legend of ${theme}. What do we fear most?`, pick(R.fears, Math.floor(rnd() * 97)), pool('fears'))
     : build(`🧩 A legend of ${theme}. What do we hold dearest?`, pick(R.values || [], Math.floor(rnd() * 97)) || 'honour', pool('values'));
   const iq = pick(R.interview || [], Math.floor(rnd() * 97)) || 'A stranger asks for help. What do you do?';
-  const q2 = build(`🎭 ${iq}`, `I do it for ${P.priorities?.[0] || 'my people'}.`, others.flatMap(o => (o?.values || []).map(v => `I do it for ${v}.`)));
+  const ways = otherWays.map(o => o?.priorities?.[0]).filter(w => w && w !== P.priorities?.[0]);
+  const q2 = build(`🎭 ${iq}`, `${cap(P.priorities?.[0] || 'stand by my people')}.`, ways.length >= 3 ? ways.map(w => `${cap(w)}.`) : others.flatMap(o => (o?.values || []).map(v => `For ${v}.`)));
   return { questions: [q1, q2], by: 'rules' };
 }
 export const QUIZ_SYSTEM = 'You write short quizzes for NPCs of a fantasy hex-map game. Answer with JSON only. Plain words; one fitting emoji per question.';

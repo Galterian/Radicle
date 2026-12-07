@@ -63,10 +63,12 @@ eq('an intel edit moves the two villages (diplomacyLedger)', villageRelation(vv,
 eq('once per pair per 50 turns', [intelEditId('a|b', 'a', 120), intelEditId('a|b', 'a', 149), intelEditId('a|b', 'a', 150)], ['vintel:a|b:a:2', 'vintel:a|b:a:2', 'vintel:a|b:a:3']);
 // ---- quizzes
 const others = Object.entries(cat.behaviours.races).filter(([r]) => r !== 'race_orcs').map(([, m]) => m);
-const Q = quizFallback(B, others, 's:quiz');
+const ways = Object.entries(cat.behaviours.patterns).filter(([r]) => r !== 'race_orcs').flatMap(([, l]) => l);
+const Q = quizFallback(B, others, 's:quiz', ways);
+eq("Q2: the pattern's first priority, the wrong ones other villages' (no \"I do it for …\")", [Q.questions[1].answers[Q.questions[1].correct - 1], Q.questions[1].answers.every(a => !/^I do it for/.test(a))], [`${B.pattern.priorities[0].charAt(0).toUpperCase()}${B.pattern.priorities[0].slice(1)}.`, true]);
 eq('fallback quiz: 2 questions × 4 answers, one right, emoji marked', [Q.questions.length, Q.questions.every(q => q.answers.length === 4 && new Set(q.answers).size === 4 && q.correct >= 1 && q.correct <= 4), /🧩/.test(Q.questions[0].q), /🎭/.test(Q.questions[1].q)], [2, true, true, true]);
 eq('Q1 right answer is from the race model', [...B.race.values, ...B.race.fears].map(x => x.toLowerCase()).includes(Q.questions[0].answers[Q.questions[0].correct - 1].toLowerCase()), true);
-eq('the same seed, the same quiz', JSON.stringify(quizFallback(B, others, 's:quiz')) === JSON.stringify(Q), true);
+eq('the same seed, the same quiz', JSON.stringify(quizFallback(B, others, 's:quiz', ways)) === JSON.stringify(Q), true);
 const c1 = Q.questions[0].correct, c2 = Q.questions[1].correct, w = (c) => (c % 4) + 1;
 eq('all-or-nothing: +5 / 0 / −5', [quizScore(Q, [c1, c2]), quizScore(Q, [c1, w(c2)]), quizScore(Q, [w(c1), c2]), quizScore(Q, [w(c1), w(c2)])], [5, 0, 0, -5]);
 eq('an 8B quiz parses only when whole', [!!parseQuiz({ questions: Q.questions }), parseQuiz({ questions: [Q.questions[0]] }), parseQuiz({ questions: [Q.questions[0], { ...Q.questions[1], correct: 7 }] })], [true, null, null]);

@@ -26,9 +26,20 @@ export const STEAL_N = 5;            // Sunder block and the Steal perk take 5 c
 export const KATANA_CRIT_AT = 3;     // the 3rd successful Attack deals 2
 export const KATANA_BREAK_AT = 3;    // 3 successful enemy blocks break it
 export const CHASE_RANGE = 3;        // "chasing" = moved toward you in the last action, within 3
+// Epic items (user 2026-12-06, an epic quest's reward): `ep: 1` on the item, `x` its extra. At most EPIC_MAX charges, and
+// every charge it gets later (a chest, the Smith, a Steal / Sunder) counts half (rounded up). Its number is doubled —
+// Bow / Spears +2 range, Katana a critical every 2nd hit, Steal / Sunder 10, Sprint 3 hexes, Heavy armour / Shield stop
+// the first 2 hits a turn; the on/off items keep their rule. The extra: 'reach' (+1 range on the Attack, weapons only)
+// or 'first' (+1 on the unit's first combat hit that deals damage each turn, while the item holds charges).
+export const EPIC_MAX = 10;
+export const EPIC_EXTRAS = ['reach', 'first'];
+export const epicHalf = (n) => Math.ceil(Math.max(0, Number(n) || 0) / 2);
+export const stealN = (it) => (it?.ep ? 2 * STEAL_N : STEAL_N);
+export const sprintSteps = (it) => (it?.ep ? 3 : 2);
+export const stopsPerTurn = (it) => (it?.ep ? 2 : 1);
 
 const int = (x, d = 0) => (Number.isInteger(x) ? x : d);
-export function emptyCharges() { return { s: {}, ha: -1, sh: -1, sp: -1, hn: -1, mt: -1, mn: 0, sd: '' }; }
+export function emptyCharges() { return { s: {}, ha: -1, sh: -1, sp: -1, hn: -1, mt: -1, mn: 0, sd: '', fx: -1, hac: 0, shc: 0 }; }
 export function parseCharges(str) {
   let o = null;
   if (str && typeof str === 'object') o = str;
@@ -38,9 +49,11 @@ export function parseCharges(str) {
   for (const cat of CHARGE_CATEGORIES) {
     const it = o.s?.[cat];
     if (!it || typeof it !== 'object' || CHARGE_KINDS[it.kind] !== cat) continue;
-    st.s[cat] = { id: String(it.id || ''), kind: it.kind, n: Math.max(0, int(it.n)), max: Math.max(1, int(it.max, CHARGE_MAX)), ...(it.hits ? { hits: int(it.hits) } : {}), ...(it.blk ? { blk: int(it.blk) } : {}), ...(it.broken ? { broken: 1 } : {}) };
+    st.s[cat] = { id: String(it.id || ''), kind: it.kind, n: Math.max(0, int(it.n)), max: Math.max(1, int(it.max, CHARGE_MAX)), ...(it.hits ? { hits: int(it.hits) } : {}), ...(it.blk ? { blk: int(it.blk) } : {}), ...(it.broken ? { broken: 1 } : {}),
+      ...(it.ep ? { ep: 1, max: Math.min(EPIC_MAX, Math.max(1, int(it.max, EPIC_MAX))), ...(EPIC_EXTRAS.includes(it.x) ? { x: it.x } : {}) } : {}) };
   }
-  for (const k of ['ha', 'sh', 'sp', 'hn', 'mt']) st[k] = int(o[k], -1);
+  for (const k of ['ha', 'sh', 'sp', 'hn', 'mt', 'fx']) st[k] = int(o[k], -1);
+  st.hac = Math.max(0, int(o.hac)); st.shc = Math.max(0, int(o.shc));   // stops this turn (an epic armour stops 2)
   st.mn = Math.max(0, int(o.mn));
   st.sd = typeof o.sd === 'string' ? o.sd : '';
   return st;
@@ -48,7 +61,7 @@ export function parseCharges(str) {
 // The snapshot string: '' while nothing is charged (no slot, nothing broken).
 export function chargesJson(st) {
   if (!st || !Object.keys(st.s || {}).length) return '';
-  return JSON.stringify({ s: st.s, ha: st.ha, sh: st.sh, sp: st.sp, hn: st.hn, mt: st.mt, mn: st.mn, sd: st.sd });
+  return JSON.stringify({ s: st.s, ha: st.ha, sh: st.sh, sp: st.sp, hn: st.hn, mt: st.mt, mn: st.mn, sd: st.sd, ...(st.fx >= 0 ? { fx: st.fx } : {}), ...(st.hac ? { hac: st.hac } : {}), ...(st.shc ? { shc: st.shc } : {}) });
 }
 // The item charged in a slot (n > 0), else null.
 export const itemIn = (st, cat) => { const it = st?.s?.[cat]; return it && it.n > 0 ? it : null; };
@@ -170,7 +183,7 @@ export function legalPick(wanted, avail, banned) {
 export const usedItem = (st, declared) => { const cat = spendSlotOf(declared); return cat ? itemIn(st, cat) : null; };
 
 // Katana: the attack that would be the 3rd successful one deals 2.
-export const katanaCrit = (it) => !!it && it.kind === 'katana' && int(it.hits) >= KATANA_CRIT_AT - 1;
+export const katanaCrit = (it) => !!it && it.kind === 'katana' && int(it.hits) >= (it.ep ? 2 : KATANA_CRIT_AT) - 1;   // epic: every 2nd
 // Which slot a Steal takes from (user ruling 2026-11-30): a RANDOM one of the victim's charged categories (weapon,
 // equipment, special, perk — a broken or empty slot is not charged), picked from a seeded hash (`sha(salt)`, the
 // action's reveal salt) so every peer picks the same; null when nothing is charged.
@@ -186,10 +199,10 @@ export function stealSlot(st, sha, salt) {
 export function stealTarget(thiefSt, cat, victimItem) {
   const mine = itemIn(thiefSt, cat);
   if (mine && mine.n > 0) return { id: mine.id, kind: mine.kind, max: mine.max || CHARGE_MAX, own: true };
-  return { id: victimItem.id, kind: victimItem.kind, max: victimItem.max || CHARGE_MAX, own: false };
+  return { id: victimItem.id, kind: victimItem.kind, max: victimItem.ep ? CHARGE_MAX : victimItem.max || CHARGE_MAX, own: false };   // an epic item stolen is a plain one
 }
 // How many of `n` given charges land (the item's cap): `cur` = the thief's item now (or null).
-export const stealLands = (cur, n, max) => Math.max(0, Math.min(int(n), (max || CHARGE_MAX) - (cur && cur.n > 0 ? int(cur.n) : 0)));
+export const stealLands = (cur, n, max) => Math.max(0, Math.min(cur?.ep && cur.n > 0 ? epicHalf(n) : int(n), (max || CHARGE_MAX) - (cur && cur.n > 0 ? int(cur.n) : 0)));   // onto an epic: half
 
 // Hex helpers (axial).
 const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
@@ -242,12 +255,15 @@ export function applyCharges(st0, recs, { turn, action } = {}) {
         const cur = st.s[r.cat];
         if (cur && cur.n > 0 && cur.id !== r.id) break;
         const max = Math.max(1, int(r.max, CHARGE_MAX));
-        if (cur && cur.id === r.id && cur.n > 0) cur.n = Math.min(max, cur.n + int(r.n));
+        if (cur && cur.id === r.id && cur.n > 0) cur.n = Math.min(cur.ep ? cur.max : max, cur.n + (cur.ep ? epicHalf(r.n) : int(r.n)));
         else st.s[r.cat] = { id: r.id, kind: r.kind, n: Math.min(max, int(r.n)), max };
         notes.push(`+${r.n} ${r.kind.replace(/_/g, ' ')} charge(s)`);
         break;
       }
-      case 'flag': if (['ha', 'sh', 'sp'].includes(r.k)) st[r.k] = int(r.v, turn); break;
+      case 'flag':
+        if (r.k === 'ha' || r.k === 'sh') { const v = int(r.v, turn), c = `${r.k}c`; st[c] = st[r.k] === v ? st[c] + 1 : 1; st[r.k] = v; }
+        else if (['sp', 'fx'].includes(r.k)) st[r.k] = int(r.v, turn);
+        break;
       case 'hn': st.hn = int(r.v, (action ?? 0) + 1); break;
       case 'move': if (st.mt !== turn) { st.mt = turn; st.mn = 0; } st.mn += 1; break;
       case 'sd': st.sd = String(r.v || ''); break;
@@ -263,9 +279,26 @@ export function buyCharge(st0, def) {
   const cat = CHARGE_KINDS[def.kind];
   if (!cat || cat !== def.category) return st;
   const max = Math.max(1, Math.min(CHARGE_MAX, int(def.charges, CHARGE_MAX)));
+  const cur = st.s[cat];
+  if (cur?.ep && cur.id === def.id && !cur.broken) { cur.n = Math.min(cur.max, cur.n + epicHalf(max)); return st; }   // an epic item: half, up to 10
   st.s[cat] = { id: def.id, kind: def.kind, n: max, max };
   return st;
 }
+// An epic quest's reward: the item as an epic one, EPIC_MAX charges, its extra (weapons: seeded 'reach' | 'first').
+export function epicExtra(def, seed, sha) {
+  return def?.category === 'weapon' ? EPIC_EXTRAS[parseInt(sha(`epic:${seed}`).slice(0, 8), 16) % EPIC_EXTRAS.length] : 'first';
+}
+export function giveEpic(st0, def, x) {
+  const st = parseCharges(st0);
+  const cat = CHARGE_KINDS[def?.kind];
+  if (!cat || cat !== def.category) return st;
+  st.s[cat] = { id: def.id, kind: def.kind, n: EPIC_MAX, max: EPIC_MAX, ep: 1, ...(EPIC_EXTRAS.includes(x) ? { x } : {}) };
+  return st;
+}
+// The words of an epic item (the hand, the Smith, the notices).
+export const EPIC_WORDS = { bow: '+2 range on your Attack', spears: 'reach 1–3 hexes (+2 range)', katana: 'every 2nd successful Attack is a critical (2)', steal: 'steals 10 charges',
+  sunder: 'a successful Block steals 10 weapon charges', sprint: 'your Move goes 3 hexes', heavy_armour: 'the first 2 combat hits each turn are stopped', shield: 'the first 2 ranged hits each turn are stopped' };
+export const EXTRA_WORDS = { reach: '+1 range on your Attack', first: '+1 damage on your first hit each turn' };
 
 // Loot (user 2026-12-05): a small world feature I trash (step onto: a chest of the road, Ruins, a Grove …) holds charges
 // one time in two — 1 (25 %), 2 (50 %) or 3 (25 %) of a random item — seeded by the map and the feature, so the same for
@@ -291,7 +324,7 @@ export function lootCharge(st0, def, n) {
   const cur = st.s[cat] || null;
   const live = cur && !cur.broken && cur.n > 0 ? cur : null;
   if (live && live.id === def.id) {
-    const got = Math.max(0, Math.min(int(n), (live.max || max) - live.n));
+    const got = Math.max(0, Math.min(live.ep ? epicHalf(n) : int(n), (live.max || max) - live.n));   // onto an epic: half
     st.s[cat] = { ...live, n: live.n + got };
     return { st, result: 'stacked', got, had: live };
   }
@@ -301,15 +334,21 @@ export function lootCharge(st0, def, n) {
 }
 
 // Small pure pieces the resolver uses (kept here so tools/charges-check.mjs tests exactly what runs).
-export const reachBonus = (kind) => (kind === 'bow' || kind === 'spears' ? 1 : 0);   // +1 range, stacks with Ranged Weapon
+// +1 range (epic +2), stacks with Ranged Weapon; an epic weapon's 'reach' extra +1 more. `k`: the kind or the item.
+export const reachBonus = (k) => { const it = k && typeof k === 'object' ? k : { kind: k }; return (it.kind === 'bow' || it.kind === 'spears' ? (it.ep ? 2 : 1) : 0) + (it.ep && it.x === 'reach' ? 1 : 0); };
 // Which passive item stops this combat hit: Heavy armour the first of the turn (any kind), else the Shield the first
 // ranged one of the turn. `used`: what already stopped a hit of this unit in this action ('ha' / 'sh').
+// An epic one stops the first 2 a turn. `used`: a Set (one stop this action) or a Map key → stops this action.
 export function defendStop(st, { ranged, turn, used = new Set() }) {
-  const has = (k) => Object.values(st.s).some(it => it.n > 0 && it.kind === k);
-  if (has('heavy_armour') && st.ha !== turn && !used.has('ha')) return 'ha';
-  if (ranged && has('shield') && st.sh !== turn && !used.has('sh')) return 'sh';
+  const item = (k) => Object.values(st.s).find(it => it.n > 0 && it.kind === k);
+  const n = (k) => (st[k] === turn ? (st[`${k}c`] || 1) : 0) + (used instanceof Map ? (used.get(k) || 0) : used.has(k) ? 1 : 0);
+  const ha = item('heavy_armour'), sh = item('shield');
+  if (ha && n('ha') < stopsPerTurn(ha)) return 'ha';
+  if (ranged && sh && n('sh') < stopsPerTurn(sh)) return 'sh';
   return null;
 }
+// The 'first' extra: an epic item holding charges whose +1 is not used this turn (st.fx = the turn it was).
+export const firstHitBonus = (st, turn) => (st.fx !== turn && Object.values(st.s).some(it => it.ep && it.x === 'first' && it.n > 0) ? 1 : 0);
 export const parryHeal = (room, dmg) => (room > 0 && dmg > 0 ? Math.min(room, dmg) : 0);
 // Great Axe: every living unit within 1 of the swinger (ids sorted) — enemies, allies and neutrals alike.
 export const axeTargets = (me, units) => units.filter(u => u.id !== me.id && u.life > 0 && hexDist(u, me) <= 1).map(u => u.id).sort();

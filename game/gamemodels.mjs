@@ -72,7 +72,7 @@ export const BUILDING_ROLES = ['centre', 'keep', 'producer', 'temple', 'shop', '
 // What a hired builder's building does (npc.builds[].power → js/building-bonus.js, for a hero standing on it).
 export const BUILD_POWERS = ['stance', 'mend', 'draw', 'explore'];
 export const STATS = ['vitality', 'world', 'matter', 'will'];
-export const REWARDS = ['reputation', 'allies', 'effect', 'skill', 'enter', 'sabotage'];   // sabotage (2026-11-25): the diplomat's price paid — led to a village it spies there (−5 % between the two)
+export const REWARDS = ['reputation', 'allies', 'effect', 'skill', 'enter', 'sabotage', 'epic'];   // epic (2026-12-06): an epic Smith item (charges.mjs giveEpic)   // sabotage (2026-11-25): the diplomat's price paid — led to a village it spies there (−5 % between the two)
 // talk topic ids the engine gives by role (peer.mjs talkTopics) — an NPC's own `talk` may not reuse them
 export const TALK_RESERVED = ['who', 'news', 'danger', 'villages', 'enter', 'standing', 'magic', 'arms', 'hire', 'wares', 'bye', 'raid_join', 'raid_how', 'raid_ally', 'seek', 'charges'];   // charges: the Smith's charge menu (2026-11-29)   // seek: the hired trap seeker's "Search for traps in front of us" (2026-11-29)   // raid_*: the GateKeeper's raid, the diplomat's allies (2026-11-29)
 // A village's raid (2026-11-29, js village-raid.mjs RAID): integer knobs and the party's roles, the leader first.
@@ -290,7 +290,7 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if (!m.race[q.race]) e(id, `unknown race ${q.race}`);
     if (typeof q.need_text !== 'string' || !q.need_text) e(id, 'need_text needed');
     if (questMet(q, { archive: [] })) e(id, 'need already holds with an empty archive');
-    for (const v of varsOf(q.need)) if (!['player.archive', 'kind', 'id', 'tags', ''].includes(v)) e(id, `need reads "${v}" — use player.archive items { kind, id, tags }`);
+    for (const v of varsOf(q.need)) if (!['player.archive', 'player.deeds', 'kind', 'id', 'tags', ''].includes(v)) e(id, `need reads "${v}" — use player.archive items { kind, id, tags } or player.deeds { kind: slay | clean }`);
     for (const r of q.rewards || []) {
       if (!REWARDS.includes(r.kind)) e(id, `reward kind "${r.kind}" not in ${REWARDS.join('|')}`);
       if (r.kind === 'allies') for (const u of r.units || []) if (!m.npc[u]) e(id, `allies: unknown npc ${u}`);

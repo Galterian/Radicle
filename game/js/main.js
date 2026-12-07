@@ -2514,7 +2514,7 @@ function villageCardText(o, broken) {
   }
   return lines.join('\n');
 }
-const rewardText = (r) => r.kind === 'reputation' ? `+${r.value}% relationship` : r.kind === 'allies' ? `${r.count} villager${r.count === 1 ? '' : 's'} join${r.count === 1 ? 's' : ''} you`
+const rewardText = (r) => r.kind === 'epic' ? '🌟 an epic Smith item' : r.kind === 'reputation' ? `+${r.value}% relationship` : r.kind === 'allies' ? `${r.count} villager${r.count === 1 ? '' : 's'} join${r.count === 1 ? 's' : ''} you`
   : r.kind === 'effect' ? `the ${elementlessName(r.id)} effect` : r.kind === 'skill' ? `the ${elementlessName(r.id)} skill` : r.kind === 'enter' ? 'the gates open' : r.kind;
 const elementlessName = (id) => String(id || '').replace(/^(effect|skill)_/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 // My relationship with a village in percent (js/villages.js villageRep over the world-edit ledger: quests, hurt

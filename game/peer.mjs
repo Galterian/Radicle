@@ -92,9 +92,11 @@ import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
+import { npcBehaviour } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
+import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, askJson, seeded } from './npc-mind.mjs';   // NPC minds (2026-12-06)
 import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
 import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile, heroTrapId, heroTrapsLaid, HIRED_WIZARD, trapKindFor } from './js/village-traps.js';
-import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, riskyCodes, safePick, RISK_RANGE, forcedPass, declaredPass, smithStock, monsterLoadout, MONSTER_DEN_ITEMS, MONSTER_WILD_ITEMS, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, lootRoll, lootCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
+import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, riskyCodes, safePick, RISK_RANGE, forcedPass, declaredPass, smithStock, monsterLoadout, MONSTER_DEN_ITEMS, MONSTER_WILD_ITEMS, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, lootRoll, lootCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal, giveEpic, epicExtra, EPIC_WORDS, EXTRA_WORDS, stealN, sprintSteps, firstHitBonus } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
 import { villageWanderers } from './js/villages.js';   // phase D: a test game's walked-home wanderer (trapSeekerTestHome)
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
 import { tileInRing, hexWalkableAt } from './join-plan.mjs';
@@ -5872,7 +5874,7 @@ async function doResolution() {
       continue;
     }
     const it = usedItem(st, code);
-    if (it) { const cat = CHARGE_SLOT_OF[code]; chUse.set(r.actor, { cat, kind: it.kind, id: it.id, n: it.n }); chargeOut.push({ on: r.actor, t: 'spend', cat }); }
+    if (it) { const cat = CHARGE_SLOT_OF[code]; chUse.set(r.actor, { cat, kind: it.kind, id: it.id, n: it.n, ...(it.ep ? { ep: 1, x: it.x } : {}) }); chargeOut.push({ on: r.actor, t: 'spend', cat }); }
     if (code === 'M' || code === 'EM') chargeOut.push({ on: r.actor, t: 'move' });
     if (it?.kind === 'hammer') chargeOut.push({ on: r.actor, t: 'hn', v: hg.action + 1 });
     if (it?.kind === 'sprint') chargeOut.push({ on: r.actor, t: 'flag', k: 'sp', v: hg.turn });
@@ -5972,7 +5974,7 @@ async function doResolution() {
     if (!tgtT) continue;
     const here = { q: actor.tile_q, r: actor.tile_r };
     const d = hexDistance({ tile_q: here.q, tile_r: here.r }, { tile_q: tgtT.q, tile_r: tgtT.r });
-    const steps = mv === 'EM' ? Math.min(EM_MAX_STEPS, Math.max(1, Math.round(d / 2))) : mv === 'M' && chUsed(r.actor, 'sprint') ? 2 : 1;   // phase E Sprint: a Move goes 2 hexes
+    const steps = mv === 'EM' ? Math.min(EM_MAX_STEPS, Math.max(1, Math.round(d / 2))) : mv === 'M' && chUsed(r.actor, 'sprint') ? sprintSteps(chUse.get(r.actor)) : 1;   // phase E Sprint: a Move goes 2 hexes
     let dest = stepsAlong(r.actor, here, tgtT, steps);
     // phase E Squeeze: a squeezing Move passes over the unit on its next hex to the hex beyond; and an enemy of a squeezer
     // may move over the squeezer's hex the same way (its drawback)
@@ -6623,7 +6625,7 @@ async function doResolution() {
     if (!atk || !def || defId === r.actor || !(enemyOf(r.actor, defId) || (aimedAt(r, defId) && sideFoes(r.actor, defId)) || opt?.any)) return;   // opt.any: the Great Axe strikes allies / neutrals too (phase E)
     // SKR-05 Ranged Weapon "+1 range" (ruling 2026-11-16): the holder's Attack reaches 2 hexes; every other strike needs contact.
     // phase E: a charged Bow / Spears adds 1 (stacks).
-    const reach = Math.max(skillHook('attack_range', null, skCtx, { attacker: r.actor, code }) + (code === 'A' ? reachBonus(chUse.get(r.actor)?.kind) : 0), code === 'A' ? breathOf(r.actor) : 0);
+    const reach = Math.max(skillHook('attack_range', null, skCtx, { attacker: r.actor, code }) + (code === 'A' ? reachBonus(chUse.get(r.actor)) : 0), code === 'A' ? breathOf(r.actor) : 0);
     if (hexDistance(postTile(r.actor), postTile(defId)) > reach) return;
     let defCode = codeVs(defId, r.actor);
     if (code === 'B') {
@@ -6671,11 +6673,16 @@ async function doResolution() {
     if (untouchable(defId, r.actor)) dmg = 0;
     if (dmg > 0 && absorbedByShieldToken(defId)) dmg = 0; dmg = defenceCut(defId, dmg);
     if (dmg > 0 && !bonusRound) dmg = chargeDefend(r, code, defId, dmg);   // phase E: Heavy armour, Shield, Parry
+    if (dmg > 0 && !bonusRound && !chFirst.has(r.actor) && firstHitBonus(chOf(r.actor), hg.turn)) {   // an epic item's 'first' extra (2026-12-06)
+      chFirst.add(r.actor); dmg += 1; chargeOut.push({ on: r.actor, t: 'flag', k: 'fx', v: hg.turn });
+      log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s epic item — +1 on its first hit this turn (${dmg} on ${chName(defId)})`);
+    }
     addDmg(defId, r.actor, dmg, 'action', code === 'A' ? 'Attack' : code === 'B' ? 'Block' : code);
     if (dmg > 0 && !bonusRound) chargeOnHit(r, code, defId, dmg, crit);   // phase E: Katana count, Martial arts, Steal
   };
   // ---- phase E: what charged items do inside a strike ----
-  const chStopped = new Set();   // `${id}|ha` / `${id}|sh`: Heavy armour / Shield already stopped a hit this action
+  const chStopped = new Map();   // `${id}|ha` / `${id}|sh` → hits Heavy armour / Shield stopped this action (an epic one stops 2 a turn)
+  const chFirst = new Set();     // units whose epic 'first' extra (+1 on the first hit a turn) fired this action
   // Steal / Sunder (ruling 2026-11-30): the charges taken become charges of the thief's own item of that category
   // (capped at its full count, the excess lost) — the victim's item itself when the thief's slot is empty
   const chGive = (from, to, cat, it, n, why) => {
@@ -6690,18 +6697,18 @@ async function doResolution() {
     if (chUsed(attacker, 'katana')) chargeOut.push({ on: attacker, t: 'blocked', cat: 'weapon' });
     const aw = itemIn(chOf(attacker), 'weapon');
     if (chUsed(blocker, 'disarm') && aw) { chargeOut.push({ on: attacker, t: 'break', cat: 'weapon' }); log(`[${PEER_LABEL}] charges: ${chName(blocker)}'s Disarm block breaks ${chName(attacker)}'s ${aw.kind.replace(/_/g, ' ')}`); }
-    else if (chUsed(blocker, 'sunder') && aw) chGive(attacker, blocker, 'weapon', aw, Math.min(STEAL_N, aw.n), `${chName(blocker)}'s Sunder block takes`);
+    else if (chUsed(blocker, 'sunder') && aw) chGive(attacker, blocker, 'weapon', aw, Math.min(stealN(chUse.get(blocker)), aw.n), `${chName(blocker)}'s Sunder block takes`);
   }
   function chargeDefend(r, code, defId, dmg) {
     const st = chOf(defId), ranged = code === 'A' && hexDistance(postTile(r.actor), postTile(defId)) > 1;
-    const stop = defendStop(st, { ranged, turn: hg.turn, used: new Set(['ha', 'sh'].filter(k => chStopped.has(`${defId}|${k}`))) });
+    const stop = defendStop(st, { ranged, turn: hg.turn, used: new Map(['ha', 'sh'].map(k => [k, chStopped.get(`${defId}|${k}`) || 0])) });
     if (stop === 'ha') {
-      chStopped.add(`${defId}|ha`); chargeOut.push({ on: defId, t: 'flag', k: 'ha', v: hg.turn });
+      chStopped.set(`${defId}|ha`, (chStopped.get(`${defId}|ha`) || 0) + 1); chargeOut.push({ on: defId, t: 'flag', k: 'ha', v: hg.turn });
       log(`[${PEER_LABEL}] charges: ${chName(defId)}'s Heavy armour stops ${chName(r.actor)}'s ${code} (${dmg} → 0, first this turn)`);
       return 0;
     }
     if (stop === 'sh') {
-      chStopped.add(`${defId}|sh`); chargeOut.push({ on: defId, t: 'flag', k: 'sh', v: hg.turn });
+      chStopped.set(`${defId}|sh`, (chStopped.get(`${defId}|sh`) || 0) + 1); chargeOut.push({ on: defId, t: 'flag', k: 'sh', v: hg.turn });
       log(`[${PEER_LABEL}] charges: ${chName(defId)}'s Shield stops ${chName(r.actor)}'s ranged Attack (${dmg} → 0, first this turn)`);
       return 0;
     }
@@ -6719,7 +6726,7 @@ async function doResolution() {
     if (code === 'A' && chUsed(r.actor, 'katana')) chargeOut.push({ on: r.actor, t: crit ? 'crit' : 'hit', cat: 'weapon' });
     if (code !== 'P') return;
     if (chUsed(r.actor, 'martial_arts')) { chargeOut.push({ on: defId, t: 'lock', n: 1, by: r.actor }); log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s Martial arts — ${chName(defId)} loses its next action`); }
-    if (chUsed(r.actor, 'steal')) { const cat = stealSlot(chOf(defId), sha256Hex, `${r.salt || ''}:${hg.action}:${defId}`); if (cat) chGive(defId, r.actor, cat, chOf(defId).s[cat], Math.min(STEAL_N, chOf(defId).s[cat].n), `${chName(r.actor)} steals`); }
+    if (chUsed(r.actor, 'steal')) { const cat = stealSlot(chOf(defId), sha256Hex, `${r.salt || ''}:${hg.action}:${defId}`); if (cat) chGive(defId, r.actor, cat, chOf(defId).s[cat], Math.min(stealN(chUse.get(r.actor)), chOf(defId).s[cat].n), `${chName(r.actor)} steals`); }
   }
   const targetOf = (r) => r.target?.kind === 'character' ? r.target.ref : null;
   const enemyRevealers = (r) => revealsThisTurn.filter(o => o.actor !== r.actor && enemyOf(r.actor, o.actor)).map(o => o.actor);
@@ -8441,6 +8448,7 @@ async function doResolution() {
   if (entity.classFlags && myMove) entity.classFlags.movedThisRound = true;
   if (entity.classFlags && myMove) entity.classFlags.movedRounds = [...new Set([...(entity.classFlags.movedRounds || []), hg.round])];   // CR: guardian_move — which actions I moved on (2026-11-17)
   const myDmg = sumDmg(damage.get(PEER_ID_STRING));
+  try { epicDeedNote(damage); } catch (e) { console.warn(`[${PEER_LABEL}] epic deeds: ${e.message}`); }   // 2026-12-06
   const wasAlive = entity.life > 0;
   if (myDmg) entity.life = Math.max(0, entity.life - myDmg);
   // A Phantom is undone by the first point of damage (user spec 2026-10-29).
@@ -9741,7 +9749,8 @@ function facingOf(from, to) {
   return [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => ({ dq, dr, e: chHexDist({ q: from.q + dq * d, r: from.r + dr * d }, to) })).sort((a, b) => a.e - b.e)[0];
 }
 const chargeDefs = () => GAMEMODELS?.charges || {};
-const chargeLabel = (it) => chargeDefs()[it.id]?.name || it.kind.replace(/_/g, ' ');
+const chargeLabel = (it) => `${it?.ep ? '🌟 Epic ' : ''}${chargeDefs()[it.id]?.name || it.kind.replace(/_/g, ' ')}`;   // 2026-12-06: an epic item
+const epicText = (it, d) => `${EPIC_WORDS[it.kind] || d?.text?.effect || ''}${it.x ? ` · ${EXTRA_WORDS[it.x]}` : ''} (epic: at most 10 charges, new ones count half)`;
 function chargesWords() {
   return CHARGE_CATEGORIES.map(c => myCharges.s[c]).filter(Boolean).map(it => `${chargeLabel(it)} ${it.broken ? 'broken' : it.n}`).join(', ') || 'none';
 }
@@ -9845,7 +9854,7 @@ function chargesForUI() {
     const it = myCharges.s[c];
     if (!it) continue;
     const d = chargeDefs()[it.id] || {};
-    out[c] = { id: it.id, kind: it.kind, name: d.name || it.kind, n: it.n, max: it.max, broken: !!it.broken, pic: d.resources?.sprites?.info?.path || null, text: d.text?.effect || '', drawback: d.text?.drawback || '' };
+    out[c] = { id: it.id, kind: it.kind, name: chargeLabel(it), n: it.n, max: it.max, broken: !!it.broken, pic: d.resources?.sprites?.info?.path || null, text: it.ep ? epicText(it, d) : d.text?.effect || '', drawback: d.text?.drawback || '', ...(it.ep ? { epic: 1, extra: it.x || '' } : {}) };
   }
   return out;
 }
@@ -9865,9 +9874,14 @@ function applyMyCharges(list) {
   const recs = mine.filter(x => x.t !== 'heal' && x.t !== 'lock');
   if (!recs.length) return heal;
   const was = chargesWords();
+  const st0Epic = Object.fromEntries(CHARGE_CATEGORIES.filter(c => myCharges.s[c]?.ep).map(c => [c, chargeLabel(myCharges.s[c]).replace(/^🌟 Epic /, '')]));
   const { st, notes } = applyCharges(myCharges, recs, { turn: hg.turn, action: hg.action });
   myCharges = st;
-  for (const x of recs.filter(y => y.t === 'spend')) { const it = myCharges.s[x.cat]; console.log(`[${PEER_LABEL}] charges: 1 ${x.cat} charge spent — ${it ? `${chargeLabel(it)} ${it.n} left` : 'the item is used up'}`); }
+  for (const x of recs.filter(y => y.t === 'spend')) {
+    const it = myCharges.s[x.cat], was = st0Epic[x.cat];
+    console.log(`[${PEER_LABEL}] charges: 1 ${x.cat} charge spent — ${it ? `${chargeLabel(it)} ${it.n} left` : 'the item is used up'}`);
+    if (was) broadcastUI(handMsg({ notice: `🌟 Epic ${x.cat === 'equipment' ? 'equipment' : x.cat} used — ${was} ${it ? `${it.n} charge${it.n === 1 ? '' : 's'} left` : 'spent: the last charge'}` }));   // 2026-12-06
+  }
   for (const n of notes) { console.log(`[${PEER_LABEL}] charges: ${n}`); broadcastUI(handMsg({ notice: `⚒ ${n}` })); }
   if (chargesWords() !== was) publishPublicState().catch(() => {});
   return heal;
@@ -10172,7 +10186,8 @@ setTimeout(() => {
   let ids = testDim ? String((IS_HUMAN && !IS_COMPANION ? ENV.CHARGES_TEST : iAmWildMonster() ? ENV.CHARGES_TEST_MONSTERS : '') || '').split(',').map(x => x.trim()).filter(Boolean) : [];
   const natural = !ids.length && iAmWildMonster() && entity.life > 0 && !Object.keys(myCharges?.s || {}).length;
   if (natural) ids = monsterLoadout(Object.keys(chargeDefs()), chargeDefs(), `${MAP_SEED}:monster:${PEER_LABEL}`, sha256Hex, DEN_HOME ? MONSTER_DEN_ITEMS : MONSTER_WILD_ITEMS);
-  for (const id of ids) { const d = chargeDefs()[id]; if (d) myCharges = buyCharge(myCharges, { id, ...d }); }
+  const epicTest = testDim && !natural && ENV.CHARGES_TEST_EPIC === '1';   // test games: the CHARGES_TEST items as epic ones (2026-12-06)
+  for (const id of ids) { const d = chargeDefs()[id]; if (d) myCharges = epicTest ? giveEpic(myCharges, { id, ...d }, epicExtra({ id, ...d }, `${MAP_SEED}:${PEER_LABEL}:${id}`, sha256Hex)) : buyCharge(myCharges, { id, ...d }); }
   if (ids.length) { console.log(`[${PEER_LABEL}] charges: ${natural ? `monster loadout (${DEN_HOME ? 'den guardian' : 'map guard'})` : 'test'} — charged with ${chargesWords()}`); broadcastUI(handMsg()); publishPublicState().catch(() => {}); }
 }, 4000).unref?.();
 // The village traps my hero's map shows (browser + Godot, WS {kind:'village_traps'}): the armed traps of villages that
@@ -11285,12 +11300,12 @@ function questTick() {
   const items = archiveItems(archive, (id) => data.creatures[id]?.tags || []);
   const ledger = villageLedger();
   for (const g of givers) {
-    const v = villageById(MAP_SEED, g.village_id);
+    const v = villageById(MAP_SEED, g.village_id), deeds = questDeeds(v);
     if (!v || villageRep(MAP_SEED, v, PEER_ID_STRING, ledger, MY_RACE) < v.reputation.hostile) continue;
     for (const qid of GAMEMODELS.npcs[g.npc_id].quests) {
       const q = GAMEMODELS.quests[qid];
       // a barter (consume: it takes one of my cards) only by asking the trader (talkTo), never by walking past
-      if (!q || q.consume || done.has(qid) || questBusy.has(qid) || !questMet(q, { archive: items })) continue;
+      if (!q || q.consume || done.has(qid) || questBusy.has(qid) || !questMet(q, { archive: items, deeds })) continue;
       questBusy.add(qid);
       completeQuest(q, qid, g, v);
     }
@@ -11318,7 +11333,7 @@ function talkCtx(npcPeerId) {
     const q = GAMEMODELS.quests[id];
     if (!q) return null;
     const busy = questBusy.has(id), was = done.has(id) && !q.repeatable;
-    return { id, q, barter: !!q.consume, done: was || busy, ready: !was && !busy && questMet(q, { archive: items }) };
+    return { id, q, barter: !!q.consume, done: was || busy, ready: !was && !busy && questMet(q, { archive: items, deeds: questDeeds(v) }) };
   }).filter(Boolean);
   const hired = (entity.worldEdits || []).some(e => e.id === `vrec:${unitLabelOf(p)}` && e.ended == null);   // (2026-11-30: an ended hire may be hired again)
   return { p, def, v, me, dist, rep, quests, follower: !!p.follower, hired, mine: !!p.follower && p.owner_peer_id === PEER_ID_STRING };
@@ -11353,7 +11368,8 @@ function talkTopics(c) {
     t.push({ id, ask: fill(ask) });
   }
   const open = c.follower ? [] : c.quests.filter(x => !x.done && !x.barter);
-  for (const x of open) t.push({ id: `quest:${x.id}`, ask: x.ready ? `I bring ${x.q.need_text}.` : open.length > 1 ? `What do you need? (${x.q.name})` : 'What do you need?', ready: x.ready });
+  const qMark = (x) => (x.q.rewards.some(r => r.kind === 'epic') ? '🌟📜' : '📜');   // 2026-12-06: quest options carry an emoji
+  for (const x of open) t.push({ id: `quest:${x.id}`, ask: `${qMark(x)} ${x.ready ? (x.q.rewards.some(r => r.kind === 'epic') ? `I have done ${x.q.need_text.replace(/^the epic deed: /, '')}.` : `I bring ${x.q.need_text}.`) : open.length > 1 ? `What do you need? (${x.q.name})` : 'What do you need?'}`, ready: x.ready });
   for (const x of c.follower ? [] : c.quests.filter(x => x.barter && !x.done)) {
     const allies = x.q.rewards.find(r => r.kind === 'allies');
     const hire = !!allies && (allies.units || []).includes(c.def.id);   // a builder's price: the reward is the builder himself
@@ -11401,6 +11417,7 @@ function talkTopics(c) {
     t.push({ id: 'stash_out', ask: 'Withdraw from dragon stash:', ...(n ? { ready: true } : { disabled: 'nothing of yours in this Dragon\'s stash' }) });
   }
   t.push(...rulerTopics(c));   // 2026-12-06: the ruler's orders
+  t.push(...mindTopics(c));    // 2026-12-06: news (true / lies), the GateKeeper's intel, a legend quiz
   if (c.v) t.push({ id: 'standing', ask: `How does ${c.v.name} see me?` });
   t.push({ id: 'bye', ask: 'Farewell.' });
   return t;
@@ -11437,6 +11454,186 @@ function intelFacts(me, ownVillage) {
   return out.sort((a, b) => a.hexes - b.hexes);
 }
 const standingWords = (rep, rp) => rep < rp.hostile ? 'hostile' : rep >= rp.ally_all ? 'an ally' : rep >= rp.enter ? 'welcome' : 'a stranger';
+// ---- NPC minds (user 2026-12-06, npc-mind.mjs): "a real RPG" -------------------------------------------------------
+// My hero keeps what it saw — villages, dens, monsters, raids, its quests — in the profile dir (knowledge-<char>.json,
+// per dimension; a test game only in memory). Talking to a village's people I may tell them news, true (📢) or a lie
+// (🤥): they believe by their gullibility and like it more when it is what they want to hear (their race model's asks,
+// their personality's, their pattern's hooks) — `vinf:` edits villageRep sums; two heroes telling one village
+// opposite claims are caught (informAdjust: the verifiable liar pays, else both). The GateKeeper takes intel on the
+// villages I know ("⚔️ they want to attack you" −5 between the two / "🤝 … to trade" +5, `vintel:`). Each NPC has a
+// profile (greeting, interests, goods, the question it asks heroes) and shares a legend as a quiz (🧩 2 questions ×
+// 4 answers, all-or-nothing ±5, `vquiz:`) — both written by the 8B from its behaviour (js/behaviour.js), else by the
+// rules from the same data. UI / ledger only: the resolver reads none of it.
+const KNOW_FILE = PROFILE_KEEPS ? path.join(profileDir(), `knowledge-${String(PROFILE_CHAR_ID || 'hero').replace(/[^A-Za-z0-9_.-]/g, '_')}.json`) : null;
+let knowledge = { villages: {}, dens: {}, monsters: {}, raids: {}, quests: {} }, knowDirty = false, knowSavedAt = 0;
+try { if (KNOW_FILE && fs.existsSync(KNOW_FILE)) { const all = JSON.parse(fs.readFileSync(KNOW_FILE, 'utf8')); if (all?.dims?.[DIM_NAME]) knowledge = { ...knowledge, ...all.dims[DIM_NAME] }; } } catch (e) { console.warn(`[${PEER_LABEL}] knowledge: ${KNOW_FILE} unreadable (${e.message}) — starting empty`); }
+function knowSave() {
+  if (!KNOW_FILE || !knowDirty || Date.now() - knowSavedAt < 30_000) return;
+  try {
+    let all = { dims: {} }; try { all = JSON.parse(fs.readFileSync(KNOW_FILE, 'utf8')); } catch {}
+    all.dims = { ...(all.dims || {}), [DIM_NAME]: knowledge };
+    fs.writeFileSync(KNOW_FILE, JSON.stringify(all)); knowDirty = false; knowSavedAt = Date.now();
+  } catch (e) { console.warn(`[${PEER_LABEL}] knowledge: not saved (${e.message})`); }
+}
+function knowSet(kind, id, rec) {
+  const was = knowledge[kind][id];
+  if (was && JSON.stringify({ ...was, turn: 0 }) === JSON.stringify({ ...rec, turn: 0 })) return;
+  knowledge[kind][id] = rec; knowDirty = true;
+  const keys = Object.keys(knowledge[kind]);
+  if (keys.length > 60) { keys.sort((a, b) => (knowledge[kind][a].turn ?? 0) - (knowledge[kind][b].turn ?? 0)); delete knowledge[kind][keys[0]]; }
+}
+function knowledgeTick() {
+  if (entity.kind !== 'character' || IS_COMPANION || SHADOW_OF || !IS_HUMAN || !GAMEMODELS || !dimMap || !Number.isInteger(entity.tile?.q)) return;
+  const me = { q: entity.tile.q, r: entity.tile.r }, edits = ledgerEdits(villageLedgerWithMine());
+  for (const v of villagesNear(MAP_SEED, me.q, me.r, 450)) if (dimMap.has(v.q, v.r)) {
+    knowSet('villages', v.id, { id: v.id, team: v.team, race: v.race, race_name: v.race_name, q: v.q, r: v.r, turn: hg.turn });
+    const o = openRaid(raidsOf(edits, v.id));
+    if (o?.rec?.target) knowSet('raids', `${v.id}:${o.n}`, { id: `${v.id}:${o.n}`, v: v.id, team: v.team, target: o.rec.target.name, q: o.rec.target.q, r: o.rec.target.r, turn: hg.turn });
+  }
+  for (const d of myKnowledge().dens) knowSet('dens', `${d.q},${d.r}`, { id: `${d.q},${d.r}`, name: d.name, q: d.q, r: d.r, broken: d.broken, turn: hg.turn });
+  for (const m of sightings.values()) knowSet('monsters', m.name, { name: m.name, q: m.q, r: m.r, turn: m.turn });
+  for (const x of questLog) knowSet('quests', x.id, { id: x.id, name: GAMEMODELS.quests[x.id]?.name || x.id, giver: x.giver, v: x.v, turn: hg.turn });
+  knowSave();
+}
+setInterval(() => { try { knowledgeTick(); } catch (e) { console.warn(`[${PEER_LABEL}] knowledge tick: ${e.message}`); } }, 10_000).unref?.();
+// heroFacts' shape, from where I stand now (the newest first, near ones only)
+function knowledgeNow(me) {
+  const rel = (x) => ({ dir: compassOf(me, x), hexes: Math.round(_hd(me, x)) });
+  const near = (list, R) => list.filter(x => Number.isInteger(x.q) && _hd(me, x) <= R).sort((a, b) => (b.turn ?? 0) - (a.turn ?? 0));
+  return {
+    villages: near(Object.values(knowledge.villages), 450).map(v => ({ ...v, ...rel(v) })),
+    dens: near(Object.values(knowledge.dens), 120).map(d => ({ ...d, id: `${d.q},${d.r}`, ...rel(d) })),
+    monsters: near(Object.values(knowledge.monsters), 90).filter(m => hg.turn - (m.turn ?? 0) <= 30).map(m => ({ ...m, ...rel(m) })),
+    raids: Object.values(knowledge.raids).filter(r => hg.turn - (r.turn ?? 0) <= 60),
+    quests: questLog.map(x => knowledge.quests[x.id]).filter(Boolean),
+  };
+}
+const toldSubjects = (vid) => new Set((entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vinf:${vid}:`)).map(e => e.id.slice(`vinf:${vid}:`.length)));
+// an NPC's mind: its behaviour, its profile (the 8B's when it answered, else the rules'), its quiz
+const npcMinds = new Map(), mindAsking = new Set(), informMenu = new Set(), quizState = new Map();
+let mind8BAt = 0;
+async function mind8B(o) {   // the 8B only (local, then remote) — never the bots' small model; PARLEY_LLM=0 = rules
+  for (const c of (await parleyLlmConfigs()).filter(c => /^8B/.test(c.tag))) {
+    if ((parleyLlmRest.get(c.url) || 0) > Date.now()) continue;
+    const a = await askJson(c, { ...o, timeoutMs: Math.max(c.ms, 60_000) });   // off the planning path; a quiz takes the desktop 8B ~30 s (2026-12-07)
+    if (a?.json) return { json: a.json, tag: c.tag, ms: a.ms };
+    parleyLlmRest.set(c.url, Date.now() + 60_000);
+    console.log(`[${PEER_LABEL}] npc mind: ${c.tag} — ${a?.error || 'no answer'} (${a?.ms ?? '?'} ms), resting it 60 s`);
+  }
+  return null;
+}
+function mindOf(c) {
+  const label = homeLabel(unitLabelOf(c.p));
+  let m = npcMinds.get(label);
+  if (!m) {
+    const b = npcBehaviour(MAP_SEED, c.v, label);
+    if (!b) return null;
+    m = { b, profile: profileFallback(b, hash32(`${MAP_SEED}:prof:${label}`) % 97) };
+    npcMinds.set(label, m);
+    if (IS_HUMAN && !mindAsking.has(label)) {   // the 8B writes its own (once per NPC this game)
+      mindAsking.add(label);
+      mind8B({ system: PROFILE_SYSTEM, user: profilePrompt(b, { npc: c.p.name || c.def.name, role: c.def.role, team: c.v.team }), schema: profileSchema(), name: 'profile', maxTokens: 260 })
+        .then(a => { const pr = a && parseProfile(a.json); if (pr) { m.profile = pr; console.log(`[${PEER_LABEL}] npc mind: ${c.p.name || label} — profile by ${a.tag} (${a.ms} ms): ${pr.interests.join(', ')} · ${pr.goods.join(', ')}`); } })
+        .catch(() => {});
+    }
+  }
+  return m;
+}
+const mindName = (b) => [b?.pattern?.name, b?.persona?.name].filter(Boolean).join(' · ');
+function mindTopics(c) {
+  if (!c.v || c.follower || c.mine || !IS_HUMAN) return [];
+  const m = mindOf(c);
+  if (!m) return [];
+  const qs = quizState.get(c.p.peer_id);
+  if (qs?.quiz) {   // the quiz takes the menu: the answers of the open question
+    const q = qs.quiz.questions[qs.step];
+    return q.answers.map((a, i) => ({ id: `qz:${i + 1}`, ask: `${qs.step ? '🎭' : '🧩'} ${a}` }));
+  }
+  const t = [];
+  if (!informMenu.has(c.p.peer_id)) t.push({ id: 'inform', ask: '📢 I have news for you…' });
+  else {
+    for (const f of heroFacts(knowledgeNow(c.me), c.v, { b: m.b, already: toldSubjects(c.v.id) })) {
+      t.push({ id: `inf:t:${f.subject}`, ask: `📢 ${f.truth.text}` });
+      if (f.lie) t.push({ id: `inf:l:${f.subject}`, ask: `🤥 ${f.lie.text}` });
+    }
+    if (t.length === 0) t.push({ id: 'inform_none', ask: '📢 …', disabled: 'nothing new to tell them — explore, meet monsters, find dens and villages' });
+    t.push({ id: 'inform_done', ask: '📢 That is all I know.' });
+  }
+  if (isGateUnit(c)) {   // the GateKeeper's intel on the villages I know near
+    const dip = diplomacyLedger(villageLedgerWithMine());
+    for (const B of knowledgeNow(c.me).villages.filter(x => x.id !== c.v.id).slice(0, 3).map(x => villageById(MAP_SEED, x.id)).filter(Boolean)) {
+      const id = intelEditId(pairKey(c.v.id, B.id), c.v.id, hg.turn), done = (entity.worldEdits || []).some(e => e.id === id);
+      for (const o of intelOptions(c.v, B, villageRelation(c.v, B, dip))) t.push({ id: `intel:${o.claim}:${B.id}`, ask: o.text, ...(done ? { disabled: `you spoke of ${B.team} already — again in ${MIND.intel_every - (hg.turn % MIND.intel_every)} turns` } : {}) });
+    }
+  }
+  const qid = `vquiz:${c.v.id}:${homeLabel(unitLabelOf(c.p))}:${Math.floor(hg.turn / MIND.quiz_every)}`;
+  if (!(entity.worldEdits || []).some(e => e.id === qid)) t.push({ id: 'quiz', ask: `🧩 Tell me a legend of the ${c.v.race_name}.` });
+  return t;
+}
+function mindAnswer(c, topic) {
+  const m = mindOf(c);
+  if (!m) return null;
+  const who = c.p.name || c.def.name, label = homeLabel(unitLabelOf(c.p));
+  const push = (e) => { entity.worldEdits = (entity.worldEdits || []).filter(x => x.id !== e.id); entity.worldEdits.push(e); _autosave?.markDirty?.(); publishPublicState().catch(() => {}); };
+  if (topic === 'inform') { informMenu.add(c.p.peer_id); return { text: `${m.profile.ask} 👂` }; }
+  if (topic === 'inform_done' || topic === 'inform_none') { informMenu.delete(c.p.peer_id); return { text: 'Thank you, traveller. 🙏' }; }
+  let mm = /^inf:([tl]):(.+)$/.exec(topic);
+  if (mm) {
+    const lie = mm[1] === 'l', f = heroFacts(knowledgeNow(c.me), c.v, { b: m.b, already: toldSubjects(c.v.id) }).find(x => x.subject === mm[2]);
+    if (!f || (lie && !f.lie)) return { text: 'You told me that already.' };
+    const o = informOutcome({ b: m.b, fact: f, lie, rnd: seeded(`${MAP_SEED}:inf:${PEER_ID_STRING}:${c.v.id}:${f.subject}`)() });
+    const before = informAdjust(villageLedgerWithMine(), c.v.id).get(PEER_ID_STRING) || 0;
+    push(informEdit({ vid: c.v.id, fact: f, lie, d: o.d, turn: hg.turn }));
+    const after = informAdjust(villageLedgerWithMine(), c.v.id).get(PEER_ID_STRING) || 0;
+    console.log(`[${PEER_LABEL}] npc mind: told ${who} (${c.v.team}) ${lie ? 'a LIE' : 'the truth'} about ${f.subject} — ${o.believed ? 'believed' : 'not believed'}, ${o.d > 0 ? '+' : ''}${o.d}%${after < before ? ` · caught contradicting another hero: ${after - before}%` : ''}`);
+    const said = o.mood === 'doubt' ? `😒 You take me for a fool? (${o.d}%)` : o.mood === 'eager' ? `😮 That is worth knowing! (+${o.d}%)` : `🙂 Hm. Good to know. (+${o.d}%)`;
+    return { text: `${said}${after < before ? ` ⚠️ …but another hero told us otherwise — ${c.v.team} trusts you less (${after - before}%).` : ''}` };
+  }
+  mm = /^intel:(attack|trade):(.+)$/.exec(topic);
+  if (mm) {
+    const B = villageById(MAP_SEED, mm[2]);
+    if (!B || !isGateUnit(c)) return { text: 'Of whom do you speak?' };
+    const id = intelEditId(pairKey(c.v.id, B.id), c.v.id, hg.turn);
+    if ((entity.worldEdits || []).some(e => e.id === id)) return { text: `You told us about ${B.team} already.` };
+    const dip = diplomacyLedger(villageLedgerWithMine()), rel = villageRelation(c.v, B, dip);
+    const o = intelOptions(c.v, B, rel).find(x => x.claim === mm[1]);
+    push({ id, v: c.v.id, v2: B.id, d: o.d, claim: o.claim, lie: o.lie ? 1 : 0, turn: hg.turn, at: hg.action });
+    push({ id: `vinf:${c.v.id}:intent:${B.id}`, v: c.v.id, d: MIND.inform_gain, claim: o.claim, lie: o.lie ? 1 : 0, ver: 1, turn: hg.turn });
+    const now = villageRelation(c.v, B, diplomacyLedger(villageLedgerWithMine()));
+    console.log(`[${PEER_LABEL}] npc mind: told the GateKeeper of ${c.v.team} that ${B.team} wants to ${o.claim}${o.lie ? ' (a LIE)' : ''} — the two villages ${rel}% → ${now}%`);
+    broadcastUI(handMsg({ notice: `${o.claim === 'attack' ? '⚔️' : '🤝'} ${c.v.team} and ${B.team}: ${rel}% → ${now}%${now < WAR_BELOW && rel >= WAR_BELOW ? ' — now at WAR' : ''}` }));
+    return { text: o.claim === 'attack' ? `⚔️ ${B.team}?! We will be ready for them. (${c.v.team} ↔ ${B.team}: ${rel}% → ${now}%)` : `🤝 ${B.team} wants to trade? Then we shall send word. (${rel}% → ${now}%)`, done: topic };
+  }
+  if (topic === 'quiz') {
+    const qs = quizState.get(c.p.peer_id);
+    if (qs?.pending) return { text: '🧩 Hush — I am remembering the old words…' };
+    const others = Object.entries(GAMEMODELS.behaviours?.races || {}).filter(([r]) => r !== c.v.race).map(([, x]) => x);
+    const start = (quiz, by) => { quizState.set(c.p.peer_id, { quiz, step: 0, picks: [], by }); console.log(`[${PEER_LABEL}] npc mind: ${who} shares a legend — quiz by ${by}`); };
+    const ways = Object.entries(GAMEMODELS.behaviours?.patterns || {}).filter(([r]) => r !== c.v.race).flatMap(([, l]) => l);
+    const fb = () => quizFallback(m.b, others, `${MAP_SEED}:quiz:${PEER_ID_STRING}:${label}:${hg.turn}`, ways);
+    quizState.set(c.p.peer_id, { pending: true });
+    mind8B({ system: QUIZ_SYSTEM, user: quizPrompt(m.b, { npc: who, team: c.v.team }), schema: quizSchema(), name: 'quiz', maxTokens: 420 })
+      .then(a => { const q = a && parseQuiz(a.json); start(q || fb(), q ? a.tag : 'rules'); })
+      .catch(() => start(fb(), 'rules'))
+      .finally(() => { const st = quizState.get(c.p.peer_id); if (st?.quiz) broadcastUI(talkMenuMsg(c.p.peer_id, { answer: { topic: 'quiz', ask: '🧩 A legend', text: st.quiz.questions[0].q } })); });
+    return { text: `🧩 ${mindName(m.b) ? `(${mindName(m.b)}) ` : ''}Listen well, and tell me what you understood…` };
+  }
+  mm = /^qz:([1-4])$/.exec(topic);
+  if (mm) {
+    const qs = quizState.get(c.p.peer_id);
+    if (!qs?.quiz) return { text: 'What were we talking about?' };
+    qs.picks.push(Number(mm[1]));
+    const q = qs.quiz.questions[qs.step], right = Number(mm[1]) === q.correct;
+    if (qs.step === 0) { qs.step = 1; return { text: `${right ? '👍' : '🤔'} ${qs.quiz.questions[1].q}` }; }
+    quizState.delete(c.p.peer_id);
+    const d = quizScore(qs.quiz, qs.picks);
+    push({ id: `vquiz:${c.v.id}:${label}:${Math.floor(hg.turn / MIND.quiz_every)}`, v: c.v.id, d, by: qs.by, turn: hg.turn });
+    console.log(`[${PEER_LABEL}] npc mind: ${who}'s quiz (${qs.by}) — ${qs.picks.map((x, i) => x === qs.quiz.questions[i].correct ? 'right' : 'wrong').join(', ')} → ${d > 0 ? '+' : ''}${d}%`);
+    const sol = qs.quiz.questions.map(x => x.answers[x.correct - 1].replace(/[.!]+$/, '')).join(' / ');
+    return { text: d > 0 ? `🎉 You understand us! ${c.v.team} trusts you more (+${d}%).` : d < 0 ? `😞 You know nothing of our ways (${d}%). The answers: ${sol}.` : `😐 Half of it… (±0) The answers: ${sol}.`, done: 'quiz' };
+  }
+  return null;
+}
 function talkAnswer(c, topic) {
   const n = talkN.get(c.p.peer_id) || 0;
   talkN.set(c.p.peer_id, n + 1);
@@ -11462,6 +11659,8 @@ function talkAnswer(c, topic) {
     return { text: mode === 'deposit' ? "Show me what you would leave with me. Whoever of yours comes back may take it." : s.cards.length ? `I keep ${s.cards.length} card${s.cards.length === 1 ? '' : 's'} for you. Which one?` : 'I keep nothing of yours.', stash: s };
   }
   { const ra = rulerAnswer(c, topic); if (ra) return ra; }   // 2026-12-06: the ruler's orders
+  { const ma = mindAnswer(c, topic); if (ma) return ma; }   // 2026-12-06: NPC minds
+  if (topic === 'who') { const md = !c.mine && !c.follower && c.v ? mindOf(c) : null; if (md) return { text: `${md.profile.greeting} ${c.p.name || c.def.name}. ${c.def.persona || ''} I care for ${md.profile.interests.join(', ')}; I can offer ${md.profile.goods.join(', ')}. ${md.profile.ask}`.replace(/\s+/g, ' ').trim() }; }   // 2026-12-06: its profile
   if (topic === 'who') return { text: `${c.p.name || c.def.name}. ${c.def.persona || ''} ${line('greet')}${c.mine && Number.isFinite(c.p.hire_until) ? ` I serve you until turn ${c.p.hire_until} — ${Math.max(0, c.p.hire_until - hg.turn)} turns left.` : ''}`.trim() };   // 2026-11-30: the hire's term
   if (topic.startsWith('cmd:') && c.mine && trapSearch.delete(c.p.peer_id)) { console.log(`[${PEER_LABEL}] trap seeker: ${c.p.name || 'my trap seeker'} stops searching (${topic.slice(4)})`); publishPublicState().catch(() => {}); }   // phase D: another command ends the search
   if (topic.startsWith('cmd:') && c.mine && ambushOrders.delete(c.p.peer_id)) { console.log(`[${PEER_LABEL}] ambush: ${c.p.name || 'my ambusher'} stops stalking (${topic.slice(4)})`); publishPublicState().catch(() => {}); }   // 2026-12-06: another command ends the ambush
@@ -12581,6 +12780,58 @@ if (entity.kind === 'character' && !IS_COMPANION && !SHADOW_OF) {
 // Quest log (user 2026-12-05): the quests a giver asked of me ("Bring me …"), at most QUEST_LOG_MAX — the top bar
 // guides me back to the giver's village. Handed in → gone. UI only (nothing the resolver reads); not saved.
 const QUEST_LOG_MAX = 4;
+// ---- epic quests (user 2026-12-06): my deeds this game — `slay` one of another village's people (I dealt the most
+// damage in the action it fell, my summons count as me), `clean` a whole Hive / Lair / Den (every guardian fallen, one
+// of them by me). Own node only (no ledger, the resolver reads none); a quest's need reads player.deeds.
+const epicDeeds = [], epicCand = new Map();   // victim peer id → { v, den, name, at }
+function epicDeedNote(damage) {
+  if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.kind !== 'character') return;
+  const mineId = (a) => a === PEER_ID_STRING || peersPublic.get(a)?.owner_peer_id === PEER_ID_STRING;
+  for (const [victim, list] of damage || []) {
+    const p = peersPublic.get(victim);
+    if (!p || !((p.npc_id && p.village_id && !p.follower) || p.den_guard)) continue;
+    const by = new Map();
+    for (const d of list || []) if (d.amount > 0 && d.attacker && d.attacker !== victim && (mineId(d.attacker) || peersPublic.has(d.attacker))) { const k = mineId(d.attacker) ? PEER_ID_STRING : d.attacker; by.set(k, (by.get(k) || 0) + d.amount); }
+    const top = [...by].sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))[0]?.[0];
+    if (top === PEER_ID_STRING) epicCand.set(victim, { v: p.village_id || null, den: p.den_guard || null, name: p.name || victim, at: hg.action });
+  }
+}
+setInterval(() => {
+  try {
+    for (const [id, c] of epicCand) {
+      const p = peersPublic.get(id);
+      if (p && (p.life ?? 1) <= 0) {
+        epicCand.delete(id);
+        if (c.v) { epicDeeds.push({ kind: 'slay', v: c.v, name: c.name, turn: hg.turn }); console.log(`[${PEER_LABEL}] epic deed: I slew ${c.name} of ${villageById(MAP_SEED, c.v)?.team || c.v}`); }
+        if (c.den && !epicDeeds.some(d => d.kind === 'den_kill' && d.den === c.den)) epicDeeds.push({ kind: 'den_kill', den: c.den, turn: hg.turn });
+      } else if (hg.action - c.at > 6) epicCand.delete(id);
+    }
+  } catch (e) { console.warn(`[${PEER_LABEL}] epic deeds: ${e.message}`); }
+}, 2000).unref?.();
+// player.deeds for a quest of village v: the slain of OTHER villages, the dens I helped clean (cleared now)
+function questDeeds(v) {
+  if (!epicDeeds.length) return [];
+  const edits = ledgerEdits(villageLedgerWithMine()), out = epicDeeds.filter(d => d.kind === 'slay' && d.v !== v?.id).map(d => ({ kind: 'slay', v: d.v, name: d.name }));
+  for (const d of epicDeeds.filter(x => x.kind === 'den_kill')) {
+    const [q, r] = String(d.den).split(',').map(Number), den = denAt(MAP_SEED, q, r);
+    if (den && denState(MAP_SEED, den, edits).cleared) out.push({ kind: 'clean', den: d.den, name: den.source || 'den' });
+  }
+  return out;
+}
+// the reward: an epic item, seeded per hero + quest — of the giver village's Smith stock when it has one, else any
+function grantEpic(qid, v) {
+  const defs = chargeDefs(), all = Object.keys(defs).filter(id => defs[id]?.category).sort();
+  if (!all.length) return '';
+  const smith = v ? livePeers().find(p => p?.village_id === v.id && p.npc_id && npcHasRole(GAMEMODELS.npcs[p.npc_id], 'smith')) : null;
+  const pool = smith ? smithStock(Array.isArray(GAMEMODELS.npcs[smith.npc_id]?.charges) && GAMEMODELS.npcs[smith.npc_id].charges.length ? GAMEMODELS.npcs[smith.npc_id].charges : all, defs, `${MAP_SEED}:smith:${v.id}`, sha256Hex) : all;
+  const id = pool[parseInt(sha256Hex(`${MAP_SEED}:epic:${PEER_ID_STRING}:${qid}`).slice(0, 8), 16) % pool.length];
+  const def = { id, ...defs[id] }, x = epicExtra(def, `${MAP_SEED}:${PEER_ID_STRING}:${qid}`, sha256Hex);
+  const prev = myCharges.s[def.category];
+  myCharges = giveEpic(myCharges, def, x);
+  const it = myCharges.s[def.category];
+  console.log(`[${PEER_LABEL}] charges: epic reward ${chargeLabel(it)} (${def.category}, ${it.n} charges, extra ${x})${prev ? ` — replaces ${chargeLabel(prev)} ${prev.broken ? 'broken' : prev.n}` : ''}`);
+  return `${chargeLabel(it)} — ${epicText(it, def)}`;
+}
 var questLog = [];   // [{ id, v: village id, giver: name }] — var: handMsg may run before this line (no TDZ)
 function questLogAdd(qid, c) {
   if (questLog.some(e => e.id === qid)) return 'logged';
@@ -12634,7 +12885,7 @@ function questLogBase() {
   return questLog.map(e => {
     const q = GAMEMODELS.quests[e.id], v = e.v ? villageById(MAP_SEED, e.v) : null;
     if (!q) return null;
-    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: v?.q ?? null, r: v?.r ?? null, ready: questMet(q, { archive: items }) };
+    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: v?.q ?? null, r: v?.r ?? null, ready: questMet(q, { archive: items, deeds: questDeeds(v) }) };
   }).filter(Boolean);
 }
 function completeQuest(q, qid, giver, v, opts = {}) {
@@ -12663,6 +12914,7 @@ function completeQuest(q, qid, giver, v, opts = {}) {
       archive.push(c); got.push(`${c.name || r.id} (archive)`);
       if (PROFILE_KEEPS) { try { addArchivedCard(PROFILE_FILE, PROFILE_CHAR_ID, { kind: r.kind, id: r.id }, `quest: ${q.name}`); } catch (e) { console.warn(`[${PEER_LABEL}] profile archive write failed: ${e.message}`); } }
     } else if (r.kind === 'allies') got.push(...recruitFollowers(v, r, qid, giver, n));
+    else if (r.kind === 'epic') { const w = grantEpic(qid, v); if (w) got.push(w); }   // 2026-12-06
   }
   if (d) got.unshift(`+${d}% relationship with ${v.team}`);
   if (q.rewards.some(r => r.kind === 'sabotage')) got.push(`${giver.name || 'the diplomat'} will spy for you — lead it to the village you want harmed`);
