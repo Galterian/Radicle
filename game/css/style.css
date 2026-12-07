@@ -1333,8 +1333,9 @@ html.mobile .profile-panel .pp-order-name { min-height: 34px; }
 .profile-panel .pp-btn, .pp-titlebar .pp-btn { background: #1b2a44; color: #e8ecf1; border: 1px solid #2a3c5c; border-radius: 4px; padding: 3px 9px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; white-space: nowrap; }
 .profile-panel .pp-btn.pp-alt, .pp-titlebar .pp-btn.pp-alt { background: #1a2333; }
 .profile-panel .pp-check { font-size: 12px; margin-left: 8px; opacity: 0.85; white-space: nowrap; }
-.profile-panel .pp-check.pp-tts { display: block; margin-top: 3px; }   /* its own line, under "with other teams' proposals" */
-.profile-panel .pp-check.pp-tts .pp-select { max-width: 16em; }
+.profile-panel .pp-check.pp-tts { display: inline-flex; align-items: center; gap: 4px; margin-left: 0; }   /* beside "Test my team" (2026-12-07) */
+.profile-panel .pp-check.pp-tts .pp-select { max-width: 13em; }
+.profile-panel .pp-side > span { display: inline-flex; align-items: center; white-space: nowrap; }
 .profile-panel .pp-btn:hover:not([disabled]), .pp-titlebar .pp-btn:hover:not([disabled]) { border-color: #2a6ddf; background: #20335a; }
 .profile-panel .pp-btn[disabled], .pp-titlebar .pp-btn[disabled] { background: #141a24; color: #5a6a82; border-color: #1a2130; cursor: not-allowed; }
 .profile-panel .pp-btn.join-team-main { background: #1e3a26; border-color: #2f5c3a; }
@@ -1472,6 +1473,9 @@ html.menu-mode .pp-titlebar > .pp-btn { min-height: 30px; font-size: 13px; }
 /* the chosen team "as A, B, C" (not editable), the wider dimension name, the yellow warnings */
 /* the chosen team label takes the width it needs (never cut); the dimension name box gives way (2026-12-04) */
 .profile-panel .pp-ctl:has(> .pp-as) { flex-wrap: wrap; }
+/* beside the tier picker it wraps inside its own box, it never pushes the picker onto a line of its own (2026-12-07) */
+.profile-panel .pp-ctl:has(> #pp-team-tier) { flex-wrap: nowrap; }
+.profile-panel .pp-ctl:has(> #pp-team-tier) > .pp-as { flex: 0 1 auto; min-width: 7em; }
 .profile-panel .pp-ctl > .pp-as { flex: 0 0 auto; max-width: 100%; color: #8ddc9f; font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .profile-panel .pp-as-top { color: #d6ffe4; font-weight: 700; }
 .profile-panel .pp-ctl > .pp-dim-name-in { flex: 1 1 6em; min-width: 6em; max-width: 14em; }

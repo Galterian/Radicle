@@ -813,9 +813,10 @@ function renderPanel() {
   row(od.test = btn('Test my character', () => launchProfile(launchBody.testCharacter(testSel.value), `test game as ${chars.find(c => c.id === testSel.value)?.name || 'my character'}`), { disabled: !has }),
     [testSel],
     h('span', null, btn('Test Random character', () => launchProfile(launchBody.testRandom(propBox.checked), `test game with a random character${propBox.checked ? ' and other teams\' proposals' : ''}`), { class: 'pp-btn pp-alt' }),
-      h('label', { class: 'pp-check', title: 'Up to 3 NPCs / buildings / monsters other teams proposed to chaosD6-GameModels join the game; meet them and vote (+6..−6)' }, propBox, ' with other teams\' proposals'),
-      h('label', { class: 'pp-check pp-tts', title: 'NPCs and units speak their speech balloons aloud (Edge neural voices, chosen by race, unit type and personality; needs the internet)' },
-        ttsBox, ' use the text to speech ', ttsLangSel)));
+      h('label', { class: 'pp-check', title: 'Up to 3 NPCs / buildings / monsters other teams proposed to chaosD6-GameModels join the game; meet them and vote (+6..−6)' }, propBox, ' with other teams\' proposals')));
+  // the text to speech sits beside "Test my team" (user 2026-12-07: under Test Random it made both rows tall and gappy)
+  const ttsLabel = h('label', { class: 'pp-check pp-tts', title: 'NPCs and units speak their speech balloons aloud (Edge neural voices, chosen by race, unit type and personality; needs the internet)' },
+    ttsBox, ' text to speech ', ttsLangSel);
   // 2. Test my team "as <the chosen team>" <tier> (user 2026-12-04: no count — the team order below decides who
   // plays; the tier also drives "⚑ Join my team" in the Dimensions list and the allies of Create Dimension).
   const tierSel = sel([
@@ -826,7 +827,7 @@ function renderPanel() {
   const teamAsTitle = 'the team order below, without the greyed ones (tap a name there to leave it out)';
   const teamAs = chosen.length >= 2 ? asTeamEl(chosen, { title: teamAsTitle }) : h('span', { class: 'pp-as', text: 'needs 2+ characters in the team order', title: teamAsTitle });
   row(od.team = btn('Test my team', () => launchProfile(launchBody.testTeam(chosen.map(c => c.id), tierSel.value), `test game ${asTeamText(chosen)}`), { disabled: chosen.length < 2 }),
-    [teamAs, tierSel], null);
+    [teamAs, tierSel], ttsLabel);
   grid.append(teamOrderStrip(chars, away));
   // 3. Create Dimension <name> "as <the chosen team>" | Load old Dimension <saved>
   if (S.dimName == null) S.dimName = fancyDimName();
