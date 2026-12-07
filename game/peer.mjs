@@ -4455,7 +4455,7 @@ function standingOrder() {
 // same direction it came from, one hex further. null = not heading anywhere.
 function headingTile() {
   if (IS_HUMAN) return standingTarget ? { q: standingTarget.q, r: standingTarget.r } : null;
-  if (ttHeading && hg.action - ttHeading.action <= 1 && (ttHeading.q !== entity.tile.q || ttHeading.r !== entity.tile.r)) return { q: ttHeading.q, r: ttHeading.r };   // a scout of my team: its waypoint (team dialogues)
+  if (ttHeading && (hg.action - ttHeading.action <= 1 || /^(out|back)$/.test(ttSt?.scout?.st || '')) && (ttHeading.q !== entity.tile.q || ttHeading.r !== entity.tile.r)) return { q: ttHeading.q, r: ttHeading.r };   // a scout of my team: its waypoint (team dialogues)
   if (!lastMoveAim || hg.action - lastMoveAim.action > 1) return null;
   if (lastMoveAim.q === entity.tile.q && lastMoveAim.r === entity.tile.r) {
     const fr = lastMoveAim.from;
@@ -12449,6 +12449,7 @@ function ttS() {
 }
 function ttSave() {
   if (!ttSt) return;
+  ttSnapVer++;
   ttSt.seen = [...(ttSeenSet || [])].slice(-600);
   try { fsSync.mkdirSync(path.dirname(TT_FILE), { recursive: true }); const tmp = `${TT_FILE}.${process.pid}.tmp`; fsSync.writeFileSync(tmp, JSON.stringify(ttSt)); fsSync.renameSync(tmp, TT_FILE); } catch {}
 }
@@ -12560,7 +12561,7 @@ let ttRoleLogAt = -1;
 function ttRolePlan(cmd, owner, enemies) {
   if (!ttUnit()) return false;
   const want = ttJson(owner?.team_roles_json)[PEER_ID_STRING], role = ROLES.includes(want) ? want : '';
-  if (role !== ttRoleSeen) { ttRoleSeen = role; ttSpike = null; console.log(`[${PEER_LABEL}] team talk: my role — ${role ? `${ROLE_NAME[role]} (it ${ROLE_DOES[role]})` : 'none (I fight as I like)'}`); publishPublicState().catch(() => {}); }
+  if (role !== ttRoleSeen) { ttRoleSeen = role; ttSpike = null; ttSnapVer++; console.log(`[${PEER_LABEL}] team talk: my role — ${role ? `${ROLE_NAME[role]} (it ${ROLE_DOES[role]})` : 'none (I fight as I like)'}`); publishPublicState().catch(() => {}); }
   if (!role || cmd !== 'follow' || entity.life <= 0) return false;
   const me = { q: entity.tile.q, r: entity.tile.r }, hero = { q: owner.tile_q, r: owner.tile_r };
   const foes = enemies.filter(p => Number.isInteger(p.tile_q)).map(p => ({ p, at: _tq(p), dH: _hd(hero, _tq(p)), dMe: _hd(me, _tq(p)) }));
@@ -12641,7 +12642,7 @@ function ttScoutPlan(owner, enemies) {
   }
   if (_hd(me, hero) <= 2) {
     const text = reportText(sc.sight, hero);
-    S.report = { t: text, turn: hg.turn, n: sc.n }; S.scout = { ...sc, st: '' }; ttSave();
+    S.report = { t: text, turn: hg.turn, n: sc.n }; S.scout = { ...sc, st: '' }; ttHeading = null; ttSave();
     pendingSay = { action: hg.action, text };
     console.log(`[${PEER_LABEL}] team talk: my report to ${_nameOf(owner)} — ${text}`);
     publishPublicState().catch(() => {});
@@ -12659,14 +12660,22 @@ const TT_ROLES_FILE = path.join(ORDER_DIR, orderFileName(`tt_roles_hero_${PEER_L
 var ttRolesByKey = null, ttScoutOrders = null;
 const ttOf = (p) => { try { const o = p?.tt_json ? JSON.parse(p.tt_json) : null; return o && typeof o.k === 'string' ? o : null; } catch { return null; } };
 function ttRoles() { if (!ttRolesByKey) { try { ttRolesByKey = JSON.parse(fsSync.readFileSync(TT_ROLES_FILE, 'utf8')) || {}; } catch { ttRolesByKey = {}; } } return ttRolesByKey; }
-function ttSaveRoles() { try { fsSync.mkdirSync(path.dirname(TT_ROLES_FILE), { recursive: true }); fsSync.writeFileSync(TT_ROLES_FILE, JSON.stringify(ttRoles())); } catch {} }
+function ttSaveRoles() { ttSnapVer++; try { fsSync.mkdirSync(path.dirname(TT_ROLES_FILE), { recursive: true }); fsSync.writeFileSync(TT_ROLES_FILE, JSON.stringify(ttRoles())); } catch {} }
 function ttHeroSnap() {
   const R = ttRoles(), roles = {};
   if (Object.keys(R).length) for (const p of myFollowers()) { const tt = ttOf(p); if (tt && ROLES.includes(R[tt.k])) roles[p.peer_id] = R[tt.k]; }
   return { ...(Object.keys(roles).length ? { team_roles_json: JSON.stringify(roles) } : {}), ...(ttScoutOrders?.size ? { scout_json: JSON.stringify(Object.fromEntries(ttScoutOrders)) } : {}) };
 }
+var ttSnapMemo = null, ttSnapVer = 0;
 function ttSnapFields() {
   if (TT_OFF) return {};
+  const k = `${hg.action}|${ttSnapVer}|${IS_HUMAN ? myFollowers().length : ''}`;
+  if (ttSnapMemo?.k === k) return ttSnapMemo.v;
+  const v = ttSnapBuild();
+  ttSnapMemo = { k, v };
+  return v;
+}
+function ttSnapBuild() {
   if (!IS_HUMAN) { const o = { voice_who_json: JSON.stringify(ttInfo().who) }, t = ttSnap(); if (t) o.tt_json = t; return o; }
   return IS_COMPANION || SHADOW_OF ? {} : ttHeroSnap();
 }
@@ -12689,6 +12698,8 @@ function ttWordsOf(p, tt) {
   if (!c?.words || c.m !== (tt.m?.id || '')) return fb;
   return { ...fb, ...c.words, roles: { ...fb.roles, ...(c.words.roles || {}) } };
 }
+// my unit (another than `but`) out scouting or on its way back — one at a time (each walks the map open for everyone)
+const ttScoutOut = (but = '') => myFollowers().find(p => p.peer_id !== but && /^(out|back)$/.test(ttOf(p)?.sc || '')) || null;
 function ttTopics(u) {
   const tt = ttOf(u.p);
   if (!tt) return [{ id: 'tt:self', ask: 'How do you see yourself?', disabled: 'it does not answer yet' }];
@@ -12698,7 +12709,9 @@ function ttTopics(u) {
     if (cur) t.push({ id: 'role:none', ask: 'Fight as you like.' });
   }
   t.push({ id: 'tt:persona', ask: 'Describe your personality.' });
-  t.push(tt.sc === 'out' || tt.sc === 'back' ? { id: 'tt:scout', ask: 'Scout around and report! (out scouting…)', disabled: 'it is out scouting' } : { id: 'tt:scout', ask: 'Scout around and report!' });
+  const other = ttScoutOut(u.p.peer_id);
+  t.push(tt.sc === 'out' || tt.sc === 'back' ? { id: 'tt:scout', ask: 'Scout around and report! (out scouting…)', disabled: 'it is out scouting' }
+    : other ? { id: 'tt:scout', ask: 'Scout around and report!', disabled: `${heroNameOf(other)} is out scouting — one scout at a time` } : { id: 'tt:scout', ask: 'Scout around and report!' });
   return t;
 }
 // A team topic → { ask, text, lines } (the banter scene: my question, its answer); null = not now
@@ -12717,10 +12730,10 @@ function ttAnswer(u, topic) {
     return { ask: 'Describe your personality.', text: `${w.personality} ${mtext}`.trim(), lines: [{ peer_id: me, text: 'Describe your personality.' }, { peer_id: it, text: w.personality }, { peer_id: it, text: mtext }] };
   }
   if (topic === 'tt:scout') {
-    if (tt.sc === 'out' || tt.sc === 'back') return null;
+    if (tt.sc === 'out' || tt.sc === 'back' || ttScoutOut(it)) return null;   // one scout at a time
     ttScoutOrders ||= new Map();
     const n = Math.max(ttScoutOrders.get(it) || 0, tt.sn || 0) + 1;
-    ttScoutOrders.set(it, n); publishPublicState().catch(() => {});
+    ttScoutOrders.set(it, n); ttSnapVer++; publishPublicState().catch(() => {});
     const lines = [{ peer_id: me, text: 'Scout around and report!' }];
     if (tt.rep?.t) lines.push({ peer_id: it, text: `${w.report} ${tt.rep.t} (turn ${tt.rep.turn})` });   // asked again: the last report first
     lines.push({ peer_id: it, text: w.scout });
