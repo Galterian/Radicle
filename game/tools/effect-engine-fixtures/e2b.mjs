@@ -20,12 +20,15 @@ const statBuy = {
 };
 const BRANCHES = {
   effect_super_force: { pushed: (o) => o.moves.some(m => m.reason === 'pushed'), hitNoPush: (o) => o.hits.length > 0 && !o.moves.length, fizzled: fz('nobody in reach'), blocked: (o) => o.status === 'blocked' },
-  effect_space_bending: { lock1: (o) => o.locks.some(l => l.n === 1), lock2: (o) => o.locks.some(l => l.n === 2), trapLibrary: (o) => o.traps.some(t => t.library), trapAttached: (o) => o.traps.some(t => !t.library),
-    noFree: fz('no free tile within 10'), noCard: fz('no card to lay') },
-  effect_traps_mastery: { trap: (o) => o.traps.some(t => t.holder === 'effect_traps_mastery') && o.permanents.length === 1, fizzled: fz('no effect attached'), tickNoPerm: (o, c) => c._channel_tick && o.status === 'done' && !o.permanents.length },
+  // 2026-12-07: no alt trap — nobody in reach fizzles (the ∀ teleport building is peer.mjs)
+  effect_space_bending: { lock1: (o) => o.locks.some(l => l.n === 1), lock2: (o) => o.locks.some(l => l.n === 2), fizzled: fz('nobody in reach') },
+  effect_traps_mastery: { trap: (o) => o.traps.some(t => t.holder === 'effect_traps_mastery') && o.permanents.length === 1, fizzled: fz('no effect attached'),
+    every2: (o) => o.traps.filter(t => t.trigger === 'enter' && t.card_id === null).length === 2,   // 2026-12-07 ∀: 2 more traps nearby
+    tickNoPerm: (o, c) => c._channel_tick && o.status === 'done' && !o.permanents.length },
   effect_blessing_curse: { channelTarget: (o) => o.channels.some(ch => ch.target && ch.stop === 'held'), channelNoTarget: (o) => o.channels.some(ch => ch.target === null), empty: (o) => has(o, 'stands empty') && o.permanents.length === 1 },
   effect_teleportation: { chosen: (o, c) => c.target?.kind === 'tile' && o.moves.some(m => m.q === c.target.ref.q && m.r === c.target.ref.r), notFree: (o) => has(o, 'random tile instead') && o.moves.length,
-    random: (o, c) => c.target?.kind !== 'tile' && o.moves.length, ally: (o, c) => o.moves.some(m => m.who !== c.actor), fizzled: fz('no free tile within 10') },
+    random: (o, c) => c.target?.kind !== 'tile' && o.moves.length, ally: (o, c) => o.moves.some(m => m.who !== c.actor), fizzled: fz('no free tile within 10'),
+    facing: (o) => has(o, '∀ teleport 50 hexes ahead'), facingNone: fz('no free tile 50 hexes ahead') },   // 2026-12-07 ∀
   effect_banish: { far: (o, c, w) => o.moves.some(m => hd(w.tileOf(c.actor), m) >= 18), near: (o, c, w) => o.moves.some(m => hd(w.tileOf(c.actor), m) < 18), holds: (o) => o.status === 'fizzled' && has(o, ' holds ('),
     nobody: fz('nobody in reach'), noTile: fz('no free tile to banish to') },
   effect_creation: { chosen: (o, c) => c.target?.kind === 'tile' && o.obstacles.some(x => x.q === c.target.ref.q && x.r === c.target.ref.r), auto: (o, c) => c.target?.kind !== 'tile' && o.obstacles.length, three: (o) => o.obstacles.length === 3, quarry: (o, c) => c.every && has(o, 'Stone Quarry'), fizzled: fz('no free hex in front') },
@@ -50,6 +53,12 @@ function withMap(w, R = 12, library = []) {
       if ((dq || dr) && hd(t, { q: 0, r: 0 }) <= R && w.isFree(t.q, t.r)) out.push(t);
     }
     return out;
+  };
+  // 2026-12-07: free walkable hexes anywhere (the terrain from the seed — here: no unit on it), sorted q, r
+  w.farFreeNear = (q, r, d) => {
+    const out = [];
+    for (let dq = -d; dq <= d; dq++) for (let dr = Math.max(-d, -dq - d); dr <= Math.min(d, -dq + d); dr++) { const t = { q: q + dq, r: r + dr }; if (w.isFree(t.q, t.r)) out.push(t); }
+    return out.sort((a, b) => a.q - b.q || a.r - b.r);
   };
   w.library = () => library;
   w.tileTokensAt = () => [];
@@ -98,7 +107,8 @@ export default function e2b(h) {
       ['tile adjacent', { ...b, target: { kind: 'tile', ref: { q: 0, r: -1 } } }], ['tile far 3', { ...b, target: { kind: 'tile', ref: { q: 3, r: -1 } } }],
       ['tile 11 away', { ...b, target: { kind: 'tile', ref: { q: 11, r: 0 } } }], ['tile occupied', { ...b, target: { kind: 'tile', ref: { q: 1, r: 0 } } }],
       ['attach', { ...b, attach: ATTACH }], ['attach no card id', { ...b, attach: { effect_id: 'effect_sleep', elements: ['elem_souls'] }, target: null }],
-      ['attach empty', { ...b, attach: { effect_id: 'effect_sleep', elements: [] } }],
+      ['attach empty', { ...b, attach: { effect_id: 'effect_sleep', elements: [] } }], ['attach ∀', { ...b, every: true, attach: ATTACH }],
+      ['∀ facing south-east', { ...b, every: true, facing: { dq: 0, dr: 1 } }], ['∀ facing west', { ...b, every: true, facing: { dq: -1, dr: 0 }, target: null }],
       ['link A will', { ...b, link: { peer_id: 'A', stat: 'will' } }], ['link A bogus', { ...b, link: { peer_id: 'A', stat: 'bogus' } }],
       ['link A ∀', { ...b, every: true, link: { peer_id: 'A', stat: 'matter' } }], ['link E', { ...b, link: { peer_id: 'E', stat: 'will' } }], ['link self', { ...b, link: { peer_id: 'C' } }],
       ['phylactery E haste', { ...b, phylactery: { peer_id: 'E', perm: 'effect_haste' } }], ['phylactery E class', { ...b, phylactery: { peer_id: 'E', perm: 'class_rogue' } }],

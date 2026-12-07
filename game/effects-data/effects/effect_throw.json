@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_throw",
   "name": "Throw",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -14,13 +14,14 @@
   "kind": "damage",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "Damage. You may also remove all location tokens and character tokens from a nearby enemy to a nearby location and transform them to location permanents if needed."
   },
-  "text": "You may also throw a location-token permanent (yours or a nearby location's) to a nearby location (point-buy ability): must beat the permanent token element with your point-buy die for that element.",
+  "text": "Damage. You may also remove one location token or character token from a nearby enemy to a nearby location and transform it to a location permanent if needed.",
   "flags": {
     "damage": "delta",
     "scope": "target",
-    "pullToken": true
+    "throwTokens": true
   },
   "bot": {
     "tags": [
@@ -78,7 +79,7 @@
       "effect_super_force"
     ],
     "logic": {
-      "description": "Reworked 2026-10-29 as Force Smash / Pull. With an enemy in contact: delta damage on Air (Will). Otherwise Force Pull: a bonus tile token on an adjacent tile not under an ally (the element where my stat is biggest first) is contested with an Air point-buy as under Rule 24 — the die ≥ the token value moves the token onto my tile (general_ux_tokens: one per element, bigger wins).",
+      "description": "Reworked 2026-10-29 as Force Smash / Pull. With an enemy in contact: delta damage on Air (Will). Otherwise Force Pull: a bonus tile token on an adjacent tile not under an ally (the element where my stat is biggest first) is contested with an Air point-buy as under Rule 24 — the die ≥ the token value moves the token onto my tile (general_ux_tokens: one per element, bigger wins). 2026-12-07 (user): reworked (flags.throwTokens; was pullToken): always the delta damage; then the target's best positive token — a bonus tile token on its tile or a stat (character) token on it, highest value first, id order — leaves it and lies on MY tile as a bonus tile token (Force Pull plumbing: pulls → the owner drops it, I re-create it); no die contest any more. ∀: every such token.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -297,361 +298,308 @@
         ]
       },
       {
+        "call": [
+          "require_recipients"
+        ]
+      },
+      {
+        "map": [
+          {
+            "var": "recipients"
+          },
+          {
+            "call": [
+              "hit",
+              {
+                "var": "def"
+              },
+              [
+                {
+                  "obj": {
+                    "kind": "main",
+                    "sum": {
+                      "call": [
+                        "main_delta",
+                        {
+                          "var": "def"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            ]
+          },
+          "def"
+        ]
+      },
+      {
         "if": [
           {
-            "ctx_has": [
-              "tileTokensAt"
+            "and": [
+              {
+                "len": [
+                  {
+                    "var": "recipients"
+                  }
+                ]
+              },
+              {
+                "===": [
+                  {
+                    "out": "status"
+                  },
+                  "done"
+                ]
+              }
             ]
           },
           {
             "let": [
               {
-                "ally_tiles": {
-                  "filter": [
+                "tgt": {
+                  "at": [
                     {
-                      "map": [
-                        {
-                          "filter": [
-                            {
-                              "peers": []
-                            },
-                            {
-                              "and": [
-                                {
-                                  "!==": [
-                                    {
-                                      "var": "id"
-                                    },
-                                    {
-                                      "var": "me"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "call": [
-                                    "alive",
-                                    {
-                                      "var": "id"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "!": [
-                                    {
-                                      "enemy_of": [
-                                        {
-                                          "var": "me"
-                                        },
-                                        {
-                                          "var": "id"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                }
-                              ]
-                            },
-                            "id"
-                          ]
-                        },
-                        {
-                          "tile_of": [
-                            {
-                              "var": "id"
-                            }
-                          ]
-                        },
-                        "id"
-                      ]
+                      "var": "recipients"
                     },
-                    {
-                      "var": "t"
-                    },
-                    "t"
+                    0
                   ]
                 }
               },
               {
                 "let": [
                   {
-                    "cands": {
-                      "sort_by": [
+                    "tt": {
+                      "tile_of": [
                         {
-                          "reduce": [
+                          "var": "tgt"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "let": [
+                      {
+                        "cands": {
+                          "sort_by": [
                             {
-                              "map": [
+                              "concat": [
                                 {
-                                  "filter": [
+                                  "map": [
                                     {
-                                      "neighbours": [
+                                      "filter": [
                                         {
-                                          "var": "my_tile.q"
-                                        },
-                                        {
-                                          "var": "my_tile.r"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "none": [
-                                        {
-                                          "var": "ally_tiles"
+                                          "tile_tokens_at": [
+                                            {
+                                              "var": "tt.q"
+                                            },
+                                            {
+                                              "var": "tt.r"
+                                            }
+                                          ]
                                         },
                                         {
                                           "and": [
                                             {
                                               "===": [
                                                 {
-                                                  "var": "a.q"
+                                                  "var": "tk.kind"
                                                 },
-                                                {
-                                                  "var": "n.q"
-                                                }
+                                                "bonus"
                                               ]
                                             },
                                             {
-                                              "===": [
+                                              ">": [
                                                 {
-                                                  "var": "a.r"
+                                                  "var": "tk.value"
                                                 },
-                                                {
-                                                  "var": "n.r"
-                                                }
+                                                0
                                               ]
                                             }
                                           ]
                                         },
-                                        "a"
-                                      ]
-                                    },
-                                    "n"
-                                  ]
-                                },
-                                {
-                                  "filter": [
-                                    {
-                                      "tile_tokens_at": [
-                                        {
-                                          "var": "n.q"
-                                        },
-                                        {
-                                          "var": "n.r"
-                                        }
+                                        "tk"
                                       ]
                                     },
                                     {
-                                      "and": [
-                                        {
-                                          "===": [
+                                      "obj": {
+                                        "id": {
+                                          "var": "tk.id"
+                                        },
+                                        "owner": {
+                                          "var": "tk.owner"
+                                        },
+                                        "elem": {
+                                          "var": "tk.elem"
+                                        },
+                                        "value": {
+                                          "var": "tk.value"
+                                        },
+                                        "item": {
+                                          "or": [
                                             {
-                                              "var": "tk.kind"
+                                              "var": "tk.item"
                                             },
-                                            "bonus"
+                                            null
                                           ]
                                         },
-                                        {
-                                          "!==": [
-                                            {
-                                              "var": "tk.owner"
-                                            },
-                                            {
-                                              "var": "me"
-                                            }
-                                          ]
-                                        }
-                                      ]
+                                        "from": "tile"
+                                      }
                                     },
                                     "tk"
                                   ]
                                 },
-                                "n"
-                              ]
-                            },
-                            {
-                              "concat": [
                                 {
-                                  "var": "acc"
-                                },
-                                {
-                                  "var": "current"
+                                  "map": [
+                                    {
+                                      "filter": [
+                                        {
+                                          "stat_tokens_of": [
+                                            {
+                                              "var": "tgt"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          ">": [
+                                            {
+                                              "var": "tk.value"
+                                            },
+                                            0
+                                          ]
+                                        },
+                                        "tk"
+                                      ]
+                                    },
+                                    {
+                                      "obj": {
+                                        "id": {
+                                          "var": "tk.id"
+                                        },
+                                        "owner": {
+                                          "var": "tgt"
+                                        },
+                                        "elem": {
+                                          "var": "tk.elem"
+                                        },
+                                        "value": {
+                                          "var": "tk.value"
+                                        },
+                                        "item": null,
+                                        "from": "stat"
+                                      }
+                                    },
+                                    "tk"
+                                  ]
                                 }
                               ]
                             },
-                            []
-                          ]
-                        },
-                        {
-                          "desc": {
-                            "call": [
-                              "my_stat",
-                              {
-                                "var": "it.elem"
+                            {
+                              "desc": {
+                                "var": "it.value"
                               }
-                            ]
-                          }
-                        },
-                        {
-                          "locale": {
-                            "var": "it.id"
-                          }
+                            },
+                            {
+                              "locale": {
+                                "var": "it.id"
+                              }
+                            }
+                          ]
                         }
-                      ]
-                    }
-                  },
-                  {
-                    "if": [
-                      {
-                        "len": [
-                          {
-                            "var": "cands"
-                          }
-                        ]
                       },
                       {
                         "let": [
                           {
-                            "tk": {
-                              "at": [
+                            "take": {
+                              "if": [
+                                {
+                                  "var": "cast.every"
+                                },
                                 {
                                   "var": "cands"
                                 },
-                                0
+                                {
+                                  "slice": [
+                                    {
+                                      "var": "cands"
+                                    },
+                                    0,
+                                    1
+                                  ]
+                                }
                               ]
                             }
                           },
                           {
-                            "let": [
+                            "if": [
                               {
-                                "pb": {
-                                  "call": [
-                                    "buy_pb",
-                                    {
-                                      "call": [
-                                        "my_stat",
-                                        {
-                                          "var": "tk.elem"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "cat": [
-                                        "pull:",
-                                        {
-                                          "var": "tk.id"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                }
+                                "len": [
+                                  {
+                                    "var": "take"
+                                  }
+                                ]
                               },
                               {
-                                "if": [
+                                "seq": [
                                   {
-                                    "!": [
+                                    "map": [
                                       {
-                                        "var": "pb.fail"
-                                      }
-                                    ]
-                                  },
-                                  {
-                                    "seq": [
+                                        "var": "take"
+                                      },
                                       {
-                                        "if": [
+                                        "emit": [
+                                          "pulls",
                                           {
-                                            ">=": [
-                                              {
-                                                "var": "pb.value"
+                                            "obj": {
+                                              "by": {
+                                                "var": "me"
                                               },
-                                              {
-                                                "var": "tk.value"
-                                              }
-                                            ]
-                                          },
-                                          {
-                                            "seq": [
-                                              {
-                                                "emit": [
-                                                  "pulls",
-                                                  {
-                                                    "obj": {
-                                                      "by": {
-                                                        "var": "me"
-                                                      },
-                                                      "token_id": {
-                                                        "var": "tk.id"
-                                                      },
-                                                      "owner": {
-                                                        "var": "tk.owner"
-                                                      },
-                                                      "elem": {
-                                                        "var": "tk.elem"
-                                                      },
-                                                      "value": {
-                                                        "var": "tk.value"
-                                                      },
-                                                      "item": {
-                                                        "or": [
-                                                          {
-                                                            "var": "tk.item"
-                                                          },
-                                                          null
-                                                        ]
-                                                      },
-                                                      "q": {
-                                                        "var": "my_tile.q"
-                                                      },
-                                                      "r": {
-                                                        "var": "my_tile.r"
-                                                      }
-                                                    }
-                                                  }
-                                                ]
+                                              "token_id": {
+                                                "var": "it.id"
                                               },
-                                              {
-                                                "note": [
-                                                  "pulled ",
-                                                  {
-                                                    "or": [
-                                                      {
-                                                        "var": "tk.item"
-                                                      },
-                                                      {
-                                                        "var": "tk.elem"
-                                                      }
-                                                    ]
-                                                  },
-                                                  " (",
-                                                  {
-                                                    "var": "tk.value"
-                                                  },
-                                                  ") with a ",
-                                                  {
-                                                    "var": "pb.value"
-                                                  }
-                                                ]
-                                              }
-                                            ]
-                                          },
-                                          {
-                                            "note": [
-                                              "pull failed: die ",
-                                              {
-                                                "var": "pb.value"
+                                              "owner": {
+                                                "var": "it.owner"
                                               },
-                                              " < token ",
-                                              {
-                                                "var": "tk.value"
+                                              "elem": {
+                                                "var": "it.elem"
+                                              },
+                                              "value": {
+                                                "var": "it.value"
+                                              },
+                                              "item": {
+                                                "var": "it.item"
+                                              },
+                                              "from": {
+                                                "var": "it.from"
+                                              },
+                                              "q": {
+                                                "var": "my_tile.q"
+                                              },
+                                              "r": {
+                                                "var": "my_tile.r"
                                               }
-                                            ]
+                                            }
                                           }
                                         ]
                                       },
+                                      "it"
+                                    ]
+                                  },
+                                  {
+                                    "note": [
+                                      "thrown: ",
                                       {
-                                        "set": [
-                                          "recipients",
-                                          []
+                                        "len": [
+                                          {
+                                            "var": "take"
+                                          }
                                         ]
-                                      }
+                                      },
+                                      " token(s) of ",
+                                      {
+                                        "var": "tgt"
+                                      },
+                                      " onto my tile"
                                     ]
                                   }
                                 ]
@@ -669,89 +617,11 @@
         ]
       },
       {
-        "if": [
-          {
-            "and": [
-              {
-                "!": [
-                  {
-                    "len": [
-                      {
-                        "out": "pulls"
-                      }
-                    ]
-                  }
-                ]
-              },
-              {
-                "!": [
-                  {
-                    "some": [
-                      {
-                        "out": "notes"
-                      },
-                      {
-                        "starts_with": [
-                          {
-                            "var": "n"
-                          },
-                          "pull failed"
-                        ]
-                      },
-                      "n"
-                    ]
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "seq": [
-              {
-                "call": [
-                  "require_recipients"
-                ]
-              },
-              {
-                "map": [
-                  {
-                    "var": "recipients"
-                  },
-                  {
-                    "call": [
-                      "hit",
-                      {
-                        "var": "def"
-                      },
-                      [
-                        {
-                          "obj": {
-                            "kind": "main",
-                            "sum": {
-                              "call": [
-                                "main_delta",
-                                {
-                                  "var": "def"
-                                }
-                              ]
-                            }
-                          }
-                        }
-                      ]
-                    ]
-                  },
-                  "def"
-                ]
-              }
-            ]
-          }
-        ]
-      },
-      {
         "call": [
           "finish"
         ]
       }
     ]
-  }
+  },
+  "every_text": "Damage. All location / character tokens of a nearby enemy go to a nearby location (as location tokens)."
 }

@@ -18,7 +18,8 @@ const BRANCHES = {
   effect_nature_embrace: { lift: (o, c) => o.statTokens.some(t => t.on === c.actor && t.value > 0), dent: (o, c) => o.statTokens.some(t => t.on === c.actor && t.value < 0) },   // (hostile: gone 2026-12-05 — Aura ∀ widens a buff to allies only)
   effect_oblivion: { lockNext: (o) => o.locks.some(l => l.restOfTurn && l.nextTurn), landed: perm.landed, fizzled: (o) => o.status === 'fizzled' && !o.permanents.length },
   effect_inner_fire: perm, effect_emotions_bombard: perm, effect_aura: perm, effect_disable: perm, effect_delay_time: perm, effect_empower: perm, effect_super_sense: perm,
-  effect_turn_life: { healAlly: (o, c) => o.heals.some(h => h.on !== c.actor), healMe: (o, c) => o.heals.some(h => h.on === c.actor), hit: (o) => o.hits.length > 0 && !o.heals.length },
+  effect_turn_life: { healAlly: (o, c) => o.heals.some(h => h.on !== c.actor), healMe: (o, c) => o.heals.some(h => h.on === c.actor), hit: (o) => o.hits.length > 0 && !o.heals.length,
+    healAll: (o, c) => !!c.every && o.heals.length >= 2 && o.heals[0].on === c.actor },   // 2026-12-07 ∀: me + every ally within 1
   effect_balefire: { completesAlone: (o) => o.status === 'done' && !o.hits.length && o.draw === 5 && o.permanents.length === 1, hit: (o) => o.hits.length > 0 && o.permanents.length === 1, tickNoPerm: (o, c) => c._channel_tick && o.status === 'done' && !o.permanents.length },
   effect_poison: { trapCard: (o) => o.traps.some(t => t.card_id), trapAlone: (o) => o.traps.length && !o.hits.length, hitAndTrap: (o) => o.traps.length && o.hits.length, tickNoTrap: (o, c) => c._channel_tick && o.status === 'done' && !o.traps.length },
   effect_sleep: { trap: (o) => o.traps.some(t => t.trigger === 'enter' && t.mode === 'perm'), trapCard: (o) => o.traps.some(t => t.card_id), tickNoTrap: (o, c) => c._channel_tick && o.status === 'done' && !o.traps.length },

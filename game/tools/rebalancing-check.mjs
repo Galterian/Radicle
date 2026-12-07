@@ -303,6 +303,14 @@ export const RULE_KEYS = {
   everyReviveRange: (v) => Number.isInteger(v) && v >= 2 && v <= 10,
   // 2026-12-06: Phantom ∀ starts holding a permanent; Possess ∀ plays a summon of mine within N.
   everyStartPerm: (v, c, E) => typeof v === 'string' && (!E || !!E[v]),
+  // 2026-12-07 (batch E4): Space Bending ∀ teleport building, Super Sense ∀ range, Teleportation ∀ facing jump, Throw
+  // tokens, Traps Mastery ∀ extra traps, Turn Life ∀ heal range.
+  everyTeleportBuilding: (v) => v === true,
+  everySenseRange: (v) => Number.isInteger(v) && v >= 2 && v <= 5,
+  everyFacingTeleport: (v) => Number.isInteger(v) && v >= 10 && v <= 60,
+  throwTokens: (v) => v === true,
+  everyExtraTraps: (v) => Number.isInteger(v) && v >= 1 && v <= 2,
+  everyHealAllies: (v) => Number.isInteger(v) && v >= 1 && v <= 3,
   everyPossessSummon: (v) => Number.isInteger(v) && v >= 1 && v <= 3,
   permTurns: (v) => Number.isInteger(v) && v >= 1 && v <= 3,
   hides: (v) => typeof v === 'boolean',

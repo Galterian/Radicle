@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_teleportation",
   "name": "Teleportation",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -14,15 +14,16 @@
   "kind": "relocation",
   "duration": "instant",
   "every": {
-    "behaviour": "none",
-    "note": "paper ∀ (instant, unknown location) not modelled"
+    "behaviour": "resolver",
+    "note": "Instant. You or a nearby ally (the adjacent ally with less life, as without ∀) teleport willingly 50 hexes away in your character's facing direction (the free walkable hex nearest that point, within 3 of it)."
   },
   "text": "You or a subject teleport willingly to a known location.",
-  "every_text": "Instant. You or a subject teleport willingly to an unknown location.",
+  "every_text": "Instant. You or a nearby ally teleport willingly to a known location 50 hexes away in your facing direction.",
   "flags": {
     "teleportSelf": true,
     "tileTarget": true,
-    "everyInstant": true
+    "everyInstant": true,
+    "everyFacingTeleport": 50
   },
   "card": {
     "name": "Teleportation",
@@ -70,7 +71,7 @@
       "effect_banish"
     ],
     "logic": {
-      "description": "Implemented (2026-10-29). The left-clicked free tile within 10 hexes (general_ux_range_cast_target; none chosen or not free → a random free known tile within 10) receives me or the adjacent ally with less life (tie → me). ∀: instant (general_ux_instants).",
+      "description": "Implemented (2026-10-29). The left-clicked free tile within 10 hexes (general_ux_range_cast_target; none chosen or not free → a random free known tile within 10) receives me or the adjacent ally with less life (tie → me). ∀: instant (general_ux_instants). 2026-12-07 (user): ∀ (flags.everyFacingTeleport 50): the destination is my tile + 50 × my facing (cast.facing, peer.mjs facingFor) — the free walkable hex nearest it within 3 (ctx far_free_near: terrain from the map seed, so an undiscovered hex counts); none → fizzled. The plain cast is unchanged (the chosen tile within 10, else a random one).",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -276,141 +277,309 @@
         ]
       },
       {
-        "set": [
-          "tmp",
-          {
-            "if": [
-              {
-                "===": [
-                  {
-                    "var": "cast.target.kind"
-                  },
-                  "tile"
-                ]
-              },
-              {
-                "var": "cast.target.ref"
-              },
-              null
-            ]
-          }
-        ]
-      },
-      {
         "if": [
           {
-            "and": [
-              {
-                "var": "tmp"
-              },
-              {
-                "!": [
-                  {
-                    "and": [
-                      {
-                        "is_free": [
-                          {
-                            "var": "tmp.q"
-                          },
-                          {
-                            "var": "tmp.r"
-                          }
-                        ]
-                      },
-                      {
-                        "<=": [
-                          {
-                            "hex_dist": [
-                              {
-                                "var": "my_tile"
-                              },
-                              {
-                                "var": "tmp"
-                              }
-                            ]
-                          },
-                          10
-                        ]
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "seq": [
-              {
-                "note": [
-                  "tile (",
-                  {
-                    "var": "tmp.q"
-                  },
-                  ",",
-                  {
-                    "var": "tmp.r"
-                  },
-                  ") not free within 10 — random tile instead"
-                ]
-              },
-              {
-                "set": [
-                  "tmp",
-                  null
-                ]
-              }
-            ]
-          }
-        ]
-      },
-      {
-        "if": [
-          {
-            "!": [
-              {
-                "var": "tmp"
-              }
-            ]
+            "var": "cast.every"
           },
           {
             "let": [
               {
-                "free": {
-                  "free_tiles_within": [
+                "f": {
+                  "or": [
                     {
-                      "var": "my_tile.q"
+                      "var": "cast.facing"
                     },
                     {
-                      "var": "my_tile.r"
-                    },
-                    10
+                      "obj": {
+                        "dq": 1,
+                        "dr": 0
+                      }
+                    }
                   ]
                 }
               },
               {
-                "if": [
+                "let": [
                   {
-                    "len": [
-                      {
-                        "var": "free"
+                    "aim": {
+                      "obj": {
+                        "q": {
+                          "+": [
+                            {
+                              "var": "my_tile.q"
+                            },
+                            {
+                              "*": [
+                                {
+                                  "var": "f.dq"
+                                },
+                                50
+                              ]
+                            }
+                          ]
+                        },
+                        "r": {
+                          "+": [
+                            {
+                              "var": "my_tile.r"
+                            },
+                            {
+                              "*": [
+                                {
+                                  "var": "f.dr"
+                                },
+                                50
+                              ]
+                            }
+                          ]
+                        }
                       }
-                    ]
+                    }
                   },
                   {
-                    "set": [
-                      "tmp",
+                    "let": [
                       {
-                        "at": [
+                        "cands": {
+                          "sort_by": [
+                            {
+                              "far_free_near": [
+                                {
+                                  "var": "aim.q"
+                                },
+                                {
+                                  "var": "aim.r"
+                                },
+                                3
+                              ]
+                            },
+                            {
+                              "asc": {
+                                "hex_dist": [
+                                  {
+                                    "var": "it"
+                                  },
+                                  {
+                                    "var": "aim"
+                                  }
+                                ]
+                              }
+                            },
+                            {
+                              "asc": {
+                                "var": "it.q"
+                              }
+                            },
+                            {
+                              "asc": {
+                                "var": "it.r"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "if": [
                           {
-                            "var": "free"
-                          },
-                          {
-                            "rng": [
-                              "teleport",
+                            "!": [
                               {
                                 "len": [
                                   {
-                                    "var": "free"
+                                    "var": "cands"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "call": [
+                              "fizzle",
+                              "no free tile 50 hexes ahead"
+                            ]
+                          },
+                          {
+                            "let": [
+                              {
+                                "t": {
+                                  "at": [
+                                    {
+                                      "var": "cands"
+                                    },
+                                    0
+                                  ]
+                                },
+                                "ally": {
+                                  "at": [
+                                    {
+                                      "sort_by": [
+                                        {
+                                          "filter": [
+                                            {
+                                              "peers": []
+                                            },
+                                            {
+                                              "and": [
+                                                {
+                                                  "!==": [
+                                                    {
+                                                      "var": "id"
+                                                    },
+                                                    {
+                                                      "var": "me"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "call": [
+                                                    "alive",
+                                                    {
+                                                      "var": "id"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "!": [
+                                                    {
+                                                      "enemy_of": [
+                                                        {
+                                                          "var": "me"
+                                                        },
+                                                        {
+                                                          "var": "id"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "<=": [
+                                                    {
+                                                      "dist": [
+                                                        {
+                                                          "var": "me"
+                                                        },
+                                                        {
+                                                          "var": "id"
+                                                        }
+                                                      ]
+                                                    },
+                                                    1
+                                                  ]
+                                                },
+                                                {
+                                                  "<": [
+                                                    {
+                                                      "life_of": [
+                                                        {
+                                                          "var": "id"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "life_of": [
+                                                        {
+                                                          "var": "me"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            "id"
+                                          ]
+                                        },
+                                        {
+                                          "asc": {
+                                            "life_of": [
+                                              {
+                                                "var": "it"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        {
+                                          "locale": {
+                                            "var": "it"
+                                          }
+                                        }
+                                      ]
+                                    },
+                                    0
+                                  ]
+                                }
+                              },
+                              {
+                                "seq": [
+                                  {
+                                    "emit": [
+                                      "moves",
+                                      {
+                                        "obj": {
+                                          "who": {
+                                            "or": [
+                                              {
+                                                "var": "ally"
+                                              },
+                                              {
+                                                "var": "me"
+                                              }
+                                            ]
+                                          },
+                                          "q": {
+                                            "var": "t.q"
+                                          },
+                                          "r": {
+                                            "var": "t.r"
+                                          },
+                                          "reason": "teleported"
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "note": [
+                                      "∀ teleport 50 hexes ahead to (",
+                                      {
+                                        "var": "t.q"
+                                      },
+                                      ",",
+                                      {
+                                        "var": "t.r"
+                                      },
+                                      ")"
+                                    ]
+                                  },
+                                  {
+                                    "if": [
+                                      {
+                                        "var": "ally"
+                                      },
+                                      {
+                                        "note": [
+                                          "teleports ally ",
+                                          {
+                                            "var": "ally"
+                                          },
+                                          " (life ",
+                                          {
+                                            "life_of": [
+                                              {
+                                                "var": "ally"
+                                              }
+                                            ]
+                                          },
+                                          " < mine ",
+                                          {
+                                            "life_of": [
+                                              {
+                                                "var": "me"
+                                              }
+                                            ]
+                                          },
+                                          ")"
+                                        ]
+                                      }
+                                    ]
                                   }
                                 ]
                               }
@@ -423,184 +592,339 @@
                 ]
               }
             ]
-          }
-        ]
-      },
-      {
-        "if": [
-          {
-            "!": [
-              {
-                "var": "tmp"
-              }
-            ]
           },
           {
-            "call": [
-              "fizzle",
-              "no free tile within 10"
-            ]
-          },
-          {
-            "let": [
+            "seq": [
               {
-                "ally": {
-                  "at": [
-                    {
-                      "sort_by": [
-                        {
-                          "filter": [
-                            {
-                              "peers": []
-                            },
-                            {
-                              "and": [
-                                {
-                                  "!==": [
-                                    {
-                                      "var": "id"
-                                    },
-                                    {
-                                      "var": "me"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "call": [
-                                    "alive",
-                                    {
-                                      "var": "id"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "!": [
-                                    {
-                                      "enemy_of": [
-                                        {
-                                          "var": "me"
-                                        },
-                                        {
-                                          "var": "id"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "<=": [
-                                    {
-                                      "dist": [
-                                        {
-                                          "var": "me"
-                                        },
-                                        {
-                                          "var": "id"
-                                        }
-                                      ]
-                                    },
-                                    1
-                                  ]
-                                },
-                                {
-                                  "<": [
-                                    {
-                                      "life_of": [
-                                        {
-                                          "var": "id"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "life_of": [
-                                        {
-                                          "var": "me"
-                                        }
-                                      ]
-                                    }
-                                  ]
-                                }
-                              ]
-                            },
-                            "id"
-                          ]
-                        },
-                        {
-                          "asc": {
-                            "life_of": [
-                              {
-                                "var": "it"
-                              }
-                            ]
-                          }
-                        },
-                        {
-                          "locale": {
-                            "var": "it"
-                          }
-                        }
-                      ]
-                    },
-                    0
-                  ]
-                }
+                "set": [
+                  "tmp",
+                  {
+                    "if": [
+                      {
+                        "===": [
+                          {
+                            "var": "cast.target.kind"
+                          },
+                          "tile"
+                        ]
+                      },
+                      {
+                        "var": "cast.target.ref"
+                      },
+                      null
+                    ]
+                  }
+                ]
               },
               {
-                "seq": [
+                "if": [
                   {
-                    "emit": [
-                      "moves",
+                    "and": [
                       {
-                        "obj": {
-                          "who": {
-                            "or": [
+                        "var": "tmp"
+                      },
+                      {
+                        "!": [
+                          {
+                            "and": [
                               {
-                                "var": "ally"
+                                "is_free": [
+                                  {
+                                    "var": "tmp.q"
+                                  },
+                                  {
+                                    "var": "tmp.r"
+                                  }
+                                ]
                               },
                               {
-                                "var": "me"
+                                "<=": [
+                                  {
+                                    "hex_dist": [
+                                      {
+                                        "var": "my_tile"
+                                      },
+                                      {
+                                        "var": "tmp"
+                                      }
+                                    ]
+                                  },
+                                  10
+                                ]
                               }
                             ]
-                          },
-                          "q": {
-                            "var": "tmp.q"
-                          },
-                          "r": {
-                            "var": "tmp.r"
-                          },
-                          "reason": "teleported"
-                        }
+                          }
+                        ]
                       }
                     ]
                   },
                   {
-                    "if": [
-                      {
-                        "var": "ally"
-                      },
+                    "seq": [
                       {
                         "note": [
-                          "teleports ally ",
+                          "tile (",
                           {
-                            "var": "ally"
+                            "var": "tmp.q"
                           },
-                          " (life ",
+                          ",",
                           {
-                            "life_of": [
+                            "var": "tmp.r"
+                          },
+                          ") not free within 10 — random tile instead"
+                        ]
+                      },
+                      {
+                        "set": [
+                          "tmp",
+                          null
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "!": [
+                      {
+                        "var": "tmp"
+                      }
+                    ]
+                  },
+                  {
+                    "let": [
+                      {
+                        "free": {
+                          "free_tiles_within": [
+                            {
+                              "var": "my_tile.q"
+                            },
+                            {
+                              "var": "my_tile.r"
+                            },
+                            10
+                          ]
+                        }
+                      },
+                      {
+                        "if": [
+                          {
+                            "len": [
+                              {
+                                "var": "free"
+                              }
+                            ]
+                          },
+                          {
+                            "set": [
+                              "tmp",
+                              {
+                                "at": [
+                                  {
+                                    "var": "free"
+                                  },
+                                  {
+                                    "rng": [
+                                      "teleport",
+                                      {
+                                        "len": [
+                                          {
+                                            "var": "free"
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "if": [
+                  {
+                    "!": [
+                      {
+                        "var": "tmp"
+                      }
+                    ]
+                  },
+                  {
+                    "call": [
+                      "fizzle",
+                      "no free tile within 10"
+                    ]
+                  },
+                  {
+                    "let": [
+                      {
+                        "ally": {
+                          "at": [
+                            {
+                              "sort_by": [
+                                {
+                                  "filter": [
+                                    {
+                                      "peers": []
+                                    },
+                                    {
+                                      "and": [
+                                        {
+                                          "!==": [
+                                            {
+                                              "var": "id"
+                                            },
+                                            {
+                                              "var": "me"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "call": [
+                                            "alive",
+                                            {
+                                              "var": "id"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "!": [
+                                            {
+                                              "enemy_of": [
+                                                {
+                                                  "var": "me"
+                                                },
+                                                {
+                                                  "var": "id"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "<=": [
+                                            {
+                                              "dist": [
+                                                {
+                                                  "var": "me"
+                                                },
+                                                {
+                                                  "var": "id"
+                                                }
+                                              ]
+                                            },
+                                            1
+                                          ]
+                                        },
+                                        {
+                                          "<": [
+                                            {
+                                              "life_of": [
+                                                {
+                                                  "var": "id"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "life_of": [
+                                                {
+                                                  "var": "me"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    "id"
+                                  ]
+                                },
+                                {
+                                  "asc": {
+                                    "life_of": [
+                                      {
+                                        "var": "it"
+                                      }
+                                    ]
+                                  }
+                                },
+                                {
+                                  "locale": {
+                                    "var": "it"
+                                  }
+                                }
+                              ]
+                            },
+                            0
+                          ]
+                        }
+                      },
+                      {
+                        "seq": [
+                          {
+                            "emit": [
+                              "moves",
+                              {
+                                "obj": {
+                                  "who": {
+                                    "or": [
+                                      {
+                                        "var": "ally"
+                                      },
+                                      {
+                                        "var": "me"
+                                      }
+                                    ]
+                                  },
+                                  "q": {
+                                    "var": "tmp.q"
+                                  },
+                                  "r": {
+                                    "var": "tmp.r"
+                                  },
+                                  "reason": "teleported"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "if": [
                               {
                                 "var": "ally"
-                              }
-                            ]
-                          },
-                          " < mine ",
-                          {
-                            "life_of": [
+                              },
                               {
-                                "var": "me"
+                                "note": [
+                                  "teleports ally ",
+                                  {
+                                    "var": "ally"
+                                  },
+                                  " (life ",
+                                  {
+                                    "life_of": [
+                                      {
+                                        "var": "ally"
+                                      }
+                                    ]
+                                  },
+                                  " < mine ",
+                                  {
+                                    "life_of": [
+                                      {
+                                        "var": "me"
+                                      }
+                                    ]
+                                  },
+                                  ")"
+                                ]
                               }
                             ]
-                          },
-                          ")"
+                          }
                         ]
                       }
                     ]

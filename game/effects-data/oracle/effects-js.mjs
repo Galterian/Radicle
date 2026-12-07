@@ -73,14 +73,14 @@ export const EFFECT_RULES_JS = {
   effect_lightning:     { damage: 'delta', scope: 'target', lock: 1 },
   effect_sound_wave:    { damage: 'delta', scope: 'target', range: 5 },
   effect_super_force:   { damage: 'delta', scope: 'target', push: 1 },
-  effect_throw:         { damage: 'delta', scope: 'target', pullToken: true },   // Force Smash / Pull: steal an adjacent bonus tile token instead when one is in reach
+  effect_throw:         { damage: 'delta', scope: 'target', throwTokens: true },   // 2026-12-07: damage + the target's best token onto my tile (∀ all)
   effect_metaphysics:   { damage: 'delta', scope: 'target', squeeze: 1, everySqueeze: 3 },   // 2026-12-06: the squeeze (links kind squeeze), peer.mjs    // no enemy adjacent: move a nearby feature / trap onto the chosen free tile
   effect_disruption:    { damage: 'delta', scope: 'target', tileTarget: true, surgery: 'split' },    // no enemy adjacent: move any visible trap (even under an enemy) onto the chosen free tile
   effect_awake:         { tileTarget: true, surgery: 'awake', permanent: true, channel: { stop: 'break' }, everyOutlastsChannel: true },   // (the extra "until contact" stop is keyed on effect_awake in peer.mjs — the validator only bounds stop 'break') move me / an ally in contact / a building or wall within 2 — clicked tile or the most beneficial spot within 10 (game/awake.mjs → cast.awake); channel: a Harmony token each action until contact; ∀ = the permanent stays + the target's stat (peer.mjs)
   effect_balefire:      { damage: 'delta', scope: 'target', permanent: true, fixedPower: 6, draw: 5, completesWithoutTarget: true, permTurns: 1, bonusPlans: 9, bonusOneEmission: true },   // Balefire(6): +5 cards, every card an instant until the end of my next turn
   effect_poison:        { damage: 'delta', scope: 'target', trap: { trigger: 'targeted', mode: 'damage' }, everyInstant: true },   // + the card stays as a trap under me
-  effect_space_bending: { damage: 'delta', scope: 'target', lock: 1, altTrap: true },                          // nobody in reach → a random trap within 10
-  effect_turn_life:     { damage: 'delta', scope: 'target', healIfNoTarget: true },
+  effect_space_bending: { damage: 'delta', scope: 'target', lock: 1, everyTeleportBuilding: true },           // 2026-12-07: no alt trap; ∀ a teleport building (peer.mjs)
+  effect_turn_life:     { damage: 'delta', scope: 'target', healIfNoTarget: true, everyHealAllies: 1 },
   effect_earthquake:    { damage: 'delta', scope: 'all_enemies', naturalKind: 'turn_tick' },
   effect_harm:          { damage: 'pointbuy', scope: 'target', permanent: true, selfShieldTokens: ['elem_vitality'], channel: { stop: 'break' } },
   effect_mind_blast:    { damage: 'pointbuy', scope: 'target', selfDamageEqual: true, buildingSwap: true, everyBuildingSwap: 5 },   // 2026-12-06: the two tiles' buildings switch (∀: cast.bswap)
@@ -119,11 +119,11 @@ export const EFFECT_RULES_JS = {
   effect_the_void:       { voidThisAction: true, selfTileTokens: ['elem_concentration'], permanent: true, channel: { stop: 'break' }, everyInstant: true },
   effect_light_darkness: { zone: 'no_damage', selfTileTokens: ['elem_fire'], permanent: true, channel: { stop: 'break' }, everyGuard: true },   // ∀ 2026-12-06: casts itself on an Attack in contact (peer.mjs)
   // traps (Rule 2/4): the card waits under me; the owner holds the fired perm-traps (Sleep, Confusion) at fixed power 6
-  effect_traps_mastery:  { permanent: true, trapAttach: true, fixedPower: 6 },
+  effect_traps_mastery:  { permanent: true, trapAttach: true, fixedPower: 6, everyExtraTraps: 2 },
   effect_sleep:          { trap: { trigger: 'enter', mode: 'perm' }, fixedPower: 6 },       // afflicted enemy cannot cast while in contact with me
   effect_confusion:      { trap: { trigger: 'enter', mode: 'perm' }, fixedPower: 6, everyCastFrom: true },       // afflicted enemy can only Empty Posture
   // relocation
-  effect_teleportation:  { teleportSelf: true, tileTarget: true, everyInstant: true },
+  effect_teleportation:  { teleportSelf: true, tileTarget: true, everyInstant: true, everyFacingTeleport: 50 },
   effect_banish:         { scope: 'target', banish: true },                       // beat the target's World (Space, Souls) → 20 hexes away
   // map surgery / meta permanents (user spec 2026-10-29)
   effect_creation:       { obstacle: true, tileTarget: true, naturalKind: 'ward', everyQuarry: true },  // three Earth obstacles (5 hp) in front of me; enemies may not pass; ∀: a Stone Quarry (peer.mjs)
@@ -135,7 +135,7 @@ export const EFFECT_RULES_JS = {
   effect_possess_phylactery: { permanent: true, scope: 'self', possess: true, fixedPower: 6, everyPossessSummon: 2 },   // user 2026-11-17: play a creature from my archive (cast.possess) while it stands; empty archive → the Phylactery permanent (click: shatter the nearest enemy's best permanent)
   // scouting
   effect_vision:         { scope: 'target', vision: true },   // 2026-12-06: an enemy → its hand; nobody → a quest peek (peer.mjs visionQuest)     // a tile: reveal the map around it; an enemy: beat their World (Time) → see their hand
-  effect_super_sense:    { permanent: true, sensesTraps: true },                                     // see the traps around me; the permanent is spent to evade one point of damage (peer.mjs)
+  effect_super_sense:    { permanent: true, sensesTraps: true, everySenseRange: 3 },                                     // see the traps around me; the permanent is spent to evade one point of damage (peer.mjs)
   // monster natural permanents (user rulings 2026-11-15, rule_monster_natural_permanents): never cast — a monster
   // starts with 2 copies of power 6 standing; what they do lives in peer.mjs hooks + game/natural-perms.mjs.
   effect_love:           { permanent: true, fixedPower: 6, naturalKind: 'spare_holder' },   // an enemy that came in contact cannot damage me until it visits its tower
@@ -435,7 +435,11 @@ export function resolveEffectJs(ctx, cast) {
     if (healAlly) recipients = [];
     if (!recipients.length && rule.healIfNoTarget) {
       // Alt: restore life = my Vitality (÷10, capped by the peer at max life) on the ally I pointed at, else on me.
-      out.heals.push({ on: healAlly || me, amount: roundHalfUp10(ctx.baseStat(me, 'vitality')) });
+      const amount = roundHalfUp10(ctx.baseStat(me, 'vitality'));
+      if (cast.every && rule.everyHealAllies) {   // ∀ (2026-12-07): me and every ally within N
+        out.heals.push({ on: me, amount });
+        for (const a of ctx.peers().filter(id => id !== me && alive(id) && !ctx.enemyOf(me, id) && ctx.dist(me, id) <= rule.everyHealAllies).sort((x, y) => x.localeCompare(y))) out.heals.push({ on: a, amount });
+      } else out.heals.push({ on: healAlly || me, amount });
     } else if (!recipients.length && rule.altTrap) {
       // Space Bending alt (user ruling 2026-10-30): a RANDOM card out of the Dimension Library becomes a
       // trap on a random free tile within 10 hexes — nothing leaves my hand; whoever springs it gets the
@@ -586,7 +590,21 @@ export function resolveEffectJs(ctx, cast) {
     else if (!tgt) { out.status = 'fizzled'; out.notes.push('nobody in reach'); }
     else out.disableElem = { on: tgt, elem };
   }
-  if (rule.teleportSelf) {
+  if (rule.teleportSelf && cast.every && rule.everyFacingTeleport) {
+    // ∀ (user 2026-12-07): 50 hexes along my facing — the free walkable hex nearest that point (within 3), known or not.
+    const hexDist = (a, b) => Math.max(Math.abs(a.q - b.q), Math.abs(a.r - b.r), Math.abs((a.q + a.r) - (b.q + b.r)));
+    const n = rule.everyFacingTeleport, f = cast.facing ? cast.facing : { dq: 1, dr: 0 };
+    const aim = { q: myTile.q + f.dq * n, r: myTile.r + f.dr * n };
+    const cands = (ctx.farFreeNear ? [...ctx.farFreeNear(aim.q, aim.r, 3)] : []).sort((a, b) => hexDist(a, aim) - hexDist(b, aim) || a.q - b.q || a.r - b.r);
+    if (!cands.length) { out.status = 'fizzled'; out.notes.push('no free tile 50 hexes ahead'); }
+    else {
+      const t = cands[0];
+      const ally = ctx.peers().filter(id => id !== me && alive(id) && !ctx.enemyOf(me, id) && ctx.dist(me, id) <= 1 && ctx.lifeOf(id) < ctx.lifeOf(me)).sort((a, b) => ctx.lifeOf(a) - ctx.lifeOf(b) || a.localeCompare(b))[0];
+      out.moves.push({ who: ally || me, q: t.q, r: t.r, reason: 'teleported' });
+      out.notes.push(`∀ teleport ${n} hexes ahead to (${t.q},${t.r})`);
+      if (ally) out.notes.push(`teleports ally ${ally} (life ${ctx.lifeOf(ally)} < mine ${ctx.lifeOf(me)})`);
+    }
+  } else if (rule.teleportSelf) {
     // User spec 2026-10-29: the chosen tile within 10 hexes (else a random free one within 10,
     // general_ux_range_cast_target) receives me or the adjacent ally with less life (tie → me).
     const hexDist = (a, b) => Math.max(Math.abs(a.q - b.q), Math.abs(a.r - b.r), Math.abs((a.q + a.r) - (b.q + b.r)));
@@ -691,10 +709,34 @@ export function resolveEffectJs(ctx, cast) {
   } else if (rule.trap && out.status === 'done' && !cast._channel_tick) {
     out.traps.push({ by: me, q: myTile.q, r: myTile.r, effect_id: cast.effect_id, elements: [...elems], card_id: cast.card_id || null, power: TRAP_POWER, trigger: rule.trap.trigger, mode: rule.trap.mode, holder: null });
   }
+  // Throw (user 2026-12-07): after the damage, the target's best positive token — a bonus tile token on its tile or a
+  // stat (character) token on it — leaves it and lies on my tile as a bonus tile token; ∀ every such token.
+  if (rule.throwTokens && recipients.length && out.status === 'done') {
+    const tgt = recipients[0], tt = ctx.tileOf(tgt);
+    const tile = (ctx.tileTokensAt && tt ? ctx.tileTokensAt(tt.q, tt.r) : []).filter(tk => tk.kind === 'bonus' && tk.value > 0).map(tk => ({ id: tk.id, owner: tk.owner, elem: tk.elem, value: tk.value, item: tk.item || null, from: 'tile' }));
+    const stat = (ctx.statTokensOf ? ctx.statTokensOf(tgt) : []).filter(tk => tk.value > 0).map(tk => ({ id: tk.id, owner: tgt, elem: tk.elem, value: tk.value, item: null, from: 'stat' }));
+    const cands = [...tile, ...stat].sort((a, b) => b.value - a.value || String(a.id).localeCompare(String(b.id)));
+    const take = cast.every ? cands : cands.slice(0, 1);
+    for (const it of take) out.pulls.push({ by: me, token_id: it.id, owner: it.owner, elem: it.elem, value: it.value, item: it.item, from: it.from, q: myTile.q, r: myTile.r });
+    if (take.length) out.notes.push(`thrown: ${take.length} token(s) of ${tgt} onto my tile`);
+  }
   // … or the attached card does, held by this permanent (Traps Mastery).
   if (rule.trapAttach) {
     if (!cast.attach?.elements?.length) { out.status = 'fizzled'; out.notes.push('no effect attached as the trap'); }
-    else out.traps.push({ by: me, q: myTile.q, r: myTile.r, effect_id: cast.attach.effect_id, elements: [...cast.attach.elements], card_id: cast.attach.card_id || null, power: TRAP_POWER, trigger: 'targeted', mode: 'damage', holder: cast.effect_id });
+    else {
+      out.traps.push({ by: me, q: myTile.q, r: myTile.r, effect_id: cast.attach.effect_id, elements: [...cast.attach.elements], card_id: cast.attach.card_id || null, power: TRAP_POWER, trigger: 'targeted', mode: 'damage', holder: cast.effect_id });
+      // ∀ (user 2026-12-07): 2 more enter traps of the same effect on random free tiles within 2 (no card of their own).
+      if (cast.every && rule.everyExtraTraps) {
+        const free = (ctx.freeTilesWithin ? ctx.freeTilesWithin(myTile.q, myTile.r, 2) : []).filter(t => !(t.q === myTile.q && t.r === myTile.r));
+        const n = free.length, rng = (salt, m) => parseInt(ctx.sha(seed(salt)).slice(0, 8), 16) % m;
+        if (n) {
+          const i0 = rng('tm_x0', n), picks = [free[i0]];
+          if (n > 1) picks.push(free[(i0 + 1 + rng('tm_x1', n - 1)) % n]);
+          for (const p of picks) out.traps.push({ by: me, q: p.q, r: p.r, effect_id: cast.attach.effect_id, elements: [...cast.attach.elements], card_id: null, power: TRAP_POWER, trigger: 'enter', mode: 'damage', holder: cast.effect_id });
+          out.notes.push(`∀ ${n > 1 ? 2 : 1} more ${cast.attach.effect_id} trap(s) laid nearby`);
+        }
+      }
+    }
   }
   // Permanent landing on the original cast only. Channel ticks re-fire the
   // behaviour but the card is already in front of the caster — don't double-land it.

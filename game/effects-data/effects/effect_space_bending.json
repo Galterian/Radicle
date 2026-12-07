@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_space_bending",
   "name": "Space Bending",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,15 +15,15 @@
   "kind": "lock",
   "duration": "instant",
   "every": {
-    "behaviour": "lock ×2",
-    "note": "Rule 23 ∀: each hit target loses 2 actions"
+    "behaviour": "resolver",
+    "note": "Rule 23 ∀: each hit target loses 2 actions, and a building with a teleportation symbol rises next to the target (stepping in teleports a hero to a random place far away)."
   },
-  "text": "Target loses next action cumulatively (loses one action per Space-bending cast). + Put a bonus effect from the Library over an unknown tile.",
+  "text": "Target loses next action cumulatively (loses one action per Space-bending cast).",
   "flags": {
     "damage": "delta",
     "scope": "target",
     "lock": 1,
-    "altTrap": true
+    "everyTeleportBuilding": true
   },
   "card": {
     "name": "Space Bending",
@@ -74,7 +74,7 @@
       "effect_delay_time"
     ],
     "logic": {
-      "description": "Implemented (2026-10-29, alt leg reworked 2026-10-30). Delta damage (Space) + 1 lost action on one enemy in contact. With nobody in reach the alt leg fires: a RANDOM effect card out of the Dimension Library (every peer picks the same; nothing leaves my hand) is laid as an enter-trap (power 20 per element) on a random free known tile within 10 hexes. Whoever deals with that trap (takes its damage, or a Cleric disables it with someone on the tile) gets the card in THEIR discard pile (library: true).",
+      "description": "Implemented (2026-10-29, alt leg reworked 2026-10-30). Delta damage (Space) + 1 lost action on one enemy in contact. With nobody in reach the alt leg fires: a RANDOM effect card out of the Dimension Library (every peer picks the same; nothing leaves my hand) is laid as an enter-trap (power 20 per element) on a random free known tile within 10 hexes. Whoever deals with that trap (takes its damage, or a Cleric disables it with someone on the tile) gets the card in THEIR discard pile (library: true). 2026-12-07 (user): the alt (a Library card as a trap on an unknown tile) is gone — nobody in reach fizzles; ∀ (flags.everyTeleportBuilding) keeps the 2 locks and the resolver raises a teleport building (power kind teleport, the Henge look) on the free building site within 2 of the target nearest to it (peer.mjs, like the Creation ∀ quarry: every peer logs it, the caster records it).",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -351,237 +351,9 @@
             ]
           },
           {
-            "let": [
-              {
-                "free": {
-                  "filter": [
-                    {
-                      "free_tiles_within": [
-                        {
-                          "var": "my_tile.q"
-                        },
-                        {
-                          "var": "my_tile.r"
-                        },
-                        10
-                      ]
-                    },
-                    {
-                      "!": [
-                        {
-                          "and": [
-                            {
-                              "===": [
-                                {
-                                  "var": "t.q"
-                                },
-                                {
-                                  "var": "my_tile.q"
-                                }
-                              ]
-                            },
-                            {
-                              "===": [
-                                {
-                                  "var": "t.r"
-                                },
-                                {
-                                  "var": "my_tile.r"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    "t"
-                  ]
-                },
-                "lib": {
-                  "library": []
-                },
-                "card": {
-                  "if": [
-                    {
-                      "len": [
-                        {
-                          "var": "lib"
-                        }
-                      ]
-                    },
-                    {
-                      "at": [
-                        {
-                          "var": "lib"
-                        },
-                        {
-                          "rng": [
-                            "altcard",
-                            {
-                              "len": [
-                                {
-                                  "var": "lib"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "call": [
-                        "attached"
-                      ]
-                    },
-                    {
-                      "obj": {
-                        "effect_id": {
-                          "var": "cast.attach.effect_id"
-                        },
-                        "elements": {
-                          "var": "cast.attach.elements"
-                        },
-                        "card_id": {
-                          "or": [
-                            {
-                              "var": "cast.attach.card_id"
-                            },
-                            null
-                          ]
-                        }
-                      }
-                    },
-                    null
-                  ]
-                }
-              },
-              {
-                "if": [
-                  {
-                    "!": [
-                      {
-                        "len": [
-                          {
-                            "var": "free"
-                          }
-                        ]
-                      }
-                    ]
-                  },
-                  {
-                    "call": [
-                      "fizzle",
-                      "no free tile within 10"
-                    ]
-                  },
-                  {
-                    "!": [
-                      {
-                        "var": "card"
-                      }
-                    ]
-                  },
-                  {
-                    "call": [
-                      "fizzle",
-                      "no card to lay"
-                    ]
-                  },
-                  {
-                    "let": [
-                      {
-                        "pick": {
-                          "at": [
-                            {
-                              "var": "free"
-                            },
-                            {
-                              "rng": [
-                                "alttrap",
-                                {
-                                  "len": [
-                                    {
-                                      "var": "free"
-                                    }
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "seq": [
-                          {
-                            "emit": [
-                              "traps",
-                              {
-                                "obj": {
-                                  "by": {
-                                    "var": "me"
-                                  },
-                                  "q": {
-                                    "var": "pick.q"
-                                  },
-                                  "r": {
-                                    "var": "pick.r"
-                                  },
-                                  "effect_id": {
-                                    "var": "card.effect_id"
-                                  },
-                                  "elements": {
-                                    "merge": [
-                                      {
-                                        "var": "card.elements"
-                                      }
-                                    ]
-                                  },
-                                  "card_id": {
-                                    "or": [
-                                      {
-                                        "var": "card.card_id"
-                                      },
-                                      null
-                                    ]
-                                  },
-                                  "library": {
-                                    "!": [
-                                      {
-                                        "var": "card.card_id"
-                                      }
-                                    ]
-                                  },
-                                  "power": 20,
-                                  "trigger": "enter",
-                                  "mode": "damage",
-                                  "holder": null
-                                }
-                              }
-                            ]
-                          },
-                          {
-                            "note": [
-                              "trap ",
-                              {
-                                "var": "card.effect_id"
-                              },
-                              " laid at (",
-                              {
-                                "var": "pick.q"
-                              },
-                              ",",
-                              {
-                                "var": "pick.r"
-                              },
-                              ")"
-                            ]
-                          }
-                        ]
-                      }
-                    ]
-                  }
-                ]
-              }
+            "call": [
+              "fizzle",
+              "nobody in reach"
             ]
           }
         ]
@@ -649,5 +421,6 @@
         ]
       }
     ]
-  }
+  },
+  "every_text": "Target loses 2 actions; a teleport building rises next to it."
 }

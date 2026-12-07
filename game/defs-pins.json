@@ -4,10 +4,10 @@
   "effects": {
     "repo": "chaosD6-Effects",
     "rid": "z9X3fYPnz8QZnBmfnCaoY73zeKRZ",
-    "commit": "fc5afc042d6f1bb895937da0c7343ff6e4676821",
+    "commit": "13483160d7ae72b64913bfb69e59781f7feefe36",
     "dirty": false,
     "files": 82,
-    "tree_sha256": "6662a4132a68ba75c59e6be0a5c15572351002699d6fce7ac5a80fabbe08586a"
+    "tree_sha256": "3b3ef0eeda51650cbd4f13c04f3e63c7744d910c2a698b34d50be6d07ef833e5"
   },
   "skills": {
     "repo": "chaosD6-Skills",

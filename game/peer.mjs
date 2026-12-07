@@ -93,7 +93,7 @@ import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // 
 import { agendaGoal, questMet } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
 import { npcBehaviour } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
-import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, askJson, seeded } from './npc-mind.mjs';   // NPC minds (2026-12-06)
+import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, askJson, seeded, parseMind, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, MIND_REACTIONS_MAX, INFO_SYSTEM, infoPrompt, infoSchema, parseInfo, REACT_SYSTEM, reactPrompt, reactSchema, parseReactions, quizId, slotsFree } from './npc-mind.mjs';   // NPC minds (2026-12-06)
 import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
 import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile, heroTrapId, heroTrapsLaid, HIRED_WIZARD, trapKindFor } from './js/village-traps.js';
 import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, riskyCodes, safePick, RISK_RANGE, forcedPass, declaredPass, smithStock, monsterLoadout, MONSTER_DEN_ITEMS, MONSTER_WILD_ITEMS, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, lootRoll, lootCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal, giveEpic, epicExtra, EPIC_WORDS, EXTRA_WORDS, stealN, sprintSteps, firstHitBonus } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
@@ -101,6 +101,12 @@ import { villageWanderers } from './js/villages.js';   // phase D: a test game's
 import { setBuildingSkills, configureFortress, FORTRESS, fortressBankStep, fortressBonusDice, fortressBonusOf, FORTRESS_TOKEN_EFFECT, fortressTokenElem } from './js/building-bonus.js';
 import { tileInRing, hexWalkableAt } from './join-plan.mjs';
 import { rollDice, placeStatBonusToken, placeBestStatToken, rule24Order, TILE_TOKEN_CHOICE, tokenRetryOwed } from './effects.mjs';
+import { relicUses, relicState, whyNot as relicWhyNot, relicSides, relicOutcomes, relicEditId, relicOf, relicVsOk, relicTokenElem, ridersCsv, ridersOf, limitsCsv, limitsOf, useOf as relicUseOf, limitSwap, killerOf as relicKillerOf } from './relics.mjs';   // City-Heart Relics (2026-12-07)
+import { ROLES, ROLE_NAME, ROLE_ASK, ROLE_DOES, FORMATION_NEAR, SCOUT_SIGHT, SCOUT_MAX, SCOUT_TURNS, SCOUT_SKIP_NEAR, MISSION_TOKEN, MISSION_BONUS_TURNS, MISSION_MAX, MISSION_NEAR, roleMix, mixCsv, mixOf, roleLine, unitFacts, voiceWho, voiceOf, missionPick, missionDone, missionText, bestStat, formationSpot, spikerPrey, scoutDir, scoutGoal, reportText, TT_SYSTEM, ttPrompt, ttSchema, parseTT, ttFallback } from './team-talk.mjs';   // team dialogues (2026-12-07)
+import { ttsCached, ttsPrune, speakable } from './tts.mjs';   // edge-tts for the balloons (2026-12-07)
+import { langBase } from './js/tts-voices.js';   // b1: the voices of every language
+import { EFFECT_BOT } from './effects.mjs';
+import { effectKind } from './monster-deck.mjs';
 import { effectResultsOf, plannedLossResults, naturalResults } from './effect-results.mjs';
 import { monsterDeckConfig, pickThematicEffects, pickRandomEffects, monsterDeckSeed, npcCastChoice, npcStuckCard } from './monster-deck.mjs';
 import { llmConfig, aiRoleFor, systemPrompt, userPrompt, echoesOption, askThisAction, askBanter, fixSelfAddress, BANTER_MAX_UNITS } from './llm-brain.mjs';
@@ -1059,6 +1065,10 @@ const permanentsCsv = () => [...entity.permanents].sort().join(',');
 entity.statTokens = [];     // { stat, elem, value(±), effect_id }  — dice over / under a stat
 entity.tileTokens = [];     // { id, kind: 'bonus'|'shield', elem, value, q, r } — dice I placed on tiles
 entity.lostActions = 0;     // actions I must sit out (Lightning, Oblivion, …) — the sum over lockList
+entity.relicRiders = [];    // City-Heart Relics (2026-12-07): [{ kind: reflect | on_kill_heal | attack_wins_ties, value, name, by }] — permanent rule tokens
+entity.relicLimits = [];    // [{ card: EM | EP, max, until (turn) }] — at most `max` of that card a turn until then
+entity.relicSight = null;   // { radius, until } — my sight radius (the browser's fog) until that turn
+entity.relicUse = { turn: -1, EM: 0, EP: 0 };   // EM / EP played this turn (the limits count them)
 entity.lockList = [];       // { effect_id, by, n } — who locked me with what; an Oblivion lock lifts when its permanent falls
 const syncLost = () => { entity.lockList = entity.lockList.filter(l => l.n > 0); entity.lostActions = entity.lockList.reduce((s, l) => s + l.n, 0); };
 entity.elemPen = [];        // { elem, amount, until_turn } — Counter Spell took this off my stat for that element, for the turn
@@ -1127,7 +1137,7 @@ const effectUiOf = (id) => {
   if (r.everyInstant) o.every_instant = true;
   if (r.hides) o.hides = true;
   if (isLinkPerm(id)) o.link = true;
-  if (r.everyWidens) o.perm_action = 'aura'; else if (r.bonusPlans) o.perm_action = 'bonus'; else if (r.blessAttach) o.perm_action = 'bless'; else if (r.everyCastFrom) o.perm_action = 'cast';
+  if (r.everyWidens) o.perm_action = 'aura'; else if (r.bonusPlans) o.perm_action = 'bonus'; else if (r.blessAttach) o.perm_action = 'bless'; else if (r.trapAttach) o.perm_action = 'retrap'; else if (r.everyCastFrom) o.perm_action = 'cast';
   if (u.target_hint) o.target_hint = u.target_hint;
   if (u.perm_help) o.perm_help = u.perm_help;
   if (r.summon) o.summon = true;
@@ -1445,7 +1455,7 @@ function becomeBound(owner, permId, mode) {
 }
 // Resurrect reached me: back at full life (a creature also becomes the raiser's ally).
 function onRevived(owner, permId) {
-  entity.life = entity.lifeMax; entity.lockList = []; syncLost();
+  entity.life = entity.lifeMax; entity.lockList = []; entity.relicRiders = []; entity.relicLimits = []; entity.relicSight = null; syncLost();
   console.log(`[${PEER_LABEL}] raised by ${owner.slice(0, 12)} — back at ${entity.life} hp`);
   if (entity.kind === 'creature') becomeBound(owner, permId, 'revive');
   else publishPublicState().catch(() => {});
@@ -1711,6 +1721,11 @@ function villageWallMade(vh, q, r) {
 // Creation ∀ (user 2026-12-05): "just like a Stone Quarry (size 2) building" — the feature table's rock_coast quarry.
 function quarryMade() {
   return { label: 'Stone Quarry (size 2)', path: 'assets/Sprites/Buildings/Neutral/Stone Quarry (size 2)/Stone Quarry (size 2) - base [BRS1].png', desc: 'Stone quarry. Controlling it yields stone each turn. Raised by a doubled Creation.', biome: '', made_by: 'creation_every' };
+}
+// Space Bending ∀ (user 2026-12-07): a teleport building — the Henge look, power teleport (stepping in sends a hero
+// to teleportTargets, 8–14 hexes away). Pure: every resolver makes the same payload.
+function warpGateMade() {
+  return { label: 'Warp Henge', path: 'assets/Sprites/Buildings/Minotaurs/Henge/Henge - base [BPHG].png', desc: 'Standing stones bent by a doubled Space Bending: stepping in teleports a hero far away.', biome: '', theme: 'teleport', bonus: { power: { kind: 'teleport' } }, made_by: 'space_bending_every' };
 }
 function barricadeMade() {
   return { label: 'Barricade', path: LAB_WALL_PATHS[0], desc: 'A barricade raised by an NPC builder: nobody passes.', biome: '', kind: 'wall', blocking: true, made_by: 'npc_builder' };
@@ -2321,6 +2336,7 @@ let queuedDestroy = null;  // { stat } — Rule 24: emit that stat's element aga
 let queuedAttach = null;   // hand index of a second effect card the queued effect works on (Traps Mastery lays it as its trap; Space Bending alt)
 let queuedLink = null;     // { peer_id, stat } — Spirit Link: the ally stat clicked in the unit list
 let queuedBuild = null;    // { q, r } (null q/r = any free hex) — NPC builder: raise a Barricade with this Posture (AI skirmish)
+let queuedRelic = null;    // { q, r, target? } — City-Heart Relic (2026-12-07): fire the relic on that hex with this Posture / Empty Posture
 let queuedSiege = null;    // { q, r } — siege engine: shoot at / ram this hex with this Empty Posture (siegePlan)
 let queuedElem = null;     // element id — general_ux_tokens: the element a token-making cast should create (Artifice tile token)
 // Cast from a permanent (user 2026-12-05): the card under my Blessing (its channel, stop 'held') or under a ∀ Confusion
@@ -2441,8 +2457,11 @@ const describeTile = (q, r) => {
 // Super Sense (user spec 2026-10-29): while I hold it, the traps on the six tiles around me are known to me
 // without springing them (the UI shows them; the cards stay where they are).
 const sensedTraps = () => {
-  if (![...entity.permanents].some(id => EFFECT_RULES[id]?.sensesTraps)) return [];   // F2: definition flag sensesTraps
-  const ring = new Set(hexNeighbours(entity.tile.q, entity.tile.r).map(t => `${t.q},${t.r}`));
+  const senses = [...entity.permanents].filter(id => EFFECT_RULES[id]?.sensesTraps);   // F2: definition flag sensesTraps
+  if (!senses.length) return [];
+  // ∀ (user 2026-12-07, flags.everySenseRange): every hex within 3 instead of the six around me
+  const R = Math.max(1, ...senses.map(id => entity.everyPerms.has(id) ? EFFECT_RULES[id]?.everySenseRange || 1 : 1));
+  const ring = new Set((R > 1 ? discAround({ q: entity.tile.q, r: entity.tile.r }, R).filter(t => t.q !== entity.tile.q || t.r !== entity.tile.r) : hexNeighbours(entity.tile.q, entity.tile.r)).map(t => `${t.q},${t.r}`));
   return livePeers().filter(p => p.peer_id !== PEER_ID_STRING).flatMap(p => parseJsonArr(p.traps_json).filter(t => ring.has(`${t.q},${t.r}`)).map(t => ({ q: t.q, r: t.r, effect_id: t.effect_id, name: data.effects[t.effect_id]?.name || t.effect_id, elements: t.elements || [], trigger: t.trigger, by: p.peer_id, by_name: p.name || p.peer_id })));
 };
 // R6 (2026-11-29): the raid line on my HUD (raidHeroTick) and the raid I march in (a villager's raid_id) — here, before
@@ -2459,7 +2478,7 @@ function permCastCard(holder) {
 }
 // A card of a cast: in my hand, or held under the permanent it is cast from.
 const castCardOf = (cid) => hand.find(c => c.card_id === cid) || heldCards.find(c => c.card_id === cid) || (classCastCard?.card_id === cid ? classCastCard : null);
-const handMsg = (extra = {}) => ({ kind: 'hand', raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
+const handMsg = (extra = {}) => ({ kind: 'hand', relics: relicsForUI(), relic: queuedRelic, raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
 // Phase 4: a class with a `blocked` hook (Necromancer) says why its card cannot be clicked now (null = it can).
@@ -2787,6 +2806,8 @@ function currentStateSnapshot(slim = false) {
     stat_vitality: entity.stats.vitality, stat_world: entity.stats.world, stat_matter: entity.stats.matter, stat_will: entity.stats.will,
     permanents_csv: permanentsCsv(),
     stat_tokens_json: statTokensJson(), tile_tokens_json: tileTokensJson(), lost_actions: entity.lostActions,
+    relic_riders_csv: ridersCsv(entity.relicRiders), relic_limits_csv: limitsCsv(entity.relicLimits), relic_use: `${entity.relicUse.turn}:${entity.relicUse.EM}:${entity.relicUse.EP}`,   // City-Heart Relics (2026-12-07)
+    relic_sight: entity.relicSight && hg.turn < entity.relicSight.until ? `${entity.relicSight.radius}:${entity.relicSight.until}` : '',
     elem_pen_json: elemPenJson(), perm_power_json: permPowerJson(),
     shield_elems_csv: elemsCsv(entity.shieldElems), disables_json: disablesJson(), every_csv: [...entity.everyPerms].sort().join(','),
     channels_json: channelsJson(), traps_json: trapsJson(), afflictions_json: afflictionsJson(),
@@ -2810,7 +2831,8 @@ function currentStateSnapshot(slim = false) {
     dim_out_until_turn: dimOut ? dimOut.until_turn : -1, dim_out_start_turn: dimOut ? dimOut.start_turn : -1,
     ai_role: AI_ROLE,   // AI skirmish: 'builder' lets every resolver raise my Barricades (reveal `build`)
     ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, ruler_of: myRulerTitles(), watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
-    ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO, ...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
+    ...(myMind ? { mind_n: String(myMind.ver) } : {}),   // 2026-12-07: my mind's version — heroes ask for it when it changed (evt_mind_request); not hashed
+    ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO,...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
     ...(HOMEWARD_TO ? { homeward_to: HOMEWARD_TO } : {}),
     // alignment in percent of good (2026-11-25): a hero's own (race + its deeds), an NPC's its village race's; monsters none
     ...(GAMEMODELS && IS_HUMAN && !IS_COMPANION && !SHADOW_OF ? { alignment_pct: heroAlignment([myLedgerUnit()], PEER_ID_STRING, myLookRace()) } : {}),
@@ -2832,6 +2854,7 @@ function currentStateSnapshot(slim = false) {
     ...(WIZARD_TRAPS ? { trap_laying_json: JSON.stringify(trapLaying ? { q: trapLaying.q, r: trapLaying.r, effect_id: trapLaying.effect_id } : null) } : {}),
     ...(TRAP_SEEKER ? { seek_traps_json: JSON.stringify(seekTraps.slice(0, 12)) } : {}),
     ...(trapSearch.size ? { trap_search_csv: [...trapSearch].sort().join(',') } : {}),
+    ...(() => { try { return ttSnapFields(); } catch { return {}; } })(),   // team dialogues (2026-12-07, team-talk.mjs; planning / UI only)
     ...(ambushOrders.size ? { ambush_csv: [...ambushOrders].map(([f, t]) => `${f}>${t}`).sort().join(',') } : {}),   // 2026-12-06 (planning only)
     ...(SIEGE ? { siege_class: SIEGE.class, siege_shots_json: JSON.stringify(entity.siegeShots), siege_turn: entity.siegeTurn, ram_json: JSON.stringify(entity.ram) } : {}),
     world_edits_json: JSON.stringify(entity.worldEdits || []),
@@ -3822,8 +3845,9 @@ setInterval(() => {
 // Profile bots only (monsters keep today's fog). The block is shared like any other, so every peer resolves
 // against the same map. Bots never wake lurkers.
 async function revealAround(q, r, { boot = false } = {}) {
-  if (!IS_HUMAN && !(boot && (profileChar || TEAM_GATE) && !dimMap.has(q, r))) return;
+  if (!IS_HUMAN && !(boot && (profileChar || TEAM_GATE) && !dimMap.has(q, r)) && !ttScoutingOut()) return;   // + a scout of my team out in the unknown (2026-12-07)
   if (!dimMap.needsReveal(q, r, REVEAL_RADIUS)) return;
+  if (!IS_HUMAN && !boot && ttScoutingOut() && !dimMap.needsReveal(q, r, 4)) return;   // a scout: a new disc only near the edge of the known (2026-12-07)
   const b = discBlock(q, r, REVEAL_RADIUS, PEER_ID_STRING);
   if (!addMapBlock(b, 'self')) return;
   if (IS_HUMAN) try { discoverTrapMonsters(q, r); } catch (e) { console.warn(`[${PEER_LABEL}] lurker scan failed: ${e.message}`); }
@@ -3895,7 +3919,7 @@ async function publishPublicState(viaBus = false) {
   // World edits / build orders made outside a resolution (a quest handed in, a builder hired, an order given) ride
   // on no envelope while I stand and talk, and Gun / clock frames carry neither — send the full state now, or the
   // village never learns its builder was hired (2026-11-24: vrec unseen for minutes).
-  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}|${snap.follow_cmd || ''}|${snap.watcher || ''}|${snap.trade_mark_json || ''}|${snap.ruler_of || ''}`;   // + my ruler titles (2026-12-06)
+  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}|${snap.follow_cmd || ''}|${snap.watcher || ''}|${snap.trade_mark_json || ''}|${snap.ruler_of || ''}|${snap.mind_n || ''}|${snap.team_roles_json || ''}|${snap.scout_json || ''}|${snap.tt_json || ''}`;   // + team orders / a unit's team talk (2026-12-07)   // + my ruler titles (2026-12-06)
   if (editsSig !== lastEditsSig) {
     if (lastEditsSig && entity.kind === 'character') console.log(`[${PEER_LABEL}] world edits changed (${(entity.worldEdits || []).length}) — full state out`);
     lastEditsSig = editsSig; viaBus = true;
@@ -4431,6 +4455,7 @@ function standingOrder() {
 // same direction it came from, one hex further. null = not heading anywhere.
 function headingTile() {
   if (IS_HUMAN) return standingTarget ? { q: standingTarget.q, r: standingTarget.r } : null;
+  if (ttHeading && hg.action - ttHeading.action <= 1 && (ttHeading.q !== entity.tile.q || ttHeading.r !== entity.tile.r)) return { q: ttHeading.q, r: ttHeading.r };   // a scout of my team: its waypoint (team dialogues)
   if (!lastMoveAim || hg.action - lastMoveAim.action > 1) return null;
   if (lastMoveAim.q === entity.tile.q && lastMoveAim.r === entity.tile.r) {
     const fr = lastMoveAim.from;
@@ -4884,6 +4909,16 @@ function buildPlan(dry) {
   queuedSiege = null;
   // A forced pass (user 2026-12-01): my own node found every option banned (chargeLegalize / the UI's Empty in a dead end)
   // → an Empty Move IN PLACE, declared (`pass: 1`, no target); the hand is never on the wire.
+  // City-Heart Relics (2026-12-07): the activation rides on a Posture / Empty Posture (no trance, not a lost action);
+  // the resolver checks the relic's JsonLogic. A relic limit (at most N EM / EP a turn) swaps the card in place.
+  const relic = queuedRelic && !skipping && !proxy && !phylactery && !trance && (code === 'P' || code === 'EP') && Number.isInteger(queuedRelic.q) && Number.isInteger(queuedRelic.r)
+    ? { q: queuedRelic.q, r: queuedRelic.r, ...(typeof queuedRelic.target === 'string' ? { target: queuedRelic.target } : {}) } : null;
+  if (queuedRelic && !relic && !dry) console.log(`[${PEER_LABEL}] relic: not fired this action — ${skipping ? 'a lost action' : trance ? 'a trance' : `${code} is no Posture`}`);
+  if (!dry) queuedRelic = null;
+  if (!trance && (code === 'EM' || code === 'EP')) {
+    const swap = limitSwap(code, limitsOf(limitsCsv(entity.relicLimits), hg.turn), entity.relicUse.turn === hg.turn ? entity.relicUse : { EM: 0, EP: 0 });
+    if (swap) { if (!dry) console.log(`[${PEER_LABEL}] relic limit: no more ${code} this turn — ${swap} instead`); code = swap; normTarget = null; }
+  }
   const isPass = queuedPass === hg.action && !trance;
   if (isPass) { code = 'EM'; normTarget = null; }
   const revealCode = trance ? 'BT' : code;
@@ -4922,10 +4957,10 @@ function buildPlan(dry) {
     effectElem: effectCard && (EFFECT_RULES[effectCard.effect_id]?.altTileToken || TILE_TOKEN_CHOICE[effectCard.effect_id]) ? (queuedElem || null) : null,
     effectStep, effectOf,
     skipping, destroy, phylactery, proxy, classAbility, manipAlt,
-    build, siege, say: dry ? null : takeSay(),   // AI skirmish: Barricade intent; siege engine shot / ram blow; the unit's line (shown with the reveal, never the commit)
+    build, siege, relic, say: dry ? null : takeSay(),   // AI skirmish: Barricade intent; siege engine shot / ram blow; the unit's line (shown with the reveal, never the commit)
     bonus,
   };
-  return { reveal, commitHash, code };
+  return { reveal, commitHash: relic ? sha256Hex(`${commitHash}::relic:${relic.q},${relic.r}:${relic.target || ''}`) : commitHash, code };
 }
 async function doPlanningEnd() {
   mark('doPlanningEnd');
@@ -4942,6 +4977,7 @@ async function doPlanningEnd() {
   if (!IS_HUMAN) { if (prePlan?.action === hg.action) await prePlan.done; else await npcPlan(); }   // S8: planned during the window
   if (!IS_HUMAN) chargeLegalize();   // 2026-11-30: never a card my charged items forbid this action (planning only)
   else chargeHumanPass();   // 2026-12-01: a player's node in a dead end declares the pass itself
+  if (IS_HUMAN && RELIC_AUTO && entity.life > 0) relicAutoPick();   // City-Heart Relics test knob (2026-12-07)
 
   const { reveal: planned, commitHash, code } = buildPlan(false);
   myLastReveal = planned;
@@ -4997,13 +5033,14 @@ function revealWire(r) {
     ...(r.pass ? { pass: 1 } : {}),
     ...(r.build ? { build: r.build } : {}),
     ...(r.siege ? { siege: r.siege } : {}),
+    ...(r.relic ? { relic: r.relic } : {}),   // City-Heart Relics (2026-12-07)
     ...(r.say ? { say: r.say } : {}),   // AI skirmish: UI speech balloon (llm-brain.mjs cleanSay on every side)
   };
 }
 // A what-if plan: setup() sets the queue it is built from; the queue, the cast and the class / Haste books are restored.
 function dryPlan(setup) {
   const saved = { queued, target, queuedSkills, queuedExtra, queuedEffect, queuedEffect2, queuedChain, queuedAura, casting, queuedBonus, queuedDestroy,
-    queuedBuild, queuedSiege, queuedAttach, queuedLink, queuedElem, queuedPhylactery, queuedClassAbility, planEmitSpends, lastAttackTarget, myLastSalt,
+    queuedBuild, queuedSiege, queuedRelic, queuedAttach, queuedLink, queuedElem, queuedPhylactery, queuedClassAbility, planEmitSpends, lastAttackTarget, myLastSalt,
     cu: entity.classUsedTurn, ct: entity.classTapped, hu: entity.hasteUsedTurn, qp: queuedPass };
   const log = console.log;
   let out = null, why = '';
@@ -5016,7 +5053,7 @@ function dryPlan(setup) {
   } finally {
     console.log = log;
     ({ queued, target, queuedSkills, queuedExtra, queuedEffect, queuedEffect2, queuedChain, queuedAura, casting, queuedBonus, queuedDestroy,
-      queuedBuild, queuedSiege, queuedAttach, queuedLink, queuedElem, queuedPhylactery, queuedClassAbility, planEmitSpends, lastAttackTarget, myLastSalt } = saved);
+      queuedBuild, queuedSiege, queuedRelic, queuedAttach, queuedLink, queuedElem, queuedPhylactery, queuedClassAbility, planEmitSpends, lastAttackTarget, myLastSalt } = saved);
     entity.classUsedTurn = saved.cu; entity.classTapped = saved.ct; entity.hasteUsedTurn = saved.hu; queuedPass = saved.qp;
   }
   return { ...out, why };
@@ -5181,7 +5218,7 @@ async function doResolution() {
     noteRecentAct(env.actor_peer_id, env.payload.action);
     const effArr = Array.isArray(env.payload.effects) ? env.payload.effects : [];
     const eff0 = effArr[0] || null;
-    revealsThisTurn.push({ ...extra, pass: env.payload.pass === 1 && env.payload.action === 'EM', actor: env.actor_peer_id, action: env.payload.action, target: env.payload.target || null, skills: Array.isArray(env.payload.skills) ? env.payload.skills : [], trance: Array.isArray(env.payload.trance) && env.payload.trance.length === 2 ? [...env.payload.trance] : null, effect: eff0, salt: env.payload.salt || '', destroy: env.payload.destroy || null, phylactery: env.payload.phylactery || null, proxy: env.payload.proxy || null, classAbility: env.payload.class_ability || null, bonus: env.payload.bonus || null, manipAlt: env.payload.manip_alt || null, build: env.payload.build || null, siege: env.payload.siege || null, ...payloadRaceFields(env.payload) });
+    revealsThisTurn.push({ ...extra, pass: env.payload.pass === 1 && env.payload.action === 'EM', actor: env.actor_peer_id, action: env.payload.action, target: env.payload.target || null, skills: Array.isArray(env.payload.skills) ? env.payload.skills : [], trance: Array.isArray(env.payload.trance) && env.payload.trance.length === 2 ? [...env.payload.trance] : null, effect: eff0, salt: env.payload.salt || '', destroy: env.payload.destroy || null, relic: env.payload.relic || null, phylactery: env.payload.phylactery || null, proxy: env.payload.proxy || null, classAbility: env.payload.class_ability || null, bonus: env.payload.bonus || null, manipAlt: env.payload.manip_alt || null, build: env.payload.build || null, siege: env.payload.siege || null, ...payloadRaceFields(env.payload) });
     const s = env.state;
     if (s && s.peer_id === env.actor_peer_id && Number.isInteger(s.tile_q) && Number.isInteger(s.tile_r)) {
       view.set(env.actor_peer_id, { ...(view.get(env.actor_peer_id) || {}), ...s });
@@ -5213,7 +5250,7 @@ async function doResolution() {
   syncPlacedBuildings(view);
   // Include our own reveal in case we didn't receive it from pubsub self-echo.
   if (myLastReveal && !revealsThisTurn.find(r => r.actor === PEER_ID_STRING)) {
-    revealsThisTurn.push({ pass: myLastReveal.pass === 1 && myLastReveal.code === 'EM', actor: PEER_ID_STRING, action: myLastReveal.code, target: wrapTarget(myLastReveal.target), skills: myLastReveal.skillIds || [], trance: myLastReveal.trance ? [...myLastReveal.trance] : null, salt: myLastReveal.salt, destroy: myLastReveal.destroy || null, phylactery: myLastReveal.phylactery || null, proxy: myLastReveal.proxy ? { for: myLastReveal.proxy.for, action: myLastReveal.proxy.action, target: wrapTarget(myLastReveal.proxy.target) } : null, classAbility: myLastReveal.classAbility ? { id: myLastReveal.classAbility.id, target: wrapTarget(myLastReveal.classAbility.target), attach: myLastReveal.classAbility.attach || null, stat: myLastReveal.classAbility.stat || null } : null, bonus: bonusWire(myLastReveal.bonus), manipAlt: myLastReveal.manipAlt ? { code: myLastReveal.manipAlt.code, target: wrapTarget(myLastReveal.manipAlt.target) } : null, build: myLastReveal.build || null, siege: myLastReveal.siege || null, ...payloadRaceFields(myLastReveal.raceFields || myRaceFields()), effect: myLastReveal.effectId ? {
+    revealsThisTurn.push({ pass: myLastReveal.pass === 1 && myLastReveal.code === 'EM', actor: PEER_ID_STRING, action: myLastReveal.code, target: wrapTarget(myLastReveal.target), skills: myLastReveal.skillIds || [], trance: myLastReveal.trance ? [...myLastReveal.trance] : null, salt: myLastReveal.salt, destroy: myLastReveal.destroy || null, relic: myLastReveal.relic || null, phylactery: myLastReveal.phylactery || null, proxy: myLastReveal.proxy ? { for: myLastReveal.proxy.for, action: myLastReveal.proxy.action, target: wrapTarget(myLastReveal.proxy.target) } : null, classAbility: myLastReveal.classAbility ? { id: myLastReveal.classAbility.id, target: wrapTarget(myLastReveal.classAbility.target), attach: myLastReveal.classAbility.attach || null, stat: myLastReveal.classAbility.stat || null } : null, bonus: bonusWire(myLastReveal.bonus), manipAlt: myLastReveal.manipAlt ? { code: myLastReveal.manipAlt.code, target: wrapTarget(myLastReveal.manipAlt.target) } : null, build: myLastReveal.build || null, siege: myLastReveal.siege || null, ...payloadRaceFields(myLastReveal.raceFields || myRaceFields()), effect: myLastReveal.effectId ? {
       effect_id: myLastReveal.effectId, name: myLastReveal.effectName, elements: myLastReveal.effectElements || [], types: myLastReveal.effectTypes || [],
       is_permanent: myLastReveal.effectPermanent, is_damage: myLastReveal.effectDamage, is_point_buy: myLastReveal.effectPointBuy, scope: myLastReveal.effectScope,
       is_instant: myLastReveal.effectInstant, every: myLastReveal.effectEvery, aura: myLastReveal.effectAura, step: myLastReveal.effectStep, of: myLastReveal.effectOf, kept: myLastReveal.effectKept, summon: myLastReveal.effectSummon || null,
@@ -5437,6 +5474,14 @@ async function doResolution() {
   // Fortress stat buy (user ruling 2026-11-14): the unit's running bank. (Its break bonus is a stat token in
   // stat_tokens_json; a legacy fortress_bonus_json from an older peer is ignored.)
   const fortressBankIn = (id) => { try { const o = JSON.parse(view.get(id)?.fortress_bank_json || 'null'); return o && typeof o === 'object' ? o : null; } catch { return null; } };
+  // City-Heart Relics (2026-12-07): the alignment of the unit `id` aims at this action (its reveal's character target):
+  // a villager its village's race, a hero its race, anything else (a wild monster) 0 — Chaos.
+  const relicTargetAlign = (id) => {
+    const t = reveals.find(x => x.actor === id)?.target, tid = t?.kind === 'character' ? t.ref : null, tv = tid ? view.get(tid) : null;
+    if (!tv) return 100;
+    const race = tv.village_id ? villageById(MAP_SEED, tv.village_id)?.race : !tv.npc_id && tv.character_id ? heroRaceOf(tv) : null;
+    return race ? (GAMEMODELS?.races?.[race]?.alignment_pct ?? 50) : 0;
+  };
   const statOf = (id, sk) => {
     const v = view.get(id);
     if (!v) return 0;
@@ -5444,7 +5489,7 @@ async function doResolution() {
     // Awake ∀ (2026-11-18): the stat the permanent lends while it stands.
     // (awake_lend_json is null unless the permanent stands — dropPermanent clears it.)
     if (v.awake_lend_json && v.awake_lend_json !== 'null') { try { s += Number(JSON.parse(v.awake_lend_json)?.stats?.[sk]) || 0; } catch {} }
-    for (const t of statTokensOf(id)) if (t.stat === sk) s += t.value;
+    for (const t of statTokensOf(id)) if (t.stat === sk && (!t.vs || relicVsOk(t.vs, relicTargetAlign(id)))) s += t.value;
     for (const t of tileTokensAt(v.tile_q, v.tile_r)) if (t.kind === 'bonus' && ELEM_TO_STAT[t.elem] === sk) s += t.value;
     // A building / landmark under the unit (user ruling 2026-11-12): its stat bonus while it stands there.
     if (Number.isInteger(v.tile_q)) s += buildingBonusAt(MAP_SEED, v.tile_q, v.tile_r)?.bonus?.stat?.[sk] || 0;
@@ -5582,6 +5627,11 @@ async function doResolution() {
     },
     neighbours: hexNeighbours,
     tileTokensAt,
+    // 2026-12-07: a unit's stat tokens (Throw) and free walkable hexes from the map seed, known or not (Teleportation ∀)
+    // (a fortress's token — id …#fz… — is permanent: only Rule 24 or death takes it, so Throw never sees it)
+    statTokensOf: (id) => statTokensOfRaw(id).filter(t => t && t.id && !/#fzd+$/.test(t.id)).map(t => ({ id: t.id, stat: t.stat, elem: t.elem, value: t.value })),
+    farFreeNear: (q, r, d) => discAround({ q, r }, d).filter(t => hexWalkableAt(MAP_SEED, t.q, t.r) && !obstacleAt(t.q, t.r) && !isLabyrinthWallAt(MAP_SEED, t.q, t.r)
+      && ![...view.values()].some(v => v && v.life > 0 && v.tile_q === t.q && v.tile_r === t.r && (TEST_OCC_ANY_SNAPSHOT || effActorsNow.has(v.peer_id)))).sort((a, b) => a.q - b.q || a.r - b.r),
     trapsAt: (q, r) => allTraps.filter(t => t.q === q && t.r === r),
     obstacleAt,
     hasPerm,
@@ -5855,6 +5905,11 @@ async function doResolution() {
       if (r.effect && !r.effect.is_instant) { r.effect = null; r.noEmit = true; }
       log(`[${PEER_LABEL}] charges: ${chName(r.actor)} passes — no legal action left, an Empty Move in place`);
       continue;
+    }
+    // City-Heart Relics (2026-12-07): over a relic limit (snapshot relic_limits_csv / relic_use) → the other empty card, in place
+    if (!r.trance && (r.action === 'EM' || r.action === 'EP')) {
+      const rv = view.get(r.actor), swap = limitSwap(r.action, limitsOf(rv?.relic_limits_csv, hg.turn), relicUseOf(rv?.relic_use, hg.turn));
+      if (swap) { log(`[${PEER_LABEL}] relic limit: ${rv?.name || r.actor.slice(0, 14)} may not play ${r.action} again this turn — ${swap}`); r.action = swap; effAction.set(r.actor, swap); r.moveAs = null; r.target = null; if (r.effect && swap === 'EM') { r.effect = null; r.noEmit = true; } }
     }
     const st = chOf(r.actor);
     if ((!Object.keys(st.s).length && st.hn !== hg.action) || r.trance) continue;
@@ -6147,6 +6202,8 @@ async function doResolution() {
   // nextTiles so combat adjacency sees them; damage is applied after the
   // combat pass below with Force Shield / shield tokens / rounding.
   const effectOutcomes = [];            // { actor, eff, oc }
+  const relicOuts = [];                 // City-Heart Relics (2026-12-07): { kind, on, …, by, bid, elem } — each unit applies its own
+  const relicActs = [];                 // { actor, vid, building, q, r } — the activator records the use (an rlc: world edit)
   const pulledTokens = [];              // Force Pull: { by, token_id, owner, elem, value, item, q, r }
   const relocations = [];               // map surgery: { kind: 'token'|'trap'|'obstacle', owner, id, q, r } — applied by the owner
   const disableTriggers = [];           // { holder, caster, elem, global } — Disable permanents spent this action
@@ -6574,6 +6631,9 @@ async function doResolution() {
     }
     list.push({ attacker, amount, source, ...(why ? { why } : {}) });
     damage.set(victim, list);
+    // Contagion (City-Heart Relic, 2026-12-07): the holder's reflect rider sends the damage back; reflected damage is never reflected again
+    const refl = amount > 0 && source !== 'reflect' && attacker && attacker !== victim && view.has(attacker) ? ridersOf(view.get(victim)?.relic_riders_csv).reflect : 0;
+    if (refl > 0) { const back = Math.round(amount * refl); if (back > 0) { if (victim === PEER_ID_STRING || attacker === PEER_ID_STRING) log(`[${PEER_LABEL}] relic: ${view.get(victim)?.name || victim.slice(0, 8)}'s Contagion reflects ${back} to ${view.get(attacker)?.name || attacker.slice(0, 8)}`); addDmg(attacker, victim, back, 'reflect', 'Contagion'); } }
     for (const c of CL_LIFESTEAL) lifestealForMe.amount += classHook('lifesteal', c, clCtx, { attacker, amount, source, why });   // C1 lifesteal (Noble, mine only) // CR: noble — from my Attack only (2026-11-17)
     if (amount > 0) assassinScored.add(attacker);
   };
@@ -6582,7 +6642,7 @@ async function doResolution() {
   // kind — and are destroyed by it. Smallest die first, ids break ties.
   const tokensSpent = [];               // { owner, id } tokens destroyed / used up this round
   const spentIds = new Set();
-  for (const p of pulledTokens) { spentIds.add(p.token_id); tokensSpent.push({ owner: p.owner, id: p.token_id, by: p.by }); }
+  for (const p of pulledTokens) { spentIds.add(p.token_id); tokensSpent.push({ owner: p.owner, id: p.token_id, by: p.by, ...(p.from === 'stat' ? { from: 'stat' } : {}) }); }
   const absorbedByShieldToken = (defId) => {
     const t = postTile(defId);
     if (!t) return false;
@@ -6676,6 +6736,10 @@ async function doResolution() {
     if (dmg > 0 && !bonusRound && !chFirst.has(r.actor) && firstHitBonus(chOf(r.actor), hg.turn)) {   // an epic item's 'first' extra (2026-12-06)
       chFirst.add(r.actor); dmg += 1; chargeOut.push({ on: r.actor, t: 'flag', k: 'fx', v: hg.turn });
       log(`[${PEER_LABEL}] charges: ${chName(r.actor)}'s epic item — +1 on its first hit this turn (${dmg} on ${chName(defId)})`);
+    }
+    // Horns of Sartek (City-Heart Relic, 2026-12-07): in an Attack exchange the rider's holder wins the tie — the other side's blow does not land
+    if (code === 'A' && defCode === 'A' && dmg > 0 && attacksOn(byActor.get(defId), r.actor) && ridersOf(def.relic_riders_csv).attack_wins_ties && !ridersOf(atk.relic_riders_csv).attack_wins_ties) {
+      log(`[${PEER_LABEL}] relic: ${def.name || defId.slice(0, 8)} wins the Attack tie against ${atk.name || r.actor.slice(0, 8)} (Horns of Sartek)`); dmg = 0;
     }
     addDmg(defId, r.actor, dmg, 'action', code === 'A' ? 'Attack' : code === 'B' ? 'Block' : code);
     if (dmg > 0 && !bonusRound) chargeOnHit(r, code, defId, dmg, crit);   // phase E: Katana count, Martial arts, Steal
@@ -7224,6 +7288,67 @@ async function doResolution() {
       log(`[${PEER_LABEL}] ${who.slice(0, 8)} steps into the teleport at (${t.q},${t.r}) and comes out at (${dest.q},${dest.r})`);
     }
   }
+  // City-Heart Relics (2026-12-07, relics.mjs): a reveal's `relic` { q, r, target? } fires the village relic on that hex
+  // when its JsonLogic allows it (charge, cooldown, the actor's standing, 15 hexes). Every peer derives the same pool
+  // (the rlc: edits of the ledger + the ones fired earlier this action) and the same outcomes; banish moves and the bolt
+  // go in here, the rest each unit applies to itself (relicOuts).
+  {
+    const firedNow = [];
+    const relicAt = (q, r) => { const v = villageAround(MAP_SEED, q, r); const rl = v ? relicOf(v, GAMEMODELS, villageTemplate) : null; return rl && rl.q === q && rl.r === r ? { ...rl, v } : null; };
+    const repOf = (v, hid) => { const h = view.get(hid); return h?.character_id && !h.npc_id ? villageRep(MAP_SEED, v, hid, [{ peer_id: hid, world_edits_json: h.world_edits_json }], revealRaceOf(hid, hid, h)) : 0; };
+    const friendlyTo = (v, id) => {
+      const sv = view.get(id); if (!sv) return false;
+      if (isVillagerSnap(sv)) return sv.village_id === v.id;
+      const hid = sv.character_id && !sv.npc_id ? id : sv.owner_peer_id || null;
+      return !!hid && repOf(v, hid) >= (v.reputation?.enter ?? 70);
+    };
+    const raceOfUnit = (sv) => sv?.village_id ? villageById(MAP_SEED, sv.village_id)?.race || null : sv && !sv.npc_id && sv.character_id ? heroRaceOf(sv) || null : null;
+    for (const r of reveals.filter(x => x.relic && Number.isInteger(x.relic.q) && Number.isInteger(x.relic.r)).sort((a, b) => a.actor.localeCompare(b.actor))) {
+      const who = view.get(r.actor)?.name || r.actor.slice(0, 14);
+      const say = (why) => { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] relic: not fired — ${why}`); };
+      if (lifeOf(r.actor) <= 0 || (r.action !== 'P' && r.action !== 'EP')) { say(`${r.action} is no Posture`); continue; }
+      const rl = relicAt(r.relic.q, r.relic.r), me = view.get(r.actor);
+      if (!rl || !Number.isInteger(me?.tile_q)) { say('no relic there'); continue; }
+      const z = rl.def.relic.zone, at = { q: me.tile_q, r: me.tile_r };
+      const st = relicState(rl.def, [...relicUses(worldEditsNow, rl.vid), ...firedNow.filter(x => x.vid === rl.vid)].sort((a, b) => a.turn - b.turn || a.action - b.action), hg.turn, { broken: !!worldEditsNow.get(`bld:${rl.q},${rl.r}`)?.gone });
+      const hero = { rep: Math.max(repOf(rl.v, r.actor), RELIC_TEST_REP), dist: _hd(at, rl) };
+      const why = relicWhyNot(rl.def, st, hero, hg.turn);
+      if (why) { say(why); continue; }
+      const units = [...view.keys()].sort().filter(id => lifeOf(id) > 0 && Number.isInteger(view.get(id)?.tile_q)).map(id => {
+        const sv = view.get(id);
+        return { id, dist: _hd({ q: sv.tile_q, r: sv.tile_r }, rl), friendly: friendlyTo(rl.v, id) ? 1 : 0, hostile: vTrapHostile({ v: rl.vid }, id) ? 1 : 0, race: raceOfUnit(sv) };
+      }).filter(u => u.dist <= z.radius);
+      const { allies, foes } = relicSides(rl.def, units);
+      // the chosen foe (the Daemons' bolt): the command's target if a foe, else the nearest foe (then id)
+      const near = [...foes].sort((a, b) => units.find(u => u.id === a).dist - units.find(u => u.id === b).dist || a.localeCompare(b));
+      const chosen = foes.includes(r.relic.target) ? r.relic.target : near[0] || null;
+      const outs = relicOutcomes(rl.def, { allies, foes, chosen, turn: hg.turn, seed: `${r.salt}:relic:${rl.vid}:${hg.action}`, sha: sha256Hex });
+      firedNow.push({ vid: rl.vid, turn: hg.turn, action: hg.action, by: r.actor });
+      relicActs.push({ actor: r.actor, vid: rl.vid, building: rl.building, q: rl.q, r: rl.r, name: rl.def.name });
+      log(`[${PEER_LABEL}] relic: ${who} fires ${rl.def.name} (${rl.vid}, charge ${st.charge} → ${st.charge - rl.def.relic.charge.cost_per_use}) — ${allies.length} all${allies.length === 1 ? 'y' : 'ies'}, ${foes.length} foe(s)${outs.some(o => o.kind === 'bolt') ? `, bolt on ${view.get(chosen)?.name || chosen?.slice(0, 14)}` : ''}`);
+      for (const o of outs) {
+        if (o.kind === 'banish') {
+          // thrown `range` hexes from the relic onto a free hex (seeded, like a wizard's banish trap); a cast in progress breaks (Rule 19)
+          const ring = []; for (let dq = -o.range; dq <= o.range; dq++) for (let dr = Math.max(-o.range, -dq - o.range); dr <= Math.min(o.range, -dq + o.range); dr++) if (_hd({ q: 0, r: 0 }, { q: dq, r: dr }) === o.range) ring.push({ q: rl.q + dq, r: rl.r + dr });
+          const pool = ring.filter(t => effCtx.isFree(t.q, t.r) && ![...nextTiles.values()].some(n => n.q === t.q && n.r === t.r));
+          if (!pool.length) continue;
+          const to = pool[parseInt(sha256Hex(`${r.salt}:relic-banish:${o.on}:${hg.action}`).slice(0, 8), 16) % pool.length];
+          nextTiles.set(o.on, to); journeyResults.set(o.on, { outcome: 'complete', q: to.q, r: to.r, action: 'banished' });
+          relicOuts.push({ kind: 'banished', on: o.on, q: to.q, r: to.r, by: r.actor, bid: rl.building, name: rl.def.name });
+        } else if (o.kind === 'bolt') {
+          const elements = data.effects[o.effect]?.data?.element_cost || [];
+          const oc = resolveEffect(effCtx, { actor: r.actor, effect_id: o.effect, elements, salt: `${r.salt}:relic-bolt:${hg.action}`, target: { kind: 'character', ref: o.on }, is_instant: true, every: false, aura: false, step: elements.length, of: elements.length, kept: null, summon: null, _channel_tick: true });
+          if (oc.status === 'done') { blessNegate(oc, r.actor, o.effect); effectOutcomes.push({ actor: r.actor, eff: { effect_id: o.effect, elements }, oc, channel: true }); }
+          log(`[${PEER_LABEL}] relic: ${rl.def.name}'s ${o.effect.replace(/^effect_/, '')} on ${view.get(o.on)?.name || o.on.slice(0, 14)} — ${oc.status}${oc.hits?.length ? ` (${oc.hits.map(h => h.amount ?? '').join('+')})` : ''}`);
+        } else if (o.kind === 'cast') {
+          log(`[${PEER_LABEL}] relic: ${rl.def.name}'s ${o.effect} on allies — not built yet (waiting on the Light Darkness ruling)`);
+        } else if (o.kind === 'summon' || o.kind === 'walls' || o.kind === 'night') {
+          relicOuts.push({ ...o, by: r.actor, bid: rl.building, vid: rl.vid, q: rl.q, r: rl.r, name: rl.def.name });   // phase 3: the activator raises them
+        } else relicOuts.push({ ...o, by: r.actor, bid: rl.building, elem: relicTokenElem(o.stat, rl.def.relic.element, ELEM_TO_STAT), name: o.name || rl.def.name });
+      }
+    }
+  }
+
   // MV: trap_targeted — an enemy declaring a trap's owner (standing on it) as target springs it.
   applyHookRecords(effectHook('trap_targeted', trapHookCtx, {}), { spring: (x) => springTrap(x.trap, x.victim) });
   for (const { actor, eff, oc } of effectOutcomes) {
@@ -7261,6 +7386,17 @@ async function doResolution() {
         const site = discAround(here, 2).filter(t => hexDist(here, t) >= 1 && buildSiteFree(t)).sort((a, b) => hexDist(a, aim) - hexDist(b, aim) || a.q - b.q || a.r - b.r)[0];
         if (site) { buildClaimed.add(`${site.q},${site.r}`); classAbilityOut.builds.push({ by: actor, q: site.q, r: site.r, made: quarryMade(), why: 'creation', random: false }); }
         else log(`[${PEER_LABEL}] creation ∀: no free hex in front of ${actor.slice(0, 14)} for the Stone Quarry`);
+      }
+    }
+    // Space Bending ∀ (user 2026-12-07): a teleport building rises next to the target it locked — the free building site
+    // within 2 of it nearest to it (createBuilding's rules; every peer logs it, the caster records it).
+    if (EFFECT_RULES[eff.effect_id]?.everyTeleportBuilding && eff.every && (oc.locks || []).length) {
+      const on = oc.locks[0].on, v = view.get(on);
+      if (v && Number.isInteger(v.tile_q)) {
+        const at = { q: v.tile_q, r: v.tile_r };
+        const site = discAround(at, 2).filter(t => buildSiteFree(t)).sort((a, b) => hexDist(a, at) - hexDist(b, at) || a.q - b.q || a.r - b.r)[0];
+        if (site) { buildClaimed.add(`${site.q},${site.r}`); classAbilityOut.builds.push({ by: actor, q: site.q, r: site.r, made: warpGateMade(), why: 'space bending', random: false }); log(`[${PEER_LABEL}] space bending ∀: a Warp Henge rises at (${site.q},${site.r}) next to ${on.slice(0, 14)}`); }
+        else log(`[${PEER_LABEL}] space bending ∀: no free hex next to ${on.slice(0, 14)} for the Warp Henge`);
       }
     }
     for (const lk of oc.links || []) if (lk.kind === 'squeeze' && lk.by === PEER_ID_STRING && !quiet) {
@@ -7457,7 +7593,7 @@ async function doResolution() {
     wardFired.push({ victim, warder, moved: !!entry && nextTiles.get(victim) === entry });
     if (victim === PEER_ID_STRING || warder === PEER_ID_STRING) log(`[${PEER_LABEL}] death ward: ${victim.slice(0, 8)} would fall — stands at 1 hp${entry ? ` 5 hexes away at (${entry.q},${entry.r})` : ''}`);
   }
-  return { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, skillFx, villageTrapFx, chargeOut };
+  return { relicOuts, relicActs, damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, skillFx, villageTrapFx, chargeOut };
   };
 
   const sumDmg = list => (list || []).reduce((s, d) => s + d.amount, 0);
@@ -7601,7 +7737,7 @@ async function doResolution() {
       broadcastUI({ kind: 'peek', what: 'forced', short: `Manipulator: ${ms.old} → ${ms.new}`, ok: false, text: `Manipulator: your ${ms.old} returns to your hand — you play ${ms.new} from your hand instead.` });
     }
   }
-  const { damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, bonusRuns, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, villageTrapFx, chargeOut } = real;
+  const { relicOuts, relicActs, damage, nextTiles, journeyResults, vetoed, brokenShield, permanentsToAdd, lifestealForMe, byActor, codeVs, effectOutcomes, tokensSpent, counterPen, roundZones, destroyOutcomes, disableTriggers, bonusRuns, wardFired, trapsSpent, afflictionsOut, obstacleHits, channelsBroken, relocations, blessFired, classOutcomes, classAbilityOut, villageTrapFx, chargeOut } = real;
   resolvedAction = hg.action;   // from here my entity shows this action — every snapshot I publish says so (resolverBase)
   // Combo damage emission (user ruling 2026-11-05): for every actor whose
   // pre-reveal snapshot shows an active combo on its FINAL slot AND whose
@@ -8100,7 +8236,10 @@ async function doResolution() {
   // for the tokens I placed). A Counter Spell aimed at me lowers my stat for
   // that element for the rest of the turn.
   for (const [el, amount] of Object.entries(counterPen.get(PEER_ID_STRING) || {})) entity.elemPen.push({ elem: el, amount, until_turn: hg.turn });
-  for (const t of tokensSpent) if (t.owner === PEER_ID_STRING) entity.tileTokens = entity.tileTokens.filter(x => x.id !== t.id);
+  for (const t of tokensSpent) if (t.owner === PEER_ID_STRING) {
+    if (t.from === 'stat') { entity.statTokens = entity.statTokens.filter(x => x.id !== t.id); console.log(`[${PEER_LABEL}] throw: my stat token ${t.id} is thrown off by ${String(t.by).slice(0, 14)}`); }   // Throw 2026-12-07
+    else entity.tileTokens = entity.tileTokens.filter(x => x.id !== t.id);
+  }
   // World features I pulled / used up / destroyed: recorded as gone (every peer reads my world_edits_json).
   // (a village building the mason put back may be broken again: then a fresh gone edit, later than the repair)
   const repairedSince = (id) => { const m = /^bld:(-?\d+),(-?\d+)$/.exec(id); const g = m && entity.worldEdits.find(e => e.id === id && e.gone); return !!g && !brokenHexes(ledgerEdits(villageLedger())).has(`${m[1]},${m[2]}`); };
@@ -8112,6 +8251,51 @@ async function doResolution() {
   let healForMe = 0, drawForMe = 0;
   for (const h of classAbilityOut.heals) if (h.on === PEER_ID_STRING) { healForMe += h.amount; console.log(`[${PEER_LABEL}] healer ${h.by.slice(0, 8)}: +${h.amount} life`); }
   healForMe += applyMyCharges(chargeOut || []);   // phase E: my Smith charges after this action (spent, stolen, Parry heal, Martial arts lock)
+  // Team dialogues (2026-12-07): my own mission done → +MISSION_TOKEN on my best stat, a permanent token (once a mission)
+  if (ttDue && entity.life > 0) {
+    const d = ttDue, S = ttS(), tid = `tt:mission:${d.id}`; ttDue = null;
+    if (!entity.statTokens.some(t => t.id === tid)) entity.statTokens.push({ id: tid, stat: d.stat, elem: relicTokenElem(d.stat, null, ELEM_TO_STAT), value: MISSION_TOKEN, effect_id: 'tt:mission', label: 'own mission done' });
+    S.done = [...(S.done || []), d.id]; S.n = (S.n || 0) + 1; S.mission = null; S.got = 0; ttSave();
+    console.log(`[${PEER_LABEL}] team talk: mission ${d.id} done — +${MISSION_TOKEN} ${d.stat} on me (a permanent token); ${S.n < MISSION_MAX ? 'another mission next' : 'no more missions'}`);
+  }
+  // City-Heart Relics (2026-12-07): my part of every activation this action. A token replaces the relic token of that
+  // stat and sign (never past +6 / −6); riders / limits / sight replace their kind; cleanse drops every penalty, lock
+  // and limit. A next-Attack token goes after my Attack. The activator records the use (the pool lives in the ledger).
+  {
+    const myR = revealsThisTurn.find(x => x.actor === PEER_ID_STRING);
+    if (myR?.action === 'A' && entity.statTokens.some(t => t.relic_until === 'next_attack')) { entity.statTokens = entity.statTokens.filter(t => t.relic_until !== 'next_attack'); console.log(`[${PEER_LABEL}] relic: my next-Attack token is spent`); }
+    if (myR && (myR.action === 'EM' || myR.action === 'EP')) { if (entity.relicUse.turn !== hg.turn) entity.relicUse = { turn: hg.turn, EM: 0, EP: 0 }; entity.relicUse[myR.action]++; }
+    for (const o of relicOuts) {
+      if (o.on !== PEER_ID_STRING) continue;
+      if (o.kind === 'token') {
+        entity.statTokens = entity.statTokens.filter(t => t.id !== o.id);
+        entity.statTokens.push({ id: o.id, stat: o.stat, elem: o.elem, value: o.value, effect_id: `relic:${o.bid}`, label: o.name, ...(o.until === 'next_attack' ? { relic_until: 'next_attack' } : {}), ...(o.vs ? { vs: o.vs } : {}) });
+        console.log(`[${PEER_LABEL}] relic: ${o.name} — ${o.value > 0 ? '+' : ''}${o.value} ${o.stat} on me (a permanent token${o.until === 'next_attack' ? ', until my next Attack' : ''}${o.vs ? ', against Shadow / Chaos only' : ''})`);
+      } else if (o.kind === 'rider') {
+        entity.relicRiders = [...entity.relicRiders.filter(x => x.kind !== o.rider), { kind: o.rider, value: o.value, name: o.name, by: o.by }];
+        console.log(`[${PEER_LABEL}] relic: ${o.name} — ${o.rider.replace(/_/g, ' ')} on me (until I fall)`);
+      } else if (o.kind === 'heal') {
+        healForMe += o.value; console.log(`[${PEER_LABEL}] relic: +${o.value} life`);
+      } else if (o.kind === 'cleanse') {
+        const was = entity.statTokens.filter(t => t.value < 0).length + entity.lockList.length + entity.relicLimits.length + (entity.relicSight ? 1 : 0);
+        entity.statTokens = entity.statTokens.filter(t => !(t.value < 0)); entity.lockList = []; entity.relicLimits = []; entity.relicSight = null; syncLost();
+        console.log(`[${PEER_LABEL}] relic: cleansed — ${was} penalty / lock(s) gone`);
+      } else if (o.kind === 'limit') {
+        entity.relicLimits = [...entity.relicLimits.filter(x => x.card !== o.card), { card: o.card, max: o.max, until: o.until }];
+        console.log(`[${PEER_LABEL}] relic: at most ${o.max} ${o.card} a turn until turn ${o.until}`);
+      } else if (o.kind === 'vision') {
+        entity.relicSight = { radius: o.radius, until: o.until };
+        console.log(`[${PEER_LABEL}] relic: I see only ${o.radius} hex(es) around me until turn ${o.until}`);
+      } else if (o.kind === 'banished') {
+        console.log(`[${PEER_LABEL}] relic: ${o.name} throws me to (${o.q},${o.r})`);
+        if (IS_HUMAN && !IS_COMPANION) broadcastUI(handMsg({ notice: `🌀 ${o.name} throws you to (${o.q},${o.r})!` }));
+      }
+    }
+    for (const a of relicActs) if (a.actor === PEER_ID_STRING) {
+      entity.worldEdits.push({ id: relicEditId(a.vid, hg.turn, hg.action), v: a.vid, b: a.building, q: a.q, r: a.r, by: PEER_ID_STRING, turn: hg.turn, action: hg.action, at: hg.action });
+      if (IS_HUMAN && !IS_COMPANION) broadcastUI(handMsg({ notice: `✨ You fire ${a.name}!` }));
+    }
+  }
   for (const { actor, eff, oc, bonus: fromBonus, channel: fromChannel } of effectOutcomes) {
     // The main cast's status only — a bonus-plan instant or a channel tick must not mark a cast in progress as done.
     // Fossilization token retry (user ruling 2026-11-18): the lock + bought tokens landed ('done'), an owed token re-emits
@@ -8127,7 +8311,7 @@ async function doResolution() {
       entity.tileTokens.push({ id: `${PEER_ID_STRING.slice(-8)}#${hg.action}#${entity.tileTokens.length}`, kind: tk.kind, elem: tk.elem, value: tk.value, q: tk.q, r: tk.r, ...(tk.item ? { item: tk.item } : {}) });
     };
     if (actor === PEER_ID_STRING) for (const tk of oc.tokens) { if (!tk.consumed) placeTile(tk); }
-    for (const p of oc.pulls || []) if (p.by === PEER_ID_STRING) { placeTile({ kind: 'bonus', elem: p.elem, value: p.value, q: p.q, r: p.r, item: p.item }); console.log(`[${PEER_LABEL}] force pull: ${p.item || p.elem} (${p.value}) is mine now`); }
+    for (const p of oc.pulls || []) if (p.by === PEER_ID_STRING) { placeTile({ kind: 'bonus', elem: p.elem, value: p.value, q: p.q, r: p.r, item: p.item }); console.log(`[${PEER_LABEL}] throw: ${p.item || p.elem} (${p.value})${p.from === 'stat' ? ' (a character token)' : ''} lies on my tile now`); }
     // flags.statBonusBest (user 2026-12-05: Artifice, Mutate, Nature Embrace): a bonus from me or an ally lands on my
     // stat with the smallest bonus (a penalty first, placeBestStatToken) — its penalties go down first, so the bonus may
     // answer the one this very cast put on me. An enemy's Mutate keeps its stat (worst for me).
@@ -8451,6 +8635,17 @@ async function doResolution() {
   try { epicDeedNote(damage); } catch (e) { console.warn(`[${PEER_LABEL}] epic deeds: ${e.message}`); }   // 2026-12-06
   const wasAlive = entity.life > 0;
   if (myDmg) entity.life = Math.max(0, entity.life - myDmg);
+  // Blood-Trophy (City-Heart Relic, 2026-12-07): each enemy I kill this action gives me its rider's HP
+  { const kh = entity.relicRiders.find(x => x.kind === 'on_kill_heal'); if (kh && entity.life > 0) for (const [vic, list] of damage) {
+    if (vic === PEER_ID_STRING || !((view.get(vic)?.life ?? 0) > 0) || sumDmg(list) < (view.get(vic)?.life ?? 0) || relicKillerOf(list, vic, (id) => view.has(id)) !== PEER_ID_STRING) continue;
+    entity.life = Math.min(entity.lifeMax, entity.life + kh.value); console.log(`[${PEER_LABEL}] relic: ${kh.name} — I killed ${view.get(vic)?.name || vic.slice(0, 14)}, +${kh.value} life`);
+  } }
+  // Team dialogues (2026-12-07): the enemies I killed this action count for my own mission
+  if (entity.life > 0 && ttUnit()) {
+    const ks = [];
+    for (const [vic, list] of damage) { const p = view.get(vic); if (vic !== PEER_ID_STRING && (p?.life ?? 0) > 0 && sumDmg(list) >= p.life && relicKillerOf(list, vic, (id) => view.has(id)) === PEER_ID_STRING) ks.push(p); }
+    if (ks.length) try { ttKills(ks); } catch (e) { console.warn(`[${PEER_LABEL}] team talk: ${e.message}`); }
+  }
   // A Phantom is undone by the first point of damage (user spec 2026-10-29).
   if (myDmg > 0 && IS_PHANTOM && entity.life > 0) { console.log(`[${PEER_LABEL}] phantom: struck for ${myDmg} — the mirror shatters`); entity.life = 0; }
   // C1 ruling 2026-11-16, Necromancer destroy reanimated: both elements struck → I fall for good (no second raise).
@@ -9701,7 +9896,7 @@ function goalPlan(goal, ctx) {
     }
     case 'roam': {
       if (!ctx.village) return still;
-      const half = agendaCtxCache?.v?.layout === 2 ? 0.5 : 1;   // layout 2: half the distances (2026-11-28)
+      const half = agendaCtxCache?.v?.layout >= 2 ? 0.5 : 1;   // layout 2: half the distances (2026-11-28)
       const d = _hd(me, centre), lo = Math.round((goal.min ?? 50) * half), hi = Math.round((goal.max ?? 100) * half);
       if (d > hi) return walkTo(centre);
       if (d < lo) { const out = npcFreeNeighbours(me.q, me.r).sort((a, b) => _hd(b, centre) - _hd(a, centre))[0]; return out ? { code: moveCode, target: out } : still; }
@@ -11079,6 +11274,7 @@ function testFollowerTick() {
   if (id === 'wizard') id = Object.keys(GAMEMODELS.npcs).sort().find(k => GAMEMODELS.npcs[k].role === 'wizard' && GAMEMODELS.npcs[k].race === v.race && GAMEMODELS.npcs[k].traps) || '';   // 2026-12-06: the hired wizard
   if (id === 'ambusher') id = Object.keys(GAMEMODELS.npcs).sort().find(k => GAMEMODELS.npcs[k].role === 'ambusher' && GAMEMODELS.npcs[k].race === v.race) || '';   // 2026-12-06: the hired ambusher (Rogue)
   if (id === 'builder') id = Object.keys(GAMEMODELS.npcs).sort().find(k => GAMEMODELS.npcs[k].role === 'builder' && GAMEMODELS.npcs[k].race === v.race && GAMEMODELS.npcs[k].builds?.length) || '';   // 2026-11-30: the spawn village's Builder
+  if (!GAMEMODELS.npcs[id]) { const want = id; id = Object.keys(GAMEMODELS.npcs).sort().find(k => GAMEMODELS.npcs[k].role === want && GAMEMODELS.npcs[k].race === v.race && GAMEMODELS.npcs[k].unit) || id; }   // 2026-12-07: any role
   if (!GAMEMODELS.npcs[id]) return;
   testFollowerTick.done = true;
   const n0 = entity.worldEdits.length;
@@ -11147,6 +11343,37 @@ function alignDeed(key, d, why) {
   broadcastUI(handMsg({ notice: `${d > 0 ? '☀' : '☾'} Alignment ${d > 0 ? '+' : ''}${d}% — ${why}: now ${now}% good (${alignmentWords(now)})` }));
 }
 // The ledger with my own latest edits in (my snapshot may lag a tick behind entity.worldEdits).
+// City-Heart Relics near me for the browser (2026-12-07): [{ q, r, name, vid, charge, max, cost, ready, why, dist }]
+// — the same pool and checks as the resolver (relics.mjs), from my view of the ledger.
+const RELIC_TEST_REP = (TEST_GAME || /^Swarm-/.test(DIM_NAME)) && /^\d+$/.test(ENV.RELIC_TEST_REP || '') ? Number(ENV.RELIC_TEST_REP) : 0;   // test games / swarms: a floor under the hero's standing
+const RELIC_AUTO = (TEST_GAME || /^Swarm-/.test(DIM_NAME)) && ENV.RELIC_AUTO === '1';
+function relicAutoPick() {
+  const rl = relicsForUI().find(x => x.ready);
+  if (!rl || entity.lostActions > 0) return;
+  queuedRelic = { q: rl.q, r: rl.r };
+  const pi = hand.findIndex(c => c.kind === 'action' && c.code === 'P');
+  queued = [pi >= 0 ? pi : 'EMPTY']; target = null; queuedSkills = []; queuedExtra = null; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false; queuedDestroy = null;
+  console.log(`[${PEER_LABEL}] relic auto (test): firing ${rl.name} at (${rl.q},${rl.r}), charge ${rl.charge}/${rl.max}, ${rl.dist} hexes`);
+}
+function relicsForUI() {
+  try {
+    if (!GAMEMODELS || !Number.isInteger(entity.tile?.q)) return [];
+    const at = { q: entity.tile.q, r: entity.tile.r };
+    const edits = worldLens(new Map([...peersPublic, [PEER_ID_STRING, { world_edits_json: JSON.stringify(entity.worldEdits || []) }]])).edits;
+    const out = [];
+    for (const v of villagesNear(MAP_SEED, at.q, at.r, 40)) {
+      const rl = relicOf(v, GAMEMODELS, villageTemplate);
+      if (!rl) continue;
+      const dist = _hd(at, rl);
+      if (dist > rl.def.relic.zone.radius + 10) continue;
+      const st = relicState(rl.def, relicUses(edits, rl.vid), hg.turn, { broken: !!edits.get(`bld:${rl.q},${rl.r}`)?.gone });
+      const rep = Math.max(villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedgerWithMine(), MY_RACE), RELIC_TEST_REP);
+      const why = relicWhyNot(rl.def, st, { rep, dist }, hg.turn);
+      out.push({ q: rl.q, r: rl.r, vid: rl.vid, building: rl.building, name: rl.def.name, text: rl.def.text, charge: st.charge, max: rl.def.relic.charge.max_capacity, cost: rl.def.relic.charge.cost_per_use, ready: !why, why, dist, bolt: rl.def.relic.ops.some(o => o.op === 'bolt') });
+    }
+    return out;
+  } catch (e) { return []; }
+}
 function villageLedgerWithMine() {
   const l = villageLedger().filter(u => u.peer_id !== PEER_ID_STRING);
   return [...l, { peer_id: PEER_ID_STRING, world_edits_json: JSON.stringify(entity.worldEdits || []) }];
@@ -11207,7 +11434,7 @@ function wandererHomeTick(p) {
 // A hire's term in turns: the record's own (`turns`: the hired wizard's 50, 2026-12-06), else HIRE_TURNS (100).
 // A wizard's hire (2026-12-06): HIRED_WIZARD.turns (a test game's HIRE_TURNS) or HIRED_WIZARD.traps traps.
 const wizHireTerms = (npc) => { const d = GAMEMODELS?.npcs?.[npc]; return d?.role === 'wizard' && d.traps ? { turns: DIM_PRIVATE && /^\d+$/.test(ENV.HIRE_TURNS || '') ? HIRE_TURNS_NOW : HIRED_WIZARD.turns, traps: HIRED_WIZARD.traps } : {}; };
-const hireTurnsOf = (rec) => Number.isInteger(rec?.turns) && rec.turns > 0 ? rec.turns : HIRE_TURNS_NOW;
+const hireTurnsOf = (rec) => (Number.isInteger(rec?.turns) && rec.turns > 0 ? rec.turns : HIRE_TURNS_NOW) + (Number(rec?.bonus_turns) || 0);   // + its missions' bonus (team dialogues 2026-12-07)
 function hireTermsTick() {
   if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF) return;
   for (const e of [...(entity.worldEdits || [])]) {
@@ -11466,13 +11693,13 @@ const standingWords = (rep, rp) => rep < rp.hostile ? 'hostile' : rep >= rp.ally
 // rules from the same data. UI / ledger only: the resolver reads none of it.
 const KNOW_FILE = PROFILE_KEEPS ? path.join(profileDir(), `knowledge-${String(PROFILE_CHAR_ID || 'hero').replace(/[^A-Za-z0-9_.-]/g, '_')}.json`) : null;
 let knowledge = { villages: {}, dens: {}, monsters: {}, raids: {}, quests: {} }, knowDirty = false, knowSavedAt = 0;
-try { if (KNOW_FILE && fs.existsSync(KNOW_FILE)) { const all = JSON.parse(fs.readFileSync(KNOW_FILE, 'utf8')); if (all?.dims?.[DIM_NAME]) knowledge = { ...knowledge, ...all.dims[DIM_NAME] }; } } catch (e) { console.warn(`[${PEER_LABEL}] knowledge: ${KNOW_FILE} unreadable (${e.message}) — starting empty`); }
+try { if (KNOW_FILE && fsSync.existsSync(KNOW_FILE)) { const all = JSON.parse(fsSync.readFileSync(KNOW_FILE, 'utf8')); if (all?.dims?.[DIM_NAME]) knowledge = { ...knowledge, ...all.dims[DIM_NAME] }; } } catch (e) { console.warn(`[${PEER_LABEL}] knowledge: ${KNOW_FILE} unreadable (${e.message}) — starting empty`); }
 function knowSave() {
   if (!KNOW_FILE || !knowDirty || Date.now() - knowSavedAt < 30_000) return;
   try {
-    let all = { dims: {} }; try { all = JSON.parse(fs.readFileSync(KNOW_FILE, 'utf8')); } catch {}
+    let all = { dims: {} }; try { all = JSON.parse(fsSync.readFileSync(KNOW_FILE, 'utf8')); } catch {}
     all.dims = { ...(all.dims || {}), [DIM_NAME]: knowledge };
-    fs.writeFileSync(KNOW_FILE, JSON.stringify(all)); knowDirty = false; knowSavedAt = Date.now();
+    fsSync.writeFileSync(KNOW_FILE, JSON.stringify(all)); knowDirty = false; knowSavedAt = Date.now();
   } catch (e) { console.warn(`[${PEER_LABEL}] knowledge: not saved (${e.message})`); }
 }
 function knowSet(kind, id, rec) {
@@ -11509,18 +11736,192 @@ function knowledgeNow(me) {
   };
 }
 const toldSubjects = (vid) => new Set((entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(`vinf:${vid}:`)).map(e => e.id.slice(`vinf:${vid}:`.length)));
-// an NPC's mind: its behaviour, its profile (the 8B's when it answered, else the rules'), its quiz
-const npcMinds = new Map(), mindAsking = new Set(), informMenu = new Set(), quizState = new Map();
-let mind8BAt = 0;
-async function mind8B(o) {   // the 8B only (local, then remote) — never the bots' small model; PARLEY_LLM=0 = rules
+async function mind8B(o, timeoutMs = 90_000) {   // the 8B only (OCI; a desktop one when llm.json names it) — never the bots' small model; PARLEY_LLM=0 = rules
   for (const c of (await parleyLlmConfigs()).filter(c => /^8B/.test(c.tag))) {
     if ((parleyLlmRest.get(c.url) || 0) > Date.now()) continue;
-    const a = await askJson(c, { ...o, timeoutMs: Math.max(c.ms, 60_000) });   // off the planning path; a quiz takes the desktop 8B ~30 s (2026-12-07)
+    const a = await askJson(c, { ...o, timeoutMs: Math.max(c.ms, timeoutMs) });   // off the planning path; the OCI 8B (1 slot) takes 35–60 s, more when queued
     if (a?.json) return { json: a.json, tag: c.tag, ms: a.ms };
     parleyLlmRest.set(c.url, Date.now() + 60_000);
     console.log(`[${PEER_LABEL}] npc mind: ${c.tag} — ${a?.error || 'no answer'} (${a?.ms ?? '?'} ms), resting it 60 s`);
   }
   return null;
+}
+// ---- an NPC writes its own mind, lazily (user 2026-12-07: "no character will reach it soon") ------------------------
+// A village NPC's peer comes to life when a hero first discovers its village (lazy). From then on it works through its
+// jobs, ONE 8B call at a time and only while the 8B is free (every /slots slot idle — never in the way of a live call):
+//   1. its profile + its lines   2. MIND_QUIZZES legend quizzes (each on another of its race's themes)
+//   3. its answers to the news heroes near it could tell (heroes within MIND_NEAR 15 share their facts, evt_mind_facts):
+//      to the truth, to a lie it believes, to a lie it sees through
+//   4. what it tells (🗣️ 3 items from what it knows: dens near its village, its raid, its neighbours, heroes' tales)
+//   5. renewal: a quiz a hero completed (its vquiz edit names it, qh) and the info a hero heard are written anew
+//      MIND_REGEN_TURNS (200) turns later.
+// Kept per dimension on the managing device (profile dir npc-minds/<dim>/<label>.json: a restart, a takeover on this
+// device, a rebirth keep the words). Heroes ask for it when its version changes (snapshot mind_n → evt_mind_request →
+// evt_mind) and every hero hears the same recorded text; before it is written they hear the rules' words. Off in swarms
+// (NPC_MIND_8B=1 forces it, NPC_MIND_8B=0 turns it off anywhere) and with PARLEY_LLM=0. Siege engines and followers
+// have no mind. UI / ledger text only: the resolver reads none of it.
+const MIND_ON = !!NPC_DEF && !!VILLAGE_ID && !ENV.OWNER_PEER_ID && NPC_DEF.role !== 'siege' && ENV.PARLEY_LLM !== '0'
+  && (ENV.NPC_MIND_8B === '1' || (ENV.NPC_MIND_8B !== '0' && !/^Swarm-/.test(DIM_NAME)))
+  && (!ENV.NPC_MIND_ROLES || String(ENV.NPC_MIND_ROLES).split(',').includes(NPC_DEF.role));   // NPC_MIND_ROLES: only these roles (tests)
+const mindSafe = (s) => String(s || '').replace(/[^A-Za-z0-9_.-]/g, '_');
+const MIND_LABEL = homeLabel(PEER_LABEL);
+const MIND_FILE = MIND_ON ? path.join(profileDir(), 'npc-minds', mindSafe(DIM_NAME), `${mindSafe(MIND_LABEL)}.json`) : null;
+var myMind = null;   // { v, ver, profile, quizzes, info, reactions } + own-only { factsIn, used: { q: { id: turn }, info: turn|null } } — var: the snapshot reads it early
+let mindWriting = false;
+const mindPublic = (m) => ({ v: 1, ver: m.ver, profile: m.profile, quizzes: m.quizzes, info: m.info, reactions: m.reactions });
+try {
+  if (MIND_FILE && fsSync.existsSync(MIND_FILE)) {
+    const raw = JSON.parse(fsSync.readFileSync(MIND_FILE, 'utf8'));
+    myMind = parseMind(raw);
+    if (myMind) {
+      myMind.factsIn = raw.factsIn && typeof raw.factsIn === 'object' ? raw.factsIn : {};
+      myMind.used = { q: raw.used?.q && typeof raw.used.q === 'object' ? raw.used.q : {}, info: Number.isInteger(raw.used?.info) ? raw.used.info : null };
+      console.log(`[${PEER_LABEL}] npc mind: mine from ${MIND_FILE} (v${myMind.ver}: profile ${myMind.profile.by}, ${myMind.quizzes.length} quiz(zes), ${myMind.info.length} info, ${Object.keys(myMind.reactions).length} answers)`);
+    }
+  }
+} catch (e) { console.warn(`[${PEER_LABEL}] npc mind: ${MIND_FILE} unreadable (${e.message}) — written anew`); }
+function saveMind(changed = true) {
+  if (changed) myMind.ver = (myMind.ver || 0) + 1;
+  try { fsSync.mkdirSync(path.dirname(MIND_FILE), { recursive: true }); fsSync.writeFileSync(MIND_FILE, JSON.stringify(myMind)); } catch (e) { console.warn(`[${PEER_LABEL}] npc mind: not saved (${e.message})`); }
+  if (changed) publishPublicState().catch(() => {});
+}
+// What it knows, for its 🗣️ info: the dens near its village, its open raid, its two nearest neighbours, heroes' tales.
+function myInfoFacts(v) {
+  const led = villageLedger(), edits = ledgerEdits(led), out = [];
+  for (const d of densNear(MAP_SEED, v.q, v.r, 40).filter(d => d.dist > (v.clear_radius ?? 6)).slice(0, 3)) {
+    const st = denState(MAP_SEED, d, edits);
+    out.push({ text: `the ${d.source || 'den'} ${compassOf(v, d)} of ${v.name}, ${Math.round(d.dist)} hexes — ${st.broken ? 'broken, empty now' : st.cleared ? 'all its guardians fallen' : 'still full of its brood'}` });
+  }
+  const o = openRaid(raidsOf(edits, v.id));
+  if (o?.rec?.target) out.push({ text: `${v.team} is raiding ${o.rec.target.name}` });
+  const dip = diplomacyLedger(led);
+  for (const B of villagesNear(MAP_SEED, v.q, v.r, 450).filter(x => x.id !== v.id).slice(0, 2)) {
+    const rel = villageRelation(v, B, dip);
+    out.push({ text: `${B.team} of the ${B.race_name} lives ${compassOf(v, B)} of us — ${rel < WAR_BELOW ? 'we are at war' : rel >= 70 ? 'good friends' : 'we are wary of each other'}` });
+  }
+  for (const e of edits.filter(e => typeof e.id === 'string' && e.id.startsWith(`vinf:${v.id}:`)).slice(-3)) {   // hearsay: a lie told us is told on
+    const f = myMind?.factsIn?.[e.id.slice(`vinf:${v.id}:`.length)], text = f ? (e.lie ? f.lie : f.truth) : '';
+    if (text) out.push({ text, hearsay: true });
+  }
+  return out.slice(0, 8);
+}
+// the quizzes heroes completed (their vquiz edits name the quiz: qh) → myMind.used.q
+function noteUsedQuizzes() {
+  const pre = `vquiz:${VILLAGE_ID}:${MIND_LABEL}:`;
+  let n = 0;
+  for (const e of ledgerEdits(villageLedger())) {
+    if (typeof e?.id !== 'string' || !e.id.startsWith(pre) || typeof e.qh !== 'string' || !myMind.quizzes.some(q => q.id === e.qh)) continue;
+    const t = Number.isInteger(e.turn) ? e.turn : hg.turn;
+    if (!Number.isInteger(myMind.used.q[e.qh]) || t < myMind.used.q[e.qh]) { if (!Number.isInteger(myMind.used.q[e.qh])) console.log(`[${PEER_LABEL}] npc mind: my quiz ${e.qh} was completed at turn ${t} — a new one from turn ${t + MIND_REGEN}`); myMind.used.q[e.qh] = t; n++; }
+  }
+  if (n) saveMind(false);
+}
+// NPC_MIND_REGEN_TURNS: a shorter renewal for tests (test games and swarms only; a real game always waits 200)
+const MIND_REGEN = (TEST_GAME || /^Swarm-/.test(DIM_NAME)) && /^\d+$/.test(ENV.NPC_MIND_REGEN_TURNS || '') ? Math.max(1, Number(ENV.NPC_MIND_REGEN_TURNS)) : MIND_REGEN_TURNS;
+const mindDue = (t) => Number.isInteger(t) && hg.turn >= t + MIND_REGEN;
+function mindNextJob(v) {
+  if (!myMind) return { kind: 'profile' };
+  if (myMind.quizzes.length < MIND_QUIZZES) return { kind: 'quiz' };
+  const pend = Object.keys(myMind.factsIn || {}).filter(s => !myMind.reactions[s] && (myMind.factsIn[s].tries || 0) < 2);
+  if (pend.length) return { kind: 'react', subjects: pend.slice(0, MIND_FACTS_BATCH) };
+  if (!myMind.info.length && myInfoFacts(v).length) return { kind: 'info' };
+  const old = myMind.quizzes.find(q => mindDue(myMind.used.q[q.id]));
+  if (old) return { kind: 'quiz', replace: old.id };
+  if (mindDue(myMind.used.info) && myInfoFacts(v).length) return { kind: 'info', renew: true };
+  return null;
+}
+async function mindTick() {
+  if (!MIND_ON || mindWriting || !GAMEMODELS || entity.life <= 0) return false;
+  const v = villageById(MAP_SEED, VILLAGE_ID), b = v ? npcBehaviour(MAP_SEED, v, MIND_LABEL) : null;
+  if (!b) return false;
+  if (myMind) noteUsedQuizzes();
+  const job = mindNextJob(v);
+  if (!job) return false;
+  const cfg = (await parleyLlmConfigs()).find(c => /^8B/.test(c.tag) && (parleyLlmRest.get(c.url) || 0) <= Date.now());
+  if (!cfg || !(await slotsFree(cfg))) return false;   // the 8B is busy (or resting): later
+  mindWriting = true;
+  const who = entity.name || NPC_DEF.name;
+  try {
+    if (job.kind === 'profile') {
+      const a = await mind8B({ system: PROFILE_SYSTEM, user: profilePrompt(b, { npc: who, role: NPC_DEF.role, team: v.team }), schema: profileSchema(), name: 'profile', maxTokens: 700 }, 600_000);
+      const pr = a && parseProfile(a.json);
+      if (!pr) return false;
+      myMind = { v: 1, ver: 0, profile: pr, quizzes: [], info: [], reactions: {}, factsIn: {}, used: { q: {}, info: null } };
+      console.log(`[${PEER_LABEL}] npc mind: my profile by ${a.tag} (${a.ms} ms) — ${pr.interests.join(', ')} · ${pr.goods.join(', ')}`);
+    } else if (job.kind === 'quiz') {
+      const themes = b.race?.quiz_themes || [], k = (myMind.themeN = (myMind.themeN ?? myMind.quizzes.length) + 1) - 1;
+      const theme = themes.length ? themes[(hash32(`${MAP_SEED}:qtheme:${MIND_LABEL}`) + k) % themes.length] : '';
+      const a = await mind8B({ system: QUIZ_SYSTEM, user: quizPrompt(b, { npc: who, team: v.team, theme }), schema: quizSchema(), name: 'quiz', maxTokens: 420 }, 600_000);
+      const q = a && parseQuiz(a.json);
+      if (!q) return false;
+      const nq = { ...q, id: quizId(q) };
+      if (job.replace) { myMind.quizzes = myMind.quizzes.map(x => (x.id === job.replace ? nq : x)); delete myMind.used.q[job.replace]; }
+      else myMind.quizzes.push(nq);
+      console.log(`[${PEER_LABEL}] npc mind: ${job.replace ? `a new quiz for the completed ${job.replace}` : `my quiz #${myMind.quizzes.length}`} by ${a.tag} (${a.ms} ms, turn ${hg.turn}) — ${theme || 'a legend'}`);
+    } else if (job.kind === 'react') {
+      const facts = job.subjects.map(sj => ({ subject: sj, truth: myMind.factsIn[sj].truth, lie: myMind.factsIn[sj].lie }));
+      const a = await mind8B({ system: REACT_SYSTEM, user: reactPrompt(b, { npc: who, team: v.team, facts }), schema: reactSchema(facts.length), name: 'reactions', maxTokens: 160 + 110 * facts.length }, 600_000);
+      const got = a ? parseReactions(a.json, job.subjects) : {};
+      for (const sj of job.subjects) if (!got[sj]) myMind.factsIn[sj].tries = (myMind.factsIn[sj].tries || 0) + 1;
+      if (!Object.keys(got).length) { saveMind(false); return false; }
+      Object.assign(myMind.reactions, got);
+      const keys = Object.keys(myMind.reactions);
+      for (const kk of keys.slice(0, Math.max(0, keys.length - MIND_REACTIONS_MAX))) delete myMind.reactions[kk];
+      console.log(`[${PEER_LABEL}] npc mind: my answers to ${Object.keys(got).length} piece(s) of news by ${a.tag} (${a.ms} ms) — ${Object.keys(got).join(', ')}`);
+    } else if (job.kind === 'info') {
+      const facts = myInfoFacts(v);
+      const a = await mind8B({ system: INFO_SYSTEM, user: infoPrompt(b, { npc: who, team: v.team, facts }), schema: infoSchema(), name: 'info', maxTokens: 400 }, 600_000);
+      const items = a && parseInfo(a.json);
+      if (!items) return false;
+      myMind.info = items; myMind.used.info = null;
+      console.log(`[${PEER_LABEL}] npc mind: ${job.renew ? "new" : "my"} info by ${a.tag} (${a.ms} ms, turn ${hg.turn}) — ${facts.length} fact(s)${facts.some(f => f.hearsay) ? ', hearsay among them' : ''}`);
+    }
+    saveMind();
+    return true;
+  } catch (e) { console.warn(`[${PEER_LABEL}] npc mind: ${e.message}`); return false; }
+  finally { mindWriting = false; }
+}
+if (MIND_ON) {
+  const stagger = Math.max(0, Number(ENV.NPC_MIND_STAGGER_S ?? 90)) * 1000;
+  const next = (ok) => setTimeout(() => mindTick().then(next, () => next(false)), ok ? 5_000 : 60_000 + Math.floor(Math.random() * 30_000)).unref?.();   // a job done → the next soon; else a minute
+  setTimeout(() => mindTick().then(next, () => next(false)), 8000 + (stagger ? hash32(`${MAP_SEED}:mindat:${PEER_LABEL}`) % stagger : 0)).unref?.();
+}
+function answerMindRequest(env) {
+  if (!myMind) return;
+  emitEnvelope({ type: 'evt_mind', payload: { for_peer: env.actor_peer_id, label: MIND_LABEL, mind: mindPublic(myMind) }, viaBus: true }).catch(() => {});
+}
+// A hero within MIND_NEAR shares the news it could tell me (heroFacts texts) — my next answers are written for them.
+function receiveMindFacts(env) {
+  if (!MIND_ON || !myMind) return;
+  const asker = peersPublic.get(env.actor_peer_id);
+  if (!asker || !Number.isInteger(asker.tile_q) || !Number.isInteger(entity.tile?.q) || _hd({ q: entity.tile.q, r: entity.tile.r }, _tq(asker)) > MIND_NEAR + 2) return;
+  const fi = myMind.factsIn;
+  let n = 0;
+  for (const f of (Array.isArray(env.payload.facts) ? env.payload.facts : []).slice(0, MIND_FACTS_BATCH)) {
+    const sj = String(f?.subject || '').slice(0, 80);
+    if (!sj || fi[sj] || myMind.reactions[sj] || typeof f.truth !== 'string') continue;
+    fi[sj] = { truth: f.truth.slice(0, 200), lie: typeof f.lie === 'string' ? f.lie.slice(0, 200) : '', kind: String(f.kind || '').slice(0, 12) };
+    n++;
+  }
+  const keys = Object.keys(fi);
+  for (const kk of keys.slice(0, Math.max(0, keys.length - 2 * MIND_REACTIONS_MAX))) delete fi[kk];
+  if (n) { console.log(`[${PEER_LABEL}] npc mind: ${asker.name || env.actor_peer_id} shared ${n} piece(s) of news it could tell me`); saveMind(false); }
+}
+// A hero heard my info (its renewal clock starts: MIND_REGEN_TURNS).
+function receiveMindUsed(env) {
+  if (!MIND_ON || !myMind || env.payload?.kind !== 'info' || Number.isInteger(myMind.used.info)) return;
+  myMind.used.info = hg.turn; saveMind(false);
+  console.log(`[${PEER_LABEL}] npc mind: a hero heard my info at turn ${hg.turn} — new info from turn ${hg.turn + MIND_REGEN}`);
+}
+// ---- a hero hears an NPC's mind: its behaviour, its written profile / lines / quizzes / info / answers (else the rules') ----
+const npcMinds = new Map(), heardMinds = new Map(), mindAskedAt = new Map(), mindFactsSent = new Map(), mindInfoHeard = new Set(), informMenu = new Set(), quizState = new Map();
+function receiveMind(env) {
+  const m = parseMind(env.payload?.mind), label = homeLabel(String(env.payload?.label || ''));
+  if (!m || !label) return;
+  const was = heardMinds.get(label);
+  if (was && was.ver > m.ver) return;
+  heardMinds.set(label, m);
+  if (!was || was.ver !== m.ver) console.log(`[${PEER_LABEL}] npc mind: heard ${label}'s mind v${m.ver} (profile ${m.profile.by}, ${m.quizzes.length} quiz(zes), ${m.info.length} info, ${Object.keys(m.reactions).length} answers)`);
 }
 function mindOf(c) {
   const label = homeLabel(unitLabelOf(c.p));
@@ -11528,17 +11929,38 @@ function mindOf(c) {
   if (!m) {
     const b = npcBehaviour(MAP_SEED, c.v, label);
     if (!b) return null;
-    m = { b, profile: profileFallback(b, hash32(`${MAP_SEED}:prof:${label}`) % 97) };
+    m = { b, profile: profileFallback(b, hash32(`${MAP_SEED}:prof:${label}`) % 97), quizzes: [], info: [], reactions: {}, heard: false };
     npcMinds.set(label, m);
-    if (IS_HUMAN && !mindAsking.has(label)) {   // the 8B writes its own (once per NPC this game)
-      mindAsking.add(label);
-      mind8B({ system: PROFILE_SYSTEM, user: profilePrompt(b, { npc: c.p.name || c.def.name, role: c.def.role, team: c.v.team }), schema: profileSchema(), name: 'profile', maxTokens: 260 })
-        .then(a => { const pr = a && parseProfile(a.json); if (pr) { m.profile = pr; console.log(`[${PEER_LABEL}] npc mind: ${c.p.name || label} — profile by ${a.tag} (${a.ms} ms): ${pr.interests.join(', ')} · ${pr.goods.join(', ')}`); } })
-        .catch(() => {});
-    }
+  }
+  const heard = heardMinds.get(label);
+  if (heard) Object.assign(m, { profile: heard.profile, quizzes: heard.quizzes, info: heard.info, reactions: heard.reactions, ver: heard.ver, heard: true });
+  if (IS_HUMAN && c.p.mind_n && String(c.p.mind_n) !== String(heard?.ver ?? '') && Date.now() - (mindAskedAt.get(label) || 0) > 15_000) {   // written, or changed since I heard it
+    mindAskedAt.set(label, Date.now());
+    emitEnvelope({ type: 'evt_mind_request', payload: { for_peer: c.p.peer_id }, viaBus: true }).catch(() => {});
   }
   return m;
 }
+// Lazily (every 10 s, the knowledge tick): the news I could tell each NPC with a mind within MIND_NEAR goes to it once,
+// so it can write its answers before I ever choose one.
+function shareMindFacts() {
+  if (entity.kind !== 'character' || IS_COMPANION || SHADOW_OF || !IS_HUMAN || !GAMEMODELS || !Number.isInteger(entity.tile?.q)) return;
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  for (const p of livePeers()) {
+    if (!p?.mind_n || !p.village_id || p.follower || (p.life ?? 0) <= 0 || !Number.isInteger(p.tile_q) || _hd(me, _tq(p)) > MIND_NEAR) continue;
+    const label = homeLabel(unitLabelOf(p)), sent = mindFactsSent.get(label) || { at: 0, s: new Set() };
+    if (Date.now() - sent.at < 60_000) continue;
+    const v = villageById(MAP_SEED, p.village_id), b = v ? npcBehaviour(MAP_SEED, v, label) : null;
+    if (!b) continue;
+    const known = heardMinds.get(label)?.reactions || {};
+    const facts = heroFacts(knowledgeNow(me), v, { b, already: toldSubjects(v.id) }).filter(f => !sent.s.has(f.subject) && !known[f.subject]).slice(0, MIND_FACTS_BATCH);
+    if (!facts.length) continue;
+    sent.at = Date.now(); facts.forEach(f => sent.s.add(f.subject)); mindFactsSent.set(label, sent);
+    emitEnvelope({ type: 'evt_mind_facts', payload: { for_peer: p.peer_id, facts: facts.map(f => ({ subject: f.subject, kind: f.kind, truth: f.truth.text, lie: f.lie?.text || '' })) }, viaBus: true }).catch(() => {});
+  }
+}
+setInterval(() => { try { shareMindFacts(); } catch (e) { console.warn(`[${PEER_LABEL}] npc mind facts: ${e.message}`); } }, 10_000).unref?.();
+// the quizzes I completed (my vquiz edits name them: qh)
+const myDoneQuizzes = () => new Set((entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith('vquiz:') && typeof e.qh === 'string').map(e => e.qh));
 const mindName = (b) => [b?.pattern?.name, b?.persona?.name].filter(Boolean).join(' · ');
 function mindTopics(c) {
   if (!c.v || c.follower || c.mine || !IS_HUMAN) return [];
@@ -11566,8 +11988,10 @@ function mindTopics(c) {
       for (const o of intelOptions(c.v, B, villageRelation(c.v, B, dip))) t.push({ id: `intel:${o.claim}:${B.id}`, ask: o.text, ...(done ? { disabled: `you spoke of ${B.team} already — again in ${MIND.intel_every - (hg.turn % MIND.intel_every)} turns` } : {}) });
     }
   }
+  if (m.info?.length) t.push({ id: 'rumours', ask: '🗣️ What have you heard lately?' });   // 2026-12-07: what it tells (8B, from what it knows)
   const qid = `vquiz:${c.v.id}:${homeLabel(unitLabelOf(c.p))}:${Math.floor(hg.turn / MIND.quiz_every)}`;
-  if (!(entity.worldEdits || []).some(e => e.id === qid)) t.push({ id: 'quiz', ask: `🧩 Tell me a legend of the ${c.v.race_name}.` });
+  const newQuiz = !m.heard || !m.quizzes.length || m.quizzes.some(q => !myDoneQuizzes().has(q.id));   // a written quiz I did not do yet (else wait for a new one), or the rules'
+  if (newQuiz && !(entity.worldEdits || []).some(e => e.id === qid)) t.push({ id: 'quiz', ask: `🧩 Tell me a legend of the ${c.v.race_name}.` });
   return t;
 }
 function mindAnswer(c, topic) {
@@ -11576,7 +12000,14 @@ function mindAnswer(c, topic) {
   const who = c.p.name || c.def.name, label = homeLabel(unitLabelOf(c.p));
   const push = (e) => { entity.worldEdits = (entity.worldEdits || []).filter(x => x.id !== e.id); entity.worldEdits.push(e); _autosave?.markDirty?.(); publishPublicState().catch(() => {}); };
   if (topic === 'inform') { informMenu.add(c.p.peer_id); return { text: `${m.profile.ask} 👂` }; }
-  if (topic === 'inform_done' || topic === 'inform_none') { informMenu.delete(c.p.peer_id); return { text: 'Thank you, traveller. 🙏' }; }
+  if (topic === 'rumours') {
+    if (!m.info?.length) return { text: 'Nothing worth the telling.' };
+    const key = `${label}:${m.ver}`;
+    if (!mindInfoHeard.has(key)) { mindInfoHeard.add(key); emitEnvelope({ type: 'evt_mind_used', payload: { for_peer: c.p.peer_id, kind: 'info', ver: m.ver }, viaBus: true }).catch(() => {}); }
+    return { text: m.info.join(' ') };
+  }
+  const L = m.profile.lines || {};   // its own words (written at its creation), the defaults until then
+  if (topic === 'inform_done' || topic === 'inform_none') { informMenu.delete(c.p.peer_id); return { text: L.thanks || 'Thank you, traveller. 🙏' }; }
   let mm = /^inf:([tl]):(.+)$/.exec(topic);
   if (mm) {
     const lie = mm[1] === 'l', f = heroFacts(knowledgeNow(c.me), c.v, { b: m.b, already: toldSubjects(c.v.id) }).find(x => x.subject === mm[2]);
@@ -11586,7 +12017,8 @@ function mindAnswer(c, topic) {
     push(informEdit({ vid: c.v.id, fact: f, lie, d: o.d, turn: hg.turn }));
     const after = informAdjust(villageLedgerWithMine(), c.v.id).get(PEER_ID_STRING) || 0;
     console.log(`[${PEER_LABEL}] npc mind: told ${who} (${c.v.team}) ${lie ? 'a LIE' : 'the truth'} about ${f.subject} — ${o.believed ? 'believed' : 'not believed'}, ${o.d > 0 ? '+' : ''}${o.d}%${after < before ? ` · caught contradicting another hero: ${after - before}%` : ''}`);
-    const said = o.mood === 'doubt' ? `😒 You take me for a fool? (${o.d}%)` : o.mood === 'eager' ? `😮 That is worth knowing! (+${o.d}%)` : `🙂 Hm. Good to know. (+${o.d}%)`;
+    const R = m.reactions?.[f.subject];   // its answer to exactly this news, written before I came (else its general lines)
+    const said = o.mood === 'doubt' ? `${R?.doubt || L.doubt || '😒 You take me for a fool?'} (${o.d}%)` : `${(lie ? R?.believed : R?.truth) || (o.mood === 'eager' ? L.eager || '😮 That is worth knowing!' : L.polite || '🙂 Hm. Good to know.')} (+${o.d}%)`;
     return { text: `${said}${after < before ? ` ⚠️ …but another hero told us otherwise — ${c.v.team} trusts you less (${after - before}%).` : ''}` };
   }
   mm = /^intel:(attack|trade):(.+)$/.exec(topic);
@@ -11604,19 +12036,17 @@ function mindAnswer(c, topic) {
     broadcastUI(handMsg({ notice: `${o.claim === 'attack' ? '⚔️' : '🤝'} ${c.v.team} and ${B.team}: ${rel}% → ${now}%${now < WAR_BELOW && rel >= WAR_BELOW ? ' — now at WAR' : ''}` }));
     return { text: o.claim === 'attack' ? `⚔️ ${B.team}?! We will be ready for them. (${c.v.team} ↔ ${B.team}: ${rel}% → ${now}%)` : `🤝 ${B.team} wants to trade? Then we shall send word. (${rel}% → ${now}%)`, done: topic };
   }
-  if (topic === 'quiz') {
-    const qs = quizState.get(c.p.peer_id);
-    if (qs?.pending) return { text: '🧩 Hush — I am remembering the old words…' };
+  if (topic === 'quiz') {   // its quizzes were written at its creation (one a period, in turn); none yet → the rules'
     const others = Object.entries(GAMEMODELS.behaviours?.races || {}).filter(([r]) => r !== c.v.race).map(([, x]) => x);
-    const start = (quiz, by) => { quizState.set(c.p.peer_id, { quiz, step: 0, picks: [], by }); console.log(`[${PEER_LABEL}] npc mind: ${who} shares a legend — quiz by ${by}`); };
     const ways = Object.entries(GAMEMODELS.behaviours?.patterns || {}).filter(([r]) => r !== c.v.race).flatMap(([, l]) => l);
-    const fb = () => quizFallback(m.b, others, `${MAP_SEED}:quiz:${PEER_ID_STRING}:${label}:${hg.turn}`, ways);
-    quizState.set(c.p.peer_id, { pending: true });
-    mind8B({ system: QUIZ_SYSTEM, user: quizPrompt(m.b, { npc: who, team: c.v.team }), schema: quizSchema(), name: 'quiz', maxTokens: 420 })
-      .then(a => { const q = a && parseQuiz(a.json); start(q || fb(), q ? a.tag : 'rules'); })
-      .catch(() => start(fb(), 'rules'))
-      .finally(() => { const st = quizState.get(c.p.peer_id); if (st?.quiz) broadcastUI(talkMenuMsg(c.p.peer_id, { answer: { topic: 'quiz', ask: '🧩 A legend', text: st.quiz.questions[0].q } })); });
-    return { text: `🧩 ${mindName(m.b) ? `(${mindName(m.b)}) ` : ''}Listen well, and tell me what you understood…` };
+    const period = Math.floor(hg.turn / MIND.quiz_every);
+    const fresh = (m.quizzes || []).filter(q => !myDoneQuizzes().has(q.id));
+    if (m.heard && m.quizzes.length && !fresh.length) return { text: 'You know all my legends. Come back another time. 🙂' };
+    const quiz = fresh.length ? fresh[period % fresh.length] : quizFallback(m.b, others, `${MAP_SEED}:quiz:${PEER_ID_STRING}:${label}:${hg.turn}`, ways);
+    const by = fresh.length ? '8B' : 'rules';
+    quizState.set(c.p.peer_id, { quiz, step: 0, picks: [], by, qh: fresh.length ? quiz.id : '' });
+    console.log(`[${PEER_LABEL}] npc mind: ${who} shares a legend — quiz by ${by}`);
+    return { text: `🧩 ${L.quiz_start || 'Listen well, and tell me what you understood…'} ${quiz.questions[0].q}` };
   }
   mm = /^qz:([1-4])$/.exec(topic);
   if (mm) {
@@ -11627,10 +12057,10 @@ function mindAnswer(c, topic) {
     if (qs.step === 0) { qs.step = 1; return { text: `${right ? '👍' : '🤔'} ${qs.quiz.questions[1].q}` }; }
     quizState.delete(c.p.peer_id);
     const d = quizScore(qs.quiz, qs.picks);
-    push({ id: `vquiz:${c.v.id}:${label}:${Math.floor(hg.turn / MIND.quiz_every)}`, v: c.v.id, d, by: qs.by, turn: hg.turn });
+    push({ id: `vquiz:${c.v.id}:${label}:${Math.floor(hg.turn / MIND.quiz_every)}`, v: c.v.id, d, by: qs.by, turn: hg.turn, ...(qs.qh ? { qh: qs.qh } : {}) });   // qh: which written quiz (its renewal clock)
     console.log(`[${PEER_LABEL}] npc mind: ${who}'s quiz (${qs.by}) — ${qs.picks.map((x, i) => x === qs.quiz.questions[i].correct ? 'right' : 'wrong').join(', ')} → ${d > 0 ? '+' : ''}${d}%`);
     const sol = qs.quiz.questions.map(x => x.answers[x.correct - 1].replace(/[.!]+$/, '')).join(' / ');
-    return { text: d > 0 ? `🎉 You understand us! ${c.v.team} trusts you more (+${d}%).` : d < 0 ? `😞 You know nothing of our ways (${d}%). The answers: ${sol}.` : `😐 Half of it… (±0) The answers: ${sol}.`, done: 'quiz' };
+    return { text: d > 0 ? `${L.quiz_win || '🎉 You understand us!'} ${c.v.team} trusts you more (+${d}%).` : d < 0 ? `${L.quiz_lose || '😞 You know nothing of our ways.'} (${d}%) The answers: ${sol}.` : `${L.quiz_half || '😐 Half of it…'} (±0) The answers: ${sol}.`, done: 'quiz' };
   }
   return null;
 }
@@ -11990,6 +12420,428 @@ function killPlan(owner, byDist, near, plan, slotOf, say, opt = null) {
   return true;
 }
 
+// ---- Team dialogues (user 2026-12-07, team-talk.mjs) -------------------------------------------------------------
+// A unit of my team (a hire, a summon, a bound creature, a team ally that follows me) answers "How do you see
+// yourself?" (its role mix, from its deck), "Describe your personality" (gender, age, temper, courage, its own mission)
+// and "Scout around and report"; the hero may tell it which of the five roles to play. Split:
+//   the unit's peer — its facts (ttInfo), its mission and progress (TT_FILE), the role formation (ttRolePlan), the
+//                     scouting (ttScoutPlan, it reveals the map as it walks); all in its snapshot tt_json (not hashed).
+//                     Its mission done → +MISSION_TOKEN on its best stat, placed by itself after an action (ttDue).
+//   the hero's peer — the orders (team_roles_json: peer → role, only under "Follow my lead!"; scout_json: peer → order
+//                     number), the words (the 8B on this device, lazily: TT_DIR; the rules' words meanwhile), a
+//                     hire's MISSION_BONUS_TURNS more (its vrec: record, bonus_turns / bonus_m).
+// Planning and UI only, apart from the mission token. `var`: the snapshot may read them before this line runs.
+var ttSt = null, ttInfoCache = null, ttDue = null, ttRoleSeen = '', ttSpike = null, ttSeenSet = null, ttHeading = null;
+const TT_FILE = path.join(ORDER_DIR, orderFileName(`tt_${ENV.OWNER_PEER_ID || SHADOW_OF || 'x'}_${UNIT_LABEL}`));
+const ttLeaderId = () => (SHADOW_OF ? ledBy : ownerPeerId) || '';
+const TT_OFF = ENV.TEAM_TALK === '0';   // the whole of it off (A/B tests)
+function ttUnit() {
+  if (TT_OFF || IS_HUMAN || !(IS_COMPANION || SHADOW_OF) || IS_GOLEM || SIEGE || IS_PHANTOM) return false;
+  const L = peersPublic.get(ttLeaderId());
+  return !!L && !!L.character_id && !L.owner_peer_id;
+}
+function ttS() {
+  if (ttSt) return ttSt;
+  try { ttSt = JSON.parse(fsSync.readFileSync(TT_FILE, 'utf8')); } catch { ttSt = null; }
+  if (!ttSt || typeof ttSt !== 'object') ttSt = { n: 0, mission: null, got: 0, done: [], scoutN: 0, scout: null, report: null, seen: [] };
+  ttSeenSet = new Set(Array.isArray(ttSt.seen) ? ttSt.seen : []);
+  return ttSt;
+}
+function ttSave() {
+  if (!ttSt) return;
+  ttSt.seen = [...(ttSeenSet || [])].slice(-600);
+  try { fsSync.mkdirSync(path.dirname(TT_FILE), { recursive: true }); const tmp = `${TT_FILE}.${process.pid}.tmp`; fsSync.writeFileSync(tmp, JSON.stringify(ttSt)); fsSync.renameSync(tmp, TT_FILE); } catch {}
+}
+const ttCell = (q, r) => `${Math.floor(q / 4)},${Math.floor(r / 4)}`;
+const ttSeenHas = (q, r) => !!ttSeenSet?.has(ttCell(q, r));
+function ttSeenAdd(me) {
+  ttS();
+  let n = 0;
+  for (let dq = -4; dq <= 4; dq += 4) for (let dr = -4; dr <= 4; dr += 4) { const c = ttCell(me.q + dq, me.r + dr); if (!ttSeenSet.has(c)) { ttSeenSet.add(c); n++; } }
+  return n;
+}
+const ttScoutingOut = () => ttSt?.scout?.st === 'out';
+// What I am, for the talk and the voice: my role mix (my whole deck), my facts, my voice — once a turn.
+function ttInfo() {
+  if (ttInfoCache && ttInfoCache.turn === hg.turn) return ttInfoCache;
+  const cards = [...hand, ...deck, ...discard, ...heldCards];
+  const actions = {};
+  for (const c of cards) if (c.kind === 'action' && c.code) actions[c.code] = (actions[c.code] || 0) + 1;
+  const effects = cards.filter(c => c.kind === 'effect' && c.effect_id).map(c => ({ id: c.effect_id, kind: effectKind(c.effect_id, EFFECT_RULES), bot: EFFECT_BOT[c.effect_id] || {}, rule: EFFECT_RULES[c.effect_id] || {} }));
+  const skills = cards.filter(c => c.kind === 'skill').map(c => ({ id: c.skill_id, requires: c.requires }));
+  const classes = [...new Set([entity.classId, ...(NPC_DEF?.unit?.classes || [])].filter(Boolean))];
+  const mix = roleMix({ actions, effects, skills, classes, breath: !!NPC_DEF?.unit?.breath, stats: entity.stats });
+  const v = VILLAGE_ID ? villageById(MAP_SEED, VILLAGE_ID) : null, key = homeLabel(PEER_LABEL);
+  const b = v && GAMEMODELS ? npcBehaviour(MAP_SEED, v, key) : null;
+  const race = NPC_DEF?.race || v?.race || '';
+  const facts = unitFacts({ seed: MAP_SEED, key, race, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[race]?.temper || '', creature: !!CREATURE_ID && !NPC_DEF, gender: NPC_DEF?.gender || myMind?.profile?.voice?.gender || '' });   // b1: the 8B profile's voice gender, when it has one
+  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, persona: b?.persona || null, life: entity.lifeMax, facts }), race, b, v };
+  return ttInfoCache;
+}
+// My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
+function ttMissionNow() {
+  const S = ttS();
+  if (S.mission || (S.n || 0) >= MISSION_MAX || !GAMEMODELS) return S.mission || null;
+  const I = ttInfo(), home = I.v || { q: entity.tile.q, r: entity.tile.r };
+  const villages = villagesNear(MAP_SEED, home.q, home.r, 260).filter(x => x.id !== VILLAGE_ID && x.race !== I.race).map(x => ({ id: x.id, name: x.name, team: x.team, race: x.race, q: x.q, r: x.r, dist: x.dist }));
+  let dens = [];
+  try { const ed = ledgerEdits(villageLedger()); dens = densNear(MAP_SEED, home.q, home.r, 80).filter(d => !denState(MAP_SEED, d, ed).broken).map(d => ({ q: d.q, r: d.r, source: d.source, dist: d.dist })); } catch {}
+  S.mission = missionPick({ seed: MAP_SEED, key: I.key, n: S.n || 0, facts: I.facts, persona: I.b?.persona || null, villages, dens });
+  S.got = 0; ttSave();
+  console.log(`[${PEER_LABEL}] team talk: my own mission #${(S.n || 0) + 1} — ${missionText(S.mission, 0)}${S.mission.q != null ? ` at (${S.mission.q},${S.mission.r})` : ''}`);
+  return S.mission;
+}
+function ttCheckDone() {
+  const S = ttS(), m = S.mission;
+  if (!m || ttDue || !missionDone(m, S.got)) return;
+  ttDue = { id: m.id, stat: bestStat(entity.stats) };
+  console.log(`[${PEER_LABEL}] team talk: my own mission is done — ${missionText(m, S.got)}; +${MISSION_TOKEN} ${ttDue.stat} after this action`);
+}
+// The enemies I killed this action (the resolution's kill list): a slay / den mission counts them.
+function ttKills(victims) {
+  const S = ttS(), m = ttMissionNow();
+  if (!m || m.kind === 'visit' || ttDue) return;
+  for (const p of victims) {
+    if (sideOf(p.alliance) === MY_SIDE) continue;
+    if (m.kind === 'den' && !(Number.isInteger(p.tile_q) && _hd(_tq(p), m) <= MISSION_NEAR.den)) continue;
+    S.got = (S.got || 0) + 1;
+    console.log(`[${PEER_LABEL}] team talk: I killed ${_nameOf(p)} — my mission: ${missionText(m, S.got)}`);
+  }
+  ttSave(); ttCheckDone();
+}
+// Each planning while I follow: what I have seen (the scout's map of the known), a visit mission reached.
+function ttPlanTick() {
+  if (!ttUnit()) return;
+  const S = ttS(), me = { q: entity.tile.q, r: entity.tile.r };
+  const added = ttSeenAdd(me);
+  const m = ttMissionNow();
+  if (m?.kind === 'visit' && !S.got && _hd(me, m) <= MISSION_NEAR.visit) {
+    S.got = 1;
+    console.log(`[${PEER_LABEL}] team talk: I see ${m.name} with my own eyes — my mission: ${missionText(m, 1)}`);
+    ttCheckDone();
+  }
+  if (added || S.got) ttSave();
+}
+function ttSnap() {
+  if (!ttUnit()) return null;
+  const I = ttInfo(), S = ttS(), m = ttMissionNow();
+  return JSON.stringify({ k: I.key, h: UNIT_LABEL.replace(/_f$/, ''), mix: mixCsv(I.mix), f: I.facts, m: m ? { ...m, got: S.got || 0 } : null, md: (S.done || []).length, dm: S.done || [],
+    role: ttRoleSeen || '', sc: S.scout?.st || '', sn: S.scoutN || 0, rep: S.report || null });
+}
+// planning helpers (the follower's own hand)
+const ttSlot = (code) => hand.findIndex(c => c.kind === 'action' && c.code === code);
+function ttPlan(slot, tgt) { queued = slot >= 0 ? [slot] : ['EMPTY']; queuedSkills = []; queuedExtra = null; target = tgt ?? null; return true; }
+// the scout's step: an Empty Move toward the waypoint itself, the very plan headingTile() gives the fallback
+function ttWalk(to) {
+  queued = ['EMPTY']; queuedSkills = []; queuedExtra = null; target = { q: to.q, r: to.r };
+  ttHeading = { q: to.q, r: to.r, action: hg.action };
+  return true;
+}
+function ttMove(to) {
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const via = npcStepToward(to) || (_hd(me, to) === 1 ? to : null), mi = ttSlot('M');
+  queued = mi >= 0 && via ? [mi] : ['EMPTY']; queuedSkills = []; queuedExtra = null; target = via || to;
+  return !!via;
+}
+function ttAttack(p) {
+  const a = ttSlot('A');
+  if (a >= 0) { ttPlan(a, p.peer_id); queuedSkills = hand.map((c, i) => c.kind === 'skill' && !c.is_trance && c.requires === 'A' ? i : -1).filter(i => i >= 0); return true; }
+  const b = ttSlot('B'); return ttPlan(b >= 0 ? b : ttSlot('P'), null);
+}
+function ttStand() { const pi = ttSlot('P'); return ttPlan(pi >= 0 ? pi : ttSlot('B'), null); }
+const ttJson = (s) => { try { const o = JSON.parse(s || '{}'); return o && typeof o === 'object' ? o : {}; } catch { return {}; } };
+function ttFighterAt(owner) {
+  const roles = ttJson(owner?.team_roles_json);
+  const f = livePeers().filter(p => p.peer_id !== PEER_ID_STRING && roles[p.peer_id] === 'fighter' && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)).sort((a, b) => (a.peer_id < b.peer_id ? -1 : 1))[0];
+  return f ? _tq(f) : null;
+}
+// The role my hero gave me (its team_roles_json), under "Follow my lead!" only. true = this action is planned.
+let ttRoleLogAt = -1;
+function ttRolePlan(cmd, owner, enemies) {
+  if (!ttUnit()) return false;
+  const want = ttJson(owner?.team_roles_json)[PEER_ID_STRING], role = ROLES.includes(want) ? want : '';
+  if (role !== ttRoleSeen) { ttRoleSeen = role; ttSpike = null; console.log(`[${PEER_LABEL}] team talk: my role — ${role ? `${ROLE_NAME[role]} (it ${ROLE_DOES[role]})` : 'none (I fight as I like)'}`); publishPublicState().catch(() => {}); }
+  if (!role || cmd !== 'follow' || entity.life <= 0) return false;
+  const me = { q: entity.tile.q, r: entity.tile.r }, hero = { q: owner.tile_q, r: owner.tile_r };
+  const foes = enemies.filter(p => Number.isInteger(p.tile_q)).map(p => ({ p, at: _tq(p), dH: _hd(hero, _tq(p)), dMe: _hd(me, _tq(p)) }));
+  const byId = (a, b) => (a.p.peer_id < b.p.peer_id ? -1 : 1);
+  const say = (line) => { if (hg.action !== ttRoleLogAt) { ttRoleLogAt = hg.action; console.log(`[${PEER_LABEL}] team talk: as the ${ROLE_NAME[role]} — ${line}`); } };
+  if (role === 'spiker') {   // burst on the weakest: dive at the most hurt enemy in reach, finish it, back to the second line
+    if (ttSpike?.phase === 'burst') { const f = foes.find(x => x.p.peer_id === ttSpike.id); if (!f || (f.p.life ?? 0) <= 0) { say(`${ttSpike.name} is down — back to the second line`); ttSpike = { phase: 'back', since: hg.action }; } }
+    if (ttSpike?.phase === 'back' && hg.action - ttSpike.since >= 3) ttSpike = null;
+    if (!ttSpike) {
+      const pr = spikerPrey(foes.map(f => ({ id: f.p.peer_id, life: f.p.life ?? 0, life_max: f.p.life_max ?? f.p.life ?? 1, dist: f.dMe })));
+      if (pr) { const f = foes.find(x => x.p.peer_id === pr.id); ttSpike = { phase: 'burst', id: pr.id, name: _nameOf(f.p) }; }
+    }
+    if (ttSpike?.phase === 'burst') {
+      const f = foes.find(x => x.p.peer_id === ttSpike.id);
+      if (f.dMe <= 1) { say(`bursting on ${_nameOf(f.p)} (life ${f.p.life}/${f.p.life_max ?? '?'})`); return ttAttack(f.p); }
+      say(`diving at ${_nameOf(f.p)}, the most hurt (life ${f.p.life}/${f.p.life_max ?? '?'}), ${f.dMe} hexes off`);
+      ttMove(f.at); return true;
+    }
+  }
+  const front = foes.filter(f => f.dH <= FORMATION_NEAR).sort((a, b) => a.dH - b.dH || byId(a, b))[0];
+  if (!front) return false;   // nobody near my hero: I follow as before
+  const contact = foes.filter(f => f.dMe <= 1).sort((a, b) => (a.p.life ?? 0) - (b.p.life ?? 0) || byId(a, b))[0];
+  if (contact) { say(`fighting ${_nameOf(contact.p)} in contact`); return ttAttack(contact.p); }
+  const occ = new Set(livePeers().filter(p => p && (p.life ?? 0) > 0 && p.peer_id !== PEER_ID_STRING && Number.isInteger(p.tile_q)).map(p => `${p.tile_q},${p.tile_r}`));
+  const free = (q, r) => !occ.has(`${q},${r}`) && !!dimMap?.has(q, r) && hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r);
+  const spot = formationSpot({ role, me, hero, foe: front.at, fighter: role === 'damage' ? ttFighterAt(owner) : null, free });
+  if (spot && (spot.q !== me.q || spot.r !== me.r)) { say(`to my place (${spot.q},${spot.r}), ${_nameOf(front.p)} ${front.dH} hexes from ${_nameOf(owner)}`); ttMove(spot); return true; }
+  if (role === 'fighter' && front.dMe <= 2) { say(`engaging ${_nameOf(front.p)}`); ttMove(front.at); return true; }
+  if (role !== 'fighter' && NPC_CASTS && npcCast(enemies, front.p)) { say(`casting at ${_nameOf(front.p)} from my place`); return true; }
+  say(`in my place (${me.q},${me.r}), ${_nameOf(front.p)} ${front.dH} hexes from ${_nameOf(owner)}`);
+  return ttStand();
+}
+// "Scout around and report": my hero's order n (its scout_json) → out alone into the unknown until I see an enemy, a
+// village / outpost or a lair (SCOUT_SIGHT), then back to my hero with the report (my balloon + tt_json rep).
+function ttLook(sc, enemies, hero) {
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const foes = enemies.filter(p => Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= SCOUT_SIGHT && _hd(hero, _tq(p)) > 4).sort((a, b) => _hd(me, _tq(a)) - _hd(me, _tq(b)) || (a.peer_id < b.peer_id ? -1 : 1));
+  if (foes.length) { const f = foes[0]; return { kind: 'enemy', name: _nameOf(f), count: foes.filter(p => _hd(_tq(p), _tq(f)) <= 3).length, q: f.tile_q, r: f.tile_r, life: f.life }; }
+  let ds = [];
+  try { ds = densNear(MAP_SEED, me.q, me.r, SCOUT_SIGHT).filter(d => _hd(d, sc.from) > SCOUT_SKIP_NEAR); } catch {}
+  if (ds[0]) {
+    let st = {}; try { st = denState(MAP_SEED, ds[0], ledgerEdits(villageLedger())); } catch {}
+    return { kind: 'lair', name: ds[0].source || 'a lair', q: ds[0].q, r: ds[0].r, state: st.broken ? 'broken, empty now' : st.cleared ? 'its guardians have fallen' : 'still full of its brood' };
+  }
+  const vs = villagesNear(MAP_SEED, me.q, me.r, SCOUT_SIGHT + 5).filter(v => v.id !== VILLAGE_ID && _hd(v, sc.from) > SCOUT_SKIP_NEAR);
+  if (vs[0]) return { kind: /_outpost$/.test(vs[0].template || '') ? 'outpost' : 'village', name: vs[0].name, team: vs[0].team, race: vs[0].race_name, q: vs[0].q, r: vs[0].r };
+  return null;
+}
+let ttScoutLogAt = -1;
+function ttScoutPlan(owner, enemies) {
+  if (!ttUnit() || entity.life <= 0) return false;
+  const S = ttS(), n = Number(ttJson(owner?.scout_json)[PEER_ID_STRING]) || 0, me = { q: entity.tile.q, r: entity.tile.r }, hero = { q: owner.tile_q, r: owner.tile_r };
+  const say = (line) => { if (hg.action !== ttScoutLogAt) { ttScoutLogAt = hg.action; console.log(`[${PEER_LABEL}] team talk: scouting — ${line}`); } };
+  if (n > (S.scoutN || 0)) {
+    S.scoutN = n;
+    const dir = scoutDir({ seed: MAP_SEED, key: ttInfo().key, n, from: me, seen: ttSeenHas, walkable: (q, r) => hexWalkableAt(MAP_SEED, q, r) });
+    S.scout = { st: 'out', n, dir, from: me, turn: hg.turn, blocked: 0 };
+    ttSave(); say(`order #${n} from ${_nameOf(owner)}: I go ${compassOf(me, scoutGoal(me, dir))}, alone, up to ${SCOUT_MAX} hexes`);
+    publishPublicState().catch(() => {});
+  }
+  const sc = S.scout;
+  if (!sc || (sc.st !== 'out' && sc.st !== 'back')) return false;
+  const near = enemies.filter(p => Number.isInteger(p.tile_q) && _hd(me, _tq(p)) <= 1).sort((a, b) => (a.peer_id < b.peer_id ? -1 : 1))[0];
+  if (sc.st === 'out') {
+    const went = Math.round(_hd(me, sc.from)), sight = ttLook(sc, enemies, hero);
+    if (sight || went >= SCOUT_MAX || hg.turn - sc.turn >= SCOUT_TURNS || sc.blocked >= 6) {
+      sc.sight = sight || { kind: 'nothing', went, dir: compassOf(sc.from, scoutGoal(sc.from, sc.dir)) };
+      sc.st = 'back'; ttSave();
+      say(sight ? `I see ${sight.kind === 'enemy' ? `the enemy ${sight.name}` : `${sight.kind} ${sight.name}`} at (${sight.q},${sight.r}), ${went} hexes out — back to ${_nameOf(owner)}` : `nothing after ${went} hexes — back to ${_nameOf(owner)}`);
+      publishPublicState().catch(() => {});
+    } else {
+      if (near) { say(`${_nameOf(near)} is on me — fighting`); return ttAttack(near); }
+      const wp = scoutGoal(me, sc.dir, 8);
+      if (!npcStepToward(wp)) { sc.blocked = (sc.blocked || 0) + 1; sc.dir = (sc.dir + 1) % 6; ttSave(); ttMove(scoutGoal(me, sc.dir, 8)); } else ttWalk(wp);
+      say(`going ${compassOf(sc.from, scoutGoal(sc.from, sc.dir))}, ${went} hexes out`);
+      return true;
+    }
+  }
+  if (_hd(me, hero) <= 2) {
+    const text = reportText(sc.sight, hero);
+    S.report = { t: text, turn: hg.turn, n: sc.n }; S.scout = { ...sc, st: '' }; ttSave();
+    pendingSay = { action: hg.action, text };
+    console.log(`[${PEER_LABEL}] team talk: my report to ${_nameOf(owner)} — ${text}`);
+    publishPublicState().catch(() => {});
+    return false;
+  }
+  if (near) return ttAttack(near);
+  ttWalk(hero); say(`coming back with news, ${Math.round(_hd(me, hero))} hexes from ${_nameOf(owner)}`);
+  return true;
+}
+// ---- the hero's side ----
+const TT_8B = IS_HUMAN && !IS_COMPANION && !SHADOW_OF && ENV.PARLEY_LLM !== '0' && (ENV.TEAM_TALK_8B === '1' || (ENV.TEAM_TALK_8B !== '0' && !/^Swarm-/.test(DIM_NAME)));
+const TT_AUTO = IS_HUMAN && ENV.TEAM_TALK_AUTO === '1' && (TEST_GAME || DIM_PRIVATE || /^Swarm-/.test(DIM_NAME));   // tests: the hero asks and orders by itself
+const TT_DIR = path.join(profileDir(), 'team-talk', mindSafe(DIM_NAME));
+const TT_ROLES_FILE = path.join(ORDER_DIR, orderFileName(`tt_roles_hero_${PEER_LABEL}`));
+var ttRolesByKey = null, ttScoutOrders = null;
+const ttOf = (p) => { try { const o = p?.tt_json ? JSON.parse(p.tt_json) : null; return o && typeof o.k === 'string' ? o : null; } catch { return null; } };
+function ttRoles() { if (!ttRolesByKey) { try { ttRolesByKey = JSON.parse(fsSync.readFileSync(TT_ROLES_FILE, 'utf8')) || {}; } catch { ttRolesByKey = {}; } } return ttRolesByKey; }
+function ttSaveRoles() { try { fsSync.mkdirSync(path.dirname(TT_ROLES_FILE), { recursive: true }); fsSync.writeFileSync(TT_ROLES_FILE, JSON.stringify(ttRoles())); } catch {} }
+function ttHeroSnap() {
+  const R = ttRoles(), roles = {};
+  if (Object.keys(R).length) for (const p of myFollowers()) { const tt = ttOf(p); if (tt && ROLES.includes(R[tt.k])) roles[p.peer_id] = R[tt.k]; }
+  return { ...(Object.keys(roles).length ? { team_roles_json: JSON.stringify(roles) } : {}), ...(ttScoutOrders?.size ? { scout_json: JSON.stringify(Object.fromEntries(ttScoutOrders)) } : {}) };
+}
+function ttSnapFields() {
+  if (TT_OFF) return {};
+  if (!IS_HUMAN) { const o = { voice_who_json: JSON.stringify(ttInfo().who) }, t = ttSnap(); if (t) o.tt_json = t; return o; }
+  return IS_COMPANION || SHADOW_OF ? {} : ttHeroSnap();
+}
+const ttAskedSelf = new Set(), ttDoneSeen = new Map(), ttRepSeen = new Map(), ttWordsMem = new Map(), ttTries = new Map();
+let ttWriting = false, ttWordsWhy = '';
+function ttWordsGet(k) {
+  if (ttWordsMem.has(k)) return ttWordsMem.get(k);
+  let c = null; try { c = JSON.parse(fsSync.readFileSync(path.join(TT_DIR, `${mindSafe(k)}.json`), 'utf8')); } catch {}
+  ttWordsMem.set(k, c); return c;
+}
+function ttWordsPut(k, c) {
+  ttWordsMem.set(k, c);
+  try { fsSync.mkdirSync(TT_DIR, { recursive: true }); fsSync.writeFileSync(path.join(TT_DIR, `${mindSafe(k)}.json`), JSON.stringify(c)); } catch (e) { console.warn(`[${PEER_LABEL}] team talk: words not saved (${e.message})`); }
+}
+function ttBeh(p, tt) { const v = p?.village_id ? villageById(MAP_SEED, p.village_id) : null; return v && tt?.k && GAMEMODELS ? npcBehaviour(MAP_SEED, v, tt.k) : null; }
+// the 8B's words for its current mission, else the rules' (ttFallback)
+function ttWordsOf(p, tt) {
+  const fb = ttFallback({ facts: tt.f, mix: mixOf(tt.mix), mission: tt.m, got: tt.m?.got || 0, persona: ttBeh(p, tt)?.persona || null });
+  const c = ttWordsGet(tt.k);
+  if (!c?.words || c.m !== (tt.m?.id || '')) return fb;
+  return { ...fb, ...c.words, roles: { ...fb.roles, ...(c.words.roles || {}) } };
+}
+function ttTopics(u) {
+  const tt = ttOf(u.p);
+  if (!tt) return [{ id: 'tt:self', ask: 'How do you see yourself?', disabled: 'it does not answer yet' }];
+  const t = [{ id: 'tt:self', ask: 'How do you see yourself?' }], cur = ttRoles()[tt.k] || '';
+  if (ttAskedSelf.has(tt.k) || cur) {
+    for (const r of ROLES) t.push({ id: `role:${r}`, ask: `${ROLE_ASK[r]}${cur === r ? ' (now)' : ''}`, ready: cur === r });
+    if (cur) t.push({ id: 'role:none', ask: 'Fight as you like.' });
+  }
+  t.push({ id: 'tt:persona', ask: 'Describe your personality.' });
+  t.push(tt.sc === 'out' || tt.sc === 'back' ? { id: 'tt:scout', ask: 'Scout around and report! (out scouting…)', disabled: 'it is out scouting' } : { id: 'tt:scout', ask: 'Scout around and report!' });
+  return t;
+}
+// A team topic → { ask, text, lines } (the banter scene: my question, its answer); null = not now
+function ttAnswer(u, topic) {
+  const tt = ttOf(u.p);
+  if (!tt) return null;
+  const w = ttWordsOf(u.p, tt), me = PEER_ID_STRING, it = u.p.peer_id, name = heroNameOf(u.p);
+  if (topic === 'tt:self') {
+    ttAskedSelf.add(tt.k);
+    const text = `${roleLine(mixOf(tt.mix))} ${w.self}`.trim();
+    return { ask: 'How do you see yourself?', text, lines: [{ peer_id: me, text: 'How do you see yourself?' }, { peer_id: it, text }] };
+  }
+  if (topic === 'tt:persona') {
+    const m = tt.m;
+    const mtext = m ? `${w.mission} (${m.kind === 'visit' ? (m.got ? 'done' : 'not yet') : `${Math.min(m.got || 0, m.need)}/${m.need}`})` : tt.md ? 'My own missions are done — I serve you gladly.' : 'I have no mission of my own — yours is mine.';
+    return { ask: 'Describe your personality.', text: `${w.personality} ${mtext}`.trim(), lines: [{ peer_id: me, text: 'Describe your personality.' }, { peer_id: it, text: w.personality }, { peer_id: it, text: mtext }] };
+  }
+  if (topic === 'tt:scout') {
+    if (tt.sc === 'out' || tt.sc === 'back') return null;
+    ttScoutOrders ||= new Map();
+    const n = Math.max(ttScoutOrders.get(it) || 0, tt.sn || 0) + 1;
+    ttScoutOrders.set(it, n); publishPublicState().catch(() => {});
+    const lines = [{ peer_id: me, text: 'Scout around and report!' }];
+    if (tt.rep?.t) lines.push({ peer_id: it, text: `${w.report} ${tt.rep.t} (turn ${tt.rep.turn})` });   // asked again: the last report first
+    lines.push({ peer_id: it, text: w.scout });
+    console.log(`[${PEER_LABEL}] team talk: ${name} — sent scouting (#${n})${tt.rep?.t ? `; its last report first: ${tt.rep.t}` : ''}`);
+    return { ask: 'Scout around and report!', text: lines.slice(1).map(l => l.text).join(' '), lines };
+  }
+  if (topic.startsWith('role:')) {
+    const r = topic.slice(5), R = ttRoles();
+    if (r === 'none') delete R[tt.k]; else if (ROLES.includes(r)) R[tt.k] = r; else return null;
+    ttSaveRoles(); publishPublicState().catch(() => {});
+    const ask = r === 'none' ? 'Fight as you like.' : ROLE_ASK[r], text = r === 'none' ? 'As I see fit, then.' : w.roles?.[r] || `As you say: I act as the ${ROLE_NAME[r]}.`;
+    console.log(`[${PEER_LABEL}] team talk: ${name} — "${ask}"${r === 'none' ? '' : ` (it ${ROLE_DOES[r]})`}`);
+    if (r !== 'none') broadcastUI(handMsg({ notice: `📣 ${name}: ${ROLE_ASK[r]} — it ${ROLE_DOES[r]} (while you say "${FOLLOW_CMD_ASK.follow}")` }));
+    return { ask, text, lines: [{ peer_id: me, text: ask }, { peer_id: it, text }] };
+  }
+  return null;
+}
+// A hire whose own mission is done serves MISSION_BONUS_TURNS longer: its vrec: record lists the missions it paid.
+function ttHireBonus(tt) {
+  const e = (entity.worldEdits || []).find(x => x?.id === `vrec:${tt.h}` && x.ended == null);
+  if (!e) return;
+  const paid = Array.isArray(e.bonus_m) ? e.bonus_m : [], due = (tt.dm || []).filter(m => !paid.includes(m));
+  if (!due.length) return;
+  const rec = { ...e, bonus_m: [...paid, ...due], bonus_turns: (Number(e.bonus_turns) || 0) + MISSION_BONUS_TURNS * due.length };
+  entity.worldEdits = [...entity.worldEdits.filter(x => x !== e), rec];
+  console.log(`[${PEER_LABEL}] hire: ${tt.h} did its own mission — it serves ${MISSION_BONUS_TURNS * due.length} turns longer (${hireTurnsOf(rec)} turns in all)`);
+  _autosave?.markDirty?.();
+  publishPublicState().catch(() => {});
+}
+function ttHeroTick() {
+  if (TT_OFF || !IS_HUMAN || IS_COMPANION || SHADOW_OF || !GAMEMODELS) return;
+  for (const p of myFollowers()) {
+    const tt = ttOf(p);
+    if (!tt) continue;
+    const md = tt.md || 0, seen = ttDoneSeen.has(tt.k) ? ttDoneSeen.get(tt.k) : md;
+    if (md > seen) {
+      parleySay(p.peer_id, ttWordsOf(p, tt).thanks);
+      broadcastUI(handMsg({ notice: `🏅 ${heroNameOf(p)} completed its own mission — +${MISSION_TOKEN} on its best stat${tt.h ? `, and if hired it serves ${MISSION_BONUS_TURNS} turns longer` : ''}` }));
+      console.log(`[${PEER_LABEL}] team talk: ${heroNameOf(p)} completed its own mission (${md} in all)`);
+    }
+    ttDoneSeen.set(tt.k, md);
+    if (md) ttHireBonus(tt);
+    const rn = tt.rep?.n || 0;
+    if (rn > (ttRepSeen.get(tt.k) ?? 0)) { ttRepSeen.set(tt.k, rn); console.log(`[${PEER_LABEL}] team talk: ${heroNameOf(p)} reports (#${rn}, turn ${tt.rep.turn}) — ${tt.rep.t}`); }
+  }
+  if (TT_AUTO) ttAutoTick();
+}
+// TEAM_TALK_AUTO=1 (tests): every 8 turns each follower is asked and ordered — a role and the two questions, or a scout
+const ttAutoAt = new Map();
+function ttAutoTick() {
+  if (hg.turn < 3) return;
+  const step = Math.floor(hg.turn / 8);
+  for (const p of myFollowers()) {
+    const tt = ttOf(p);
+    if (!tt || ttAutoAt.get(p.peer_id) === step) continue;
+    ttAutoAt.set(p.peer_id, step);
+    const u = unitTalkCtx(p.peer_id);
+    if (!u) continue;
+    const topics = step % 3 === 1 ? ['tt:scout'] : ['tt:self', `role:${ROLES[(step + hash32(tt.k)) % ROLES.length]}`, 'tt:persona'];
+    for (const t of topics) { const a = ttAnswer(u, t); if (a) console.log(`[${PEER_LABEL}] team talk (auto): ${heroNameOf(p)} — "${a.ask}" → "${a.text.slice(0, 260)}"`); }
+  }
+}
+// The words, lazily (one 8B call at a time, only while it is free — like the NPC minds): each follower's, for its mission.
+async function ttWordsTick() {
+  if (!TT_8B || ttWriting || !GAMEMODELS || entity.life <= 0) return false;
+  const job = myFollowers().map(p => ({ p, tt: ttOf(p) })).find(x => x.tt && (ttWordsGet(x.tt.k)?.m ?? null) !== (x.tt.m?.id || '') && (ttTries.get(`${x.tt.k}:${x.tt.m?.id || ''}`) || 0) < 3);
+  if (!job) return false;
+  const cfg = (await parleyLlmConfigs()).find(c => /^8B/.test(c.tag) && (parleyLlmRest.get(c.url) || 0) <= Date.now());
+  const free = cfg ? await slotsFree(cfg) : false;
+  if (!cfg || !free) { const why = !cfg ? 'no 8B configured (llm.json) or it rests' : `${cfg.tag} busy`; if (why !== ttWordsWhy) { ttWordsWhy = why; console.log(`[${PEER_LABEL}] team talk: words wait — ${why}`); } return false; }
+  ttWordsWhy = '';
+  ttWriting = true;
+  const { p, tt } = job, tk = `${tt.k}:${tt.m?.id || ''}`, b = ttBeh(p, tt), def = p.npc_id ? GAMEMODELS.npcs?.[p.npc_id] : null;
+  try {
+    const a = await mind8B({ system: TT_SYSTEM, user: ttPrompt({ name: heroNameOf(p), people: p.village_id ? villageById(MAP_SEED, p.village_id)?.race_name || '' : '', role: def?.role || (p.creature_id ? 'creature' : ''), persona: b?.persona, pattern: b?.pattern, facts: tt.f, mix: mixOf(tt.mix), mission: tt.m }), schema: ttSchema(), name: 'team_talk', maxTokens: 900 }, 600_000);
+    const w = a && parseTT(a.json);
+    if (!w) { ttTries.set(tk, (ttTries.get(tk) || 0) + 1); return false; }
+    ttWordsPut(tt.k, { m: tt.m?.id || '', words: w, at: hg.turn });
+    console.log(`[${PEER_LABEL}] team talk: ${heroNameOf(p)}'s words by ${a.tag} (${a.ms} ms, turn ${hg.turn})`);
+    return true;
+  } catch (e) { console.warn(`[${PEER_LABEL}] team talk: ${e.message}`); return false; }
+  finally { ttWriting = false; }
+}
+if (IS_HUMAN && !IS_COMPANION && !SHADOW_OF) setInterval(() => { try { ttHeroTick(); } catch (e) { console.warn(`[${PEER_LABEL}] team talk: ${e.message}`); } }, 3000).unref?.();
+if (TT_8B) {
+  const next = (ok) => setTimeout(() => ttWordsTick().then(next, () => next(false)), ok ? 5_000 : 60_000).unref?.();
+  setTimeout(() => ttWordsTick().then(next, () => next(false)), 20_000).unref?.();
+}
+// ---- text to speech (user 2026-12-07, tts.mjs): GET /tts?id=<speaker>&text=…[&lang=][&prefetch=1] → its mp3 ----
+const TTS_DIR = path.join(profileDir(), 'tts-cache'), TTS_CAP_BYTES = 10 * 1024 * 1024;
+let ttsWarned = false, ttsTranslateMod;
+// the speaker's voice in that language: its published who (voice_who_json), else one seeded by its id
+function ttsVoiceFor(id, lang = '') {
+  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN ? '' : JSON.stringify(ttInfo().who), name: entity.name } : peersPublic.get(id);
+  let who = null;
+  try { who = p?.voice_who_json ? JSON.parse(p.voice_who_json) : null; } catch {}
+  return voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0 }, lang || undefined);
+}
+async function ttsServe(req, res) {
+  const u = new URL(req.url, 'http://x'), id = String(u.searchParams.get('id') || ''), text = String(u.searchParams.get('text') || '').slice(0, 500), lang = String(u.searchParams.get('lang') || '');
+  const head = { 'access-control-allow-origin': '*' };
+  if (ENV.TTS === '0' || !speakable(text)) { res.writeHead(204, head); res.end(); return; }
+  try {
+    // another language (b1's tts-translate.mjs, when present): the line is said translated, and X-Tts-Text tells the browser
+    let say = text;
+    if (lang && langBase(lang) !== 'en') {
+      if (ttsTranslateMod === undefined) ttsTranslateMod = await import('./tts-translate.mjs').catch(() => null);
+      const tr = await ttsTranslateMod?.translateLine?.(text, lang)?.catch?.(() => null);
+      if (typeof tr === 'string' && tr.trim()) { say = tr.trim().slice(0, 500); head['x-tts-text'] = encodeURIComponent(say); head['access-control-expose-headers'] = 'X-Tts-Text'; }
+    }
+    const { file, hit } = await ttsCached(TTS_DIR, say, ttsVoiceFor(id, lang));
+    if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
+    if (u.searchParams.get('prefetch')) { res.writeHead(204, head); res.end(); return; }
+    const data = await fs.readFile(file);
+    res.writeHead(200, { ...head, 'content-type': 'audio/mpeg', 'cache-control': 'max-age=86400' }); res.end(data);
+  } catch (e) {
+    if (!ttsWarned) { ttsWarned = true; console.warn(`[${PEER_LABEL}] tts: ${e.message} — the balloons stay silent`); }
+    res.writeHead(204, head); res.end();
+  }
+}
+
 // ---- hero ↔ hero (parley.mjs) ----
 // A hero to talk to: a player's or a team ally bot's character (not a summon, villager or shadow), alive on the map.
 const parleyHeroSnap = (p) => !!p && !!p.character_id && !p.owner_peer_id && !p.npc_id && !p.shadow_of && !p.out && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q);
@@ -12055,8 +12907,9 @@ function unitTalkMenu(u, extra = {}) {
   }
   if (u.kind === 'follower') {
     const fl = myFollowers();
-    return { ...base, title: `your follower · command: ${FOLLOW_CMD_ASK[followCmd]}`, follow_cmd: followCmd, followers: fl.length,
-      topics: followCmdTopics(), ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
+    const ttr = ttRoles()[ttOf(u.p)?.k || ''];
+    return { ...base, title: `your follower · command: ${FOLLOW_CMD_ASK[followCmd]}${ttr ? ` · role: ${ROLE_NAME[ttr]}` : ''}`, follow_cmd: followCmd, followers: fl.length,
+      topics: [...ttTopics(u), ...followCmdTopics()], ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
   }
   const why = !parleyOk() ? 'only a hero can talk to a hero' : u.dist > TALK_RANGE ? `come within ${TALK_RANGE} hexes to talk` : '';
   return { ...base, title: `hero${u.p.team_name ? ` · team ${u.p.team_name}` : ''} · friendly`,
@@ -12080,6 +12933,11 @@ function unitTalkTo(u, topic, { bot = false } = {}) {
   }
   if (u.kind === 'follower') {
     if (topic === 'bye') return unitTalkMenu(u);
+    if (topic.startsWith('tt:') || topic.startsWith('role:')) {   // team dialogues (2026-12-07)
+      const t = ttAnswer(u, topic);
+      if (t) { broadcastUI({ kind: 'banter', lines: t.lines }); parleyAnswers.set(u.p.peer_id, { topic, ask: t.ask, text: t.text }); }
+      return unitTalkMenu(u);
+    }
     if (!topic.startsWith('cmd:')) return unitTalkMenu(u);
     const a = followCmdAnswer(topic.slice(4), `${name}'s card`);
     const ask = FOLLOW_CMD_ASK[normFollowCmd(topic.slice(4))];
@@ -13024,7 +13882,10 @@ async function npcPlanRules() {
     // Phase C: "Hold the line!" / "Full back!" — my leader's word; without one (not yet heard) the last order I received
     const said = owner.follow_cmd ? normFollowCmd(owner.follow_cmd) : '';
     if (said && said !== followOrder) { followOrder = said; saveOrder(UNIT_ORDER_FILE, said, { leader: SHADOW_OF ? ledBy : ownerPeerId }); }
+    ttPlanTick();   // team dialogues (2026-12-07): what I have seen, a visit mission
+    if (ttScoutPlan(owner, enemies)) return;   // out scouting / back with my report
     if (followCmdPlan(said || followOrder || 'follow', owner, enemies)) return;
+    if (ttRolePlan(said || followOrder || 'follow', owner, enemies)) return;   // the role my hero gave me
     const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
     const dOwner = hexDistance(here, owner);
     const near = enemies.filter(p => hexDistance(here, p) <= 1);
@@ -13252,6 +14113,10 @@ function inboxApply(env) {
     if (pending) { clearTimeout(pending.timer); handRequestsMap().delete(env.payload.req_id); pending.resolve({ peer_id: env.actor_peer_id, name: who, cards: env.payload.cards, hand_count: env.payload.hand_count ?? null }); }
   }
   if (env.type === 'evt_hand_request' && env.payload?.for_peer === PEER_ID_STRING) answerHandRequest(env);
+  if (env.type === 'evt_mind_request' && env.payload?.for_peer === PEER_ID_STRING) answerMindRequest(env);   // 2026-12-07: an NPC's mind
+  if (env.type === 'evt_mind' && env.payload?.for_peer === PEER_ID_STRING) receiveMind(env);
+  if (env.type === 'evt_mind_facts' && env.payload?.for_peer === PEER_ID_STRING) receiveMindFacts(env);
+  if (env.type === 'evt_mind_used' && env.payload?.for_peer === PEER_ID_STRING) receiveMindUsed(env);
   if (env.type === 'evt_self_query') answerSelfQuery(env);   // S7 catch-up
   if (env.type === 'evt_self_report' && env.payload?.for_peer === PEER_ID_STRING && Number.isInteger(env.payload.action)) { noteCohortSelf(env.payload.action, [{ id: PEER_ID_STRING, tile: env.payload.tile, life: env.payload.life }]); applyMissedFallback(env.payload.played); }
 }
@@ -13987,6 +14852,7 @@ const uiHttp = http.createServer(async (req, res) => {
     return;
   }
   if (IS_COMPANION && req.url === '/summon-release') { res.writeHead(204); res.end(); vanish('the permanent that held me is gone'); return; }
+  if (req.url.startsWith('/tts?')) { await ttsServe(req, res); return; }   // edge-tts (2026-12-07)
   if (req.url === '/status') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
@@ -14224,7 +15090,7 @@ wss.on('connection', (ws) => {
         if (typeof t === 'string') target = t;
         else if (t && typeof t === 'object' && typeof t.q === 'number' && typeof t.r === 'number') target = { q: t.q, r: t.r };
         else target = null;
-        if (queuedEffect !== null && !casting && EFFECT_RULES[hand[queuedEffect]?.effect_id]?.resurrect) { prepareSummon(hand[queuedEffect], false); broadcastUI(handMsg()); }
+        if (queuedEffect !== null && !casting && EFFECT_RULES[hand[queuedEffect]?.effect_id]?.resurrect) { prepareSummon(hand[queuedEffect], queuedEffect2 !== null); broadcastUI(handMsg()); }   // 2026-12-07: keep the ∀ reach (Resurrect ∀ 10) when the target comes after the pair
       }
       if (m.kind === 'standing') { const t = m.target; standingTarget = t && Number.isInteger(t.q) && Number.isInteger(t.r) ? { q: t.q, r: t.r } : null; }   // S7: my journey's next hex
       if (m.kind === 'lock') { locked = true; }
@@ -14251,6 +15117,20 @@ wss.on('connection', (ws) => {
         }
         if (queuedBonus.length) console.log(`[${PEER_LABEL}] bonus round(s) planned: ${queuedBonus.map(b => hand.find(c => c.card_id === b.actionCardId)?.code || 'EP').join(' → ')}`);
         broadcastUI(handMsg({ queued, queued_skills: queuedSkills, queued_extra: queuedExtra, queued_effect: queuedEffect, queued_effect2: queuedEffect2 }));
+      }
+      if (m.kind === 'relic') {   // City-Heart Relic (2026-12-07): { q, r, target? } — fire it with this action's (Empty) Posture; again = cancel
+        if (locked) return;
+        const q = Number(m.q), r = Number(m.r);
+        if (!Number.isInteger(q) || !Number.isInteger(r) || (queuedRelic && queuedRelic.q === q && queuedRelic.r === r)) queuedRelic = null;
+        else {
+          queuedRelic = { q, r, ...(typeof m.target === 'string' ? { target: m.target.slice(0, 120) } : {}) };
+          const pi = hand.findIndex(c => c.kind === 'action' && c.code === 'P');
+          queued = [pi >= 0 ? pi : 'EMPTY'];
+          if (target && typeof target === 'object' && 'q' in target && 'r' in target) target = null;   // a walk would make the Empty slot an Empty Move
+          queuedExtra = null; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false;
+        }
+        broadcastUI(handMsg({ queued, queued_skills: queuedSkills, queued_extra: queuedExtra, queued_effect: queuedEffect, queued_effect2: queuedEffect2 }));
+        return;
       }
       if (m.kind === 'destroy') {
         if (locked) return;
@@ -14324,6 +15204,23 @@ wss.on('connection', (ws) => {
           entity.channels.push({ ...base, stop: 'held', effect_id: c.effect_id, elements: [...c.element_cost], card_id: c.card_id, startedTurn: hg.turn, startedAction: hg.action });
           holdCard(c.card_id);
           console.log(`[${PEER_LABEL}] blessing now holds ${c.name}${old ? ' (the old card is discarded)' : ''} — click the Blessing to cast it`);
+          publishPublicState().catch(() => {});
+          broadcastUI(handMsg());
+        }
+      }
+      if (m.kind === 'retrap') {
+        // Traps Mastery (user 2026-12-07): the effect card clicked replaces the one lying as the permanent's trap (old card
+        // to the discard pile) — my own holding, published in traps_json, like the Blessing's rebless.
+        const c = typeof m.slot === 'number' ? hand[m.slot] : null;
+        const holders = [...entity.permanents].filter(p => EFFECT_RULES[p]?.trapAttach);
+        const old = entity.traps.find(t => holders.includes(t.holder) && t.card_id);
+        if (!locked && c?.kind === 'effect' && old && EFFECT_RULES[c.effect_id] && !EFFECT_RULES[c.effect_id].trapAttach && !EFFECT_RULES[c.effect_id].blessAttach) {
+          const was = data.effects[old.effect_id]?.name || old.effect_id;
+          releaseHeldCard(old.card_id);
+          old.effect_id = c.effect_id; old.elements = [...c.element_cost]; old.card_id = c.card_id;
+          holdCard(c.card_id);
+          console.log(`[${PEER_LABEL}] traps mastery: ${c.name} is the trap now (${was} is discarded)`);
+          _autosave?.markDirty();
           publishPublicState().catch(() => {});
           broadcastUI(handMsg());
         }

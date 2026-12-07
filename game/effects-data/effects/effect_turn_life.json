@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_turn_life",
   "name": "Turn life",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -15,13 +15,15 @@
   "kind": "damage",
   "duration": "instant",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "Alt: restore life = Vitality stat after calculations, instead of dealing damage, on you and every ally nearby (within 1)."
   },
   "text": "Damage by spreading inverted vital energy. Alt: restore life = Vitality stat after calculations instead of dealing damage.",
   "flags": {
     "damage": "delta",
     "scope": "target",
-    "healIfNoTarget": true
+    "healIfNoTarget": true,
+    "everyHealAllies": 1
   },
   "bot": {
     "tags": [
@@ -83,7 +85,7 @@
       "effect_harm"
     ],
     "logic": {
-      "description": "Implemented, instant. Three-way resolution (pc ruling): a right-clicked adjacent living ally is healed round(caster Vitality ÷10) and nothing is damaged; otherwise an enemy in contact (right-clicked, else the one hurt most) takes Rule 21 delta damage over Vitality and Harmony; if no enemy is in reach the caster heals itself by round(Vitality ÷10). Heals are capped at max life by the peer. Rule 8 pc override: an instant that gave no benefit returns to hand.",
+      "description": "Implemented, instant. Three-way resolution (pc ruling): a right-clicked adjacent living ally is healed round(caster Vitality ÷10) and nothing is damaged; otherwise an enemy in contact (right-clicked, else the one hurt most) takes Rule 21 delta damage over Vitality and Harmony; if no enemy is in reach the caster heals itself by round(Vitality ÷10). Heals are capped at max life by the peer. Rule 8 pc override: an instant that gave no benefit returns to hand. 2026-12-07 (user): ∀ (flags.everyHealAllies 1): the alt heal (nobody to damage, or an ally pointed at) goes to me and every living ally within 1 (id order), round(Vitality/10) each.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -418,33 +420,165 @@
             ]
           },
           {
-            "emit": [
-              "heals",
+            "if": [
               {
-                "obj": {
-                  "on": {
-                    "or": [
+                "var": "cast.every"
+              },
+              {
+                "seq": [
+                  {
+                    "emit": [
+                      "heals",
                       {
-                        "var": "tmp"
-                      },
-                      {
-                        "var": "me"
+                        "obj": {
+                          "on": {
+                            "var": "me"
+                          },
+                          "amount": {
+                            "round_div10": [
+                              {
+                                "base_stat": [
+                                  {
+                                    "var": "me"
+                                  },
+                                  "vitality"
+                                ]
+                              }
+                            ]
+                          }
+                        }
                       }
                     ]
                   },
-                  "amount": {
-                    "round_div10": [
+                  {
+                    "map": [
                       {
-                        "base_stat": [
+                        "sort_by": [
                           {
-                            "var": "me"
+                            "filter": [
+                              {
+                                "peers": []
+                              },
+                              {
+                                "and": [
+                                  {
+                                    "!==": [
+                                      {
+                                        "var": "id"
+                                      },
+                                      {
+                                        "var": "me"
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "call": [
+                                      "alive",
+                                      {
+                                        "var": "id"
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "!": [
+                                      {
+                                        "enemy_of": [
+                                          {
+                                            "var": "me"
+                                          },
+                                          {
+                                            "var": "id"
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "<=": [
+                                      {
+                                        "dist": [
+                                          {
+                                            "var": "me"
+                                          },
+                                          {
+                                            "var": "id"
+                                          }
+                                        ]
+                                      },
+                                      1
+                                    ]
+                                  }
+                                ]
+                              },
+                              "id"
+                            ]
                           },
-                          "vitality"
+                          {
+                            "locale": {
+                              "var": "it"
+                            }
+                          }
                         ]
-                      }
+                      },
+                      {
+                        "emit": [
+                          "heals",
+                          {
+                            "obj": {
+                              "on": {
+                                "var": "a"
+                              },
+                              "amount": {
+                                "round_div10": [
+                                  {
+                                    "base_stat": [
+                                      {
+                                        "var": "me"
+                                      },
+                                      "vitality"
+                                    ]
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "a"
                     ]
                   }
-                }
+                ]
+              },
+              {
+                "emit": [
+                  "heals",
+                  {
+                    "obj": {
+                      "on": {
+                        "or": [
+                          {
+                            "var": "tmp"
+                          },
+                          {
+                            "var": "me"
+                          }
+                        ]
+                      },
+                      "amount": {
+                        "round_div10": [
+                          {
+                            "base_stat": [
+                              {
+                                "var": "me"
+                              },
+                              "vitality"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -489,5 +623,6 @@
         ]
       }
     ]
-  }
+  },
+  "every_text": "Alt: restore life = Vitality stat after calculations instead of dealing damage — to you and every ally nearby."
 }

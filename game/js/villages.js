@@ -26,12 +26,18 @@ export const LAYOUT_V2_MARK = '~v2';
 // same half-size villages as layout 2 (villageLayoutOf → 2: templates, towers, engines), on half its grid: neighbours
 // at half the distance. The spawn village keeps its ring (18–28 from the spawn). An older dimension keeps its villages.
 export const LAYOUT_V3_MARK = '~v3';
-const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
-export const villageLayoutOf = (seed) => Math.min(2, layoutMark(seed));
+// Layout 4 (user 2026-12-07: "increase the city radius by 1"): NEW dimensions (seed mark ~v4) — layout 3's grid, the
+// walled villages one hex bigger (wall ring 5, building disc 4, cleared 6, threat 6: villageLayoutOf → 3). Outposts
+// (no wall) as in layout 2. An older dimension keeps its villages.
+export const LAYOUT_V4_MARK = '~v4';
+const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V4_MARK) ? 4 : s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
+// the template version: 1 the catalog's, 2 half size, 3 half size + 1 hex on a walled village
+export const villageLayoutOf = (seed) => { const m = layoutMark(seed); return m >= 4 ? 3 : Math.min(2, m); };
 const GEOM = {
   1: { cell: VILLAGE_CELL, inset: VILLAGE_INSET, apart: MIN_APART, oMin: ORIGIN_MIN, oMax: ORIGIN_MAX },
   2: { cell: 100, inset: 25, apart: 50, oMin: 18, oMax: 28 },
   3: { cell: 50, inset: 12, apart: 25, oMin: 18, oMax: 28 },
+  4: { cell: 50, inset: 12, apart: 25, oMin: 18, oMax: 28 },
 };
 export const villageGeometry = (seed) => GEOM[layoutMark(seed)];
 export const TOWER_HP = 4, TOWER_RANGE = 4;   // a wall tower: 4 HP, shoots the nearest enemy of its village within 4 once a turn
@@ -103,7 +109,7 @@ function ringPoint(d, u1, u2) {
 
 const _cells = new Map();   // `${seed}|cx,cy` → village | null
 const _hexes = new Map();   // `${seed}|vid` → Map("q,r" → { building, def })
-const _tpl = new Map();     // template id → its layout-2 (half-size) template
+const _tpl = new Map();     // `${layout}|template id` → its layout-2/3 (half-size) template
 
 // ---- the layout-2 template (2026-11-28) ----
 const hexLen = ([q, r]) => Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
@@ -139,11 +145,13 @@ const towerBuildingOf = (race) => Object.keys(cat?.buildings || {}).sort().find(
 //             inside: 2 catapults and a ballista, real villagers (counted in the cap of 20 — 2026-11-29: it no longer
 //             grows by 3; the 11-unit roster leaves room), out only at war / under attack (village-life.mjs)
 //   outpost — no wall: one tower on its north edge and a ballista next to it inside
-function halfTemplate(id, t) {
-  const out = { ...t, layout_version: 2 };
+// grow: layout 3 (2026-12-07) adds 1 hex to a walled village — the wall ring, the disc, the cleared area, the threat.
+function halfTemplate(id, t, grow = 0) {
+  const out = { ...t, layout_version: 2 + grow };
   const outpost = isOutpostTemplate(t);
-  const R1 = t.wall?.radius || 0, R2 = R1 ? Math.round(R1 / 2) : 0;
-  const disc = Math.max(1, Math.round((t.radius || 2) / 2));
+  if (!t.wall?.radius) grow = 0;
+  const R1 = t.wall?.radius || 0, R2 = R1 ? Math.round(R1 / 2) + grow : 0;
+  const disc = Math.max(1, Math.round((t.radius || 2) / 2)) + grow;
   out.radius = disc;
   out.clear_radius = R2 ? R2 + 1 : Math.round((t.clear_radius ?? t.radius + 3) / 2);
   const inMax = R2 ? R2 - 2 : disc;   // buildings: inside the wall's inner ring (kept for the guards and engines)
@@ -161,7 +169,7 @@ function halfTemplate(id, t) {
     return { ...rs, at: toDist(rs.at, d) };
   });
   // (the wanderers' ring is no longer halved, 2026-12-05: the template's 30–50 hexes hold in every layout)
-  if (t.reputation?.threat_radius) out.reputation = { ...t.reputation, threat_radius: Math.round(t.reputation.threat_radius / 2) };
+  if (t.reputation?.threat_radius) out.reputation = { ...t.reputation, threat_radius: Math.round(t.reputation.threat_radius / 2) + grow };
   const towerB = towerBuildingOf(t.race);
   const towers = [], engines = [];
   if (!outpost && out.wall) {
@@ -196,12 +204,12 @@ function ringOffsets(R) {
   for (let i = 0; i < 6; i++) for (let j = 0; j < R; j++) { out.push([q, r]); q += RING_DIRS[i][0]; r += RING_DIRS[i][1]; }
   return out;
 }
-// The template a village of a dimension uses: the catalog's (layout 1) or its half-size form (layout 2).
+// The template a village of a dimension uses: the catalog's (layout 1) or its half-size form (layout 2; 3 = + 1 hex).
 export function templateOf(templateId, layout = 1) {
   const t = cat?.villages?.[templateId];
-  if (!t || layout !== 2) return t || null;
-  let h = _tpl.get(templateId);
-  if (!h) { h = halfTemplate(templateId, t); _tpl.set(templateId, h); }
+  if (!t || !(layout === 2 || layout === 3)) return t || null;
+  let h = _tpl.get(`${layout}|${templateId}`);
+  if (!h) { h = halfTemplate(templateId, t, layout - 2); _tpl.set(`${layout}|${templateId}`, h); }
   return h;
 }
 export const villageTemplate = (v) => templateOf(v?.template, v?.layout || 1);
@@ -243,7 +251,7 @@ function rawVillage(seed, cx, cy) {
     alliance: `village_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${cx}_${cy}`.replace(/-/g, 'm'),
     radius: v.radius, clear_radius: v.clear_radius ?? v.radius + 3, cap: v.cap, reputation: v.reputation,
     wall: wallOf(v.wall, q, r),
-    ...(layout === 2 ? { layout, towers: (v.towers || []).map(tw => ({ q: q + tw.at[0], r: r + tw.at[1], dir: tw.dir, building: tw.building })) } : {}),
+    ...(layout >= 2 ? { layout, towers: (v.towers || []).map(tw => ({ q: q + tw.at[0], r: r + tw.at[1], dir: tw.dir, building: tw.building })) } : {}),
   };
 }
 // The wall ring (user 2026-11-24: "an unpassable wall around the village with one guard in front of its gate"):

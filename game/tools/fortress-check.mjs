@@ -276,7 +276,7 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
   eq('peer path: still in my stat', peerAt([]).statOf(ME, S), 20 + hi);
   eq('peer path: endRound never touches stat tokens', /statTokens/.test(endRoundSrc), false);
   const writers = src.split('\n').filter(l => /entity\.statTokens\s*=[^=]/.test(l)).map(l => l.trim());
-  eq('peer path: every write of entity.statTokens is init / placeStatBonusToken / a Rule 24 removal by id / the death drop', writers.filter(l => !(/= \[\];/.test(l) || /placeStatBonusToken|pl\.tokens/.test(l) || /filter\(t => t\.id !== d\.id\)/.test(l) || /^if \(fzLost\.length\)/.test(l))), []);
+  eq('peer path: every write of entity.statTokens is init / placeStatBonusToken / a Rule 24 removal by id / the death drop', writers.filter(l => !(/= \[\];/.test(l) || /placeStatBonusToken|pl\.tokens/.test(l) || /filter\(t => t\.id !== d\.id\)/.test(l) || /^if \(fzLost\.length\)/.test(l) || /^if \(t\.from === 'stat'\)/.test(l))), []);   // + Throw (2026-12-07; never a fortress token — effCtx.statTokensOf)
   // Rule 24: the foe next to me emits my token's stat: my permanents first, then this token, then tile tokens.
   entity.permanents.add('effect_test'); publish();
   view.set(ME, { ...view.get(ME), perm_power_json: JSON.stringify({ effect_test: 3 }) });

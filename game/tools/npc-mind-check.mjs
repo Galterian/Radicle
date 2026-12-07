@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setVillageCatalog, villageRep, diplomacyLedger, villageRelation, pairKey } from '../js/villages.js';
 import { behaviourReady, raceStep, personaCandidates, teamPattern, npcPersona, npcBehaviour, behaviourLine } from '../js/behaviour.js';
-import { MIND, interestKinds, gullibilityOf, heroFacts, informOutcome, informEdit, informAdjust, INFORM_CONTRA, intelOptions, intelEditId, quizScore, quizFallback, parseQuiz, quizSchema, profileFallback, parseProfile, seeded } from '../npc-mind.mjs';
+import { MIND, interestKinds, gullibilityOf, heroFacts, informOutcome, informEdit, informAdjust, INFORM_CONTRA, intelOptions, intelEditId, quizScore, quizFallback, parseQuiz, quizSchema, quizPrompt, profileFallback, profileSchema, parseProfile, parseMind, MIND_LINES, DEFAULT_LINES, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, INFO_SYSTEM, infoPrompt, parseInfo, reactSchema, parseReactions, quizId, slotsFree, seeded } from '../npc-mind.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const cat = JSON.parse(fs.readFileSync(path.resolve(HERE, '../../assets/gamemodels/catalog.json'), 'utf8'));
@@ -77,6 +77,23 @@ eq('the quiz schema: 2 × 4', [quizSchema().properties.questions.minItems, quizS
 const P = profileFallback(B, 1);
 eq('a profile without the 8B: greeting, 3 interests, 3 goods, a question', [!!P.greeting, P.interests.length, P.goods.length, /\?/.test(P.ask)], [true, 3, 3, true]);
 eq('an 8B profile parses only when whole', [!!parseProfile({ greeting: 'Oi! 💰', ask: 'Where loot?', interests: ['a', 'b', 'c'], goods: ['x', 'y', 'z'] }), parseProfile({ greeting: 'Oi', ask: '', interests: [], goods: [] })], [true, null]);
+eq('lines: the defaults without the 8B, missing ones filled', [Object.keys(P.lines).sort(), parseProfile({ greeting: 'Oi! 💰', ask: 'Where loot?', interests: ['a', 'b', 'c'], goods: ['x', 'y', 'z'], lines: { eager: 'WAAAGH! 🪓' } }).lines.eager, parseProfile({ greeting: 'Oi! 💰', ask: 'Where loot?', interests: ['a', 'b', 'c'], goods: ['x', 'y', 'z'] }).lines.doubt], [[...MIND_LINES].sort(), 'WAAAGH! 🪓', DEFAULT_LINES.doubt]);
+eq('the profile schema asks for every line', profileSchema().properties.lines.required, MIND_LINES);
+const mind = { v: 1, profile: { ...parseProfile({ greeting: 'Oi! 💰', ask: 'Where loot?', interests: ['a', 'b', 'c'], goods: ['x', 'y', 'z'] }) }, quizzes: [Q, { questions: [Q.questions[0]] }, Q] };
+eq('parseMind: whole profile, good quizzes only, at most MIND_QUIZZES', [parseMind(mind)?.quizzes.length, parseMind(JSON.parse(JSON.stringify(mind)))?.profile.by, parseMind({ profile: { greeting: '' }, quizzes: [Q] })], [MIND_QUIZZES, '8B', null]);
+eq('a quiz prompt names its theme', /The legend: the first forge\./.test(quizPrompt(B, { theme: 'the first forge' })), true);
+// ---- lazy minds (2026-12-07): info, answers to news, quiz ids, the 8B's free check
+eq('info: 1–3 items, cleaned', [parseInfo({ items: ['a 🪓', ' b ', '', 'c', 'd'] }), parseInfo({ items: [] })], [['a 🪓', 'b', 'c'], null]);
+eq('an info prompt marks hearsay and forbids inventing', [/maybe untrue/.test(infoPrompt(B, { facts: [{ text: 'x', hearsay: true }] })), /invent no places/.test(INFO_SYSTEM)], [true, true]);
+const RR = parseReactions({ reactions: [{ subject: 'den:1,2', truth: 't', believed: 'b', doubt: 'd' }, { subject: 'den:9,9', truth: 't', believed: 'b', doubt: 'd' }, { subject: 'mon:X', truth: 't', believed: '', doubt: 'd' }] }, ['den:1,2', 'mon:X']);
+eq('answers to news: only the asked subjects, all three replies', RR, { 'den:1,2': { truth: 't', believed: 'b', doubt: 'd' } });
+eq('the answers schema: up to the batch', [reactSchema(3).properties.reactions.maxItems, reactSchema().properties.reactions.maxItems], [3, MIND_FACTS_BATCH]);
+eq('a quiz id: its words, stable, another quiz another id', [quizId(Q) === quizId(JSON.parse(JSON.stringify(Q))), quizId(Q) !== quizId(quizFallback(B, others, 's:quiz2', ways)), /^q[0-9a-z]+$/.test(quizId(Q))], [true, true, true]);
+const full = parseMind({ ver: 7, profile: mind.profile, quizzes: [Q], info: ['x 🪓'], reactions: { 'den:1,2': { truth: 't', believed: 'b', doubt: 'd' }, bad: { truth: 't' } } });
+eq('parseMind: version, quiz ids, info, whole answers only', [full.ver, full.quizzes[0].id, full.info, Object.keys(full.reactions)], [7, quizId(Q), ['x 🪓'], ['den:1,2']]);
+eq('renewal after 200 turns, heroes share within 15', [MIND_REGEN_TURNS, MIND_NEAR], [200, 15]);
+const fk = (status, body) => async () => ({ ok: status === 200, status, json: async () => body });
+eq('the 8B is free: every slot idle; no /slots counts free; no answer busy', [await slotsFree({ url: 'http://x' }, { fetchImpl: fk(200, [{ is_processing: false }, { is_processing: false }]) }), await slotsFree({ url: 'http://x' }, { fetchImpl: fk(200, [{ is_processing: false }, { is_processing: true }]) }), await slotsFree({ url: 'http://x' }, { fetchImpl: fk(404, null) }), await slotsFree({ url: 'http://x' }, { fetchImpl: async () => { throw new Error('down'); } })], [true, false, true, false]);
 eq('seeded: same string, same stream', [seeded('x')(), seeded('x')() === seeded('y')()], [seeded('x')(), false]);
 console.log(fails ? `${fails} npc mind check(s) FAILED` : 'all npc mind checks passed');
 process.exit(fails ? 1 : 0);

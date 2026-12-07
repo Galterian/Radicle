@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_traps_mastery",
   "name": "Traps Mastery",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -14,13 +14,15 @@
   "kind": "trap",
   "duration": "permanent",
   "every": {
-    "behaviour": "none"
+    "behaviour": "resolver",
+    "note": "In addition, traps of the same effect lie on 2 random nearby tiles (within 2, not occupied)."
   },
-  "text": "Put an effect beneath this card as a trap (cast with power 20 × number of times this effect has been cast). It will not trigger from your character but from an approaching enemy.",
+  "text": "Put an effect beneath this card as a trap (cast with power 20 × number of times this effect has been cast). It will not trigger from your character but from an approaching enemy. On the Traps Mastery permanent ability activation you may replace the effect put as a trap with a new one from your hand.",
   "flags": {
     "permanent": true,
     "trapAttach": true,
-    "fixedPower": 6
+    "fixedPower": 6,
+    "everyExtraTraps": 2
   },
   "ui": {
     "perm_help": "Traps Mastery (6) — the effect card under you is a trap (power 20 per element): it springs on the first enemy that targets you while you stand on it"
@@ -63,7 +65,7 @@
       "text": "Put an effect beneath this card as a trap (cast with power 20 × number of times this effect has been cast). It will not trigger from your character but from an approaching enemy."
     },
     "logic": {
-      "description": "Implemented (2026-10-29). A permanent (fixed power 6) that lays an effect card from my hand (the one I clicked; else the one with most elements) face down under me as a trap with power 20 per element. It springs on the first enemy that targets me while I stand on it (Σ max(0, 20 − stat) ÷10), then both cards are discarded. Destroying the permanent (Rule 24) springs the trap for nothing.",
+      "description": "Implemented (2026-10-29). A permanent (fixed power 6) that lays an effect card from my hand (the one I clicked; else the one with most elements) face down under me as a trap with power 20 per element. It springs on the first enemy that targets me while I stand on it (Σ max(0, 20 − stat) ÷10), then both cards are discarded. Destroying the permanent (Rule 24) springs the trap for nothing. 2026-12-07 (user): a click on the permanent, then an effect card in hand (WS retrap, like the Blessing's rebless) puts that card under it as the trap — the old card to the discard pile. ∀ (flags.everyExtraTraps 2): two more enter traps of the attached effect on random free tiles within 2 (rng tm_x0 / tm_x1), no card of their own (card_id null), held by the permanent.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -392,6 +394,273 @@
         ]
       },
       {
+        "if": [
+          {
+            "and": [
+              {
+                "var": "cast.every"
+              },
+              {
+                "call": [
+                  "attached"
+                ]
+              }
+            ]
+          },
+          {
+            "let": [
+              {
+                "free": {
+                  "filter": [
+                    {
+                      "free_tiles_within": [
+                        {
+                          "var": "my_tile.q"
+                        },
+                        {
+                          "var": "my_tile.r"
+                        },
+                        2
+                      ]
+                    },
+                    {
+                      "!": [
+                        {
+                          "and": [
+                            {
+                              "===": [
+                                {
+                                  "var": "t.q"
+                                },
+                                {
+                                  "var": "my_tile.q"
+                                }
+                              ]
+                            },
+                            {
+                              "===": [
+                                {
+                                  "var": "t.r"
+                                },
+                                {
+                                  "var": "my_tile.r"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "t"
+                  ]
+                }
+              },
+              {
+                "let": [
+                  {
+                    "n": {
+                      "len": [
+                        {
+                          "var": "free"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "if": [
+                      {
+                        "var": "n"
+                      },
+                      {
+                        "let": [
+                          {
+                            "i0": {
+                              "rng": [
+                                "tm_x0",
+                                {
+                                  "var": "n"
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "let": [
+                              {
+                                "p0": {
+                                  "at": [
+                                    {
+                                      "var": "free"
+                                    },
+                                    {
+                                      "var": "i0"
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "seq": [
+                                  {
+                                    "emit": [
+                                      "traps",
+                                      {
+                                        "obj": {
+                                          "by": {
+                                            "var": "me"
+                                          },
+                                          "q": {
+                                            "var": "p0.q"
+                                          },
+                                          "r": {
+                                            "var": "p0.r"
+                                          },
+                                          "effect_id": {
+                                            "var": "cast.attach.effect_id"
+                                          },
+                                          "elements": {
+                                            "merge": [
+                                              {
+                                                "var": "cast.attach.elements"
+                                              }
+                                            ]
+                                          },
+                                          "card_id": null,
+                                          "power": 20,
+                                          "trigger": "enter",
+                                          "mode": "damage",
+                                          "holder": {
+                                            "var": "effect_id"
+                                          }
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "if": [
+                                      {
+                                        ">": [
+                                          {
+                                            "var": "n"
+                                          },
+                                          1
+                                        ]
+                                      },
+                                      {
+                                        "let": [
+                                          {
+                                            "p1": {
+                                              "at": [
+                                                {
+                                                  "var": "free"
+                                                },
+                                                {
+                                                  "%": [
+                                                    {
+                                                      "+": [
+                                                        {
+                                                          "var": "i0"
+                                                        },
+                                                        1,
+                                                        {
+                                                          "rng": [
+                                                            "tm_x1",
+                                                            {
+                                                              "-": [
+                                                                {
+                                                                  "var": "n"
+                                                                },
+                                                                1
+                                                              ]
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "var": "n"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          {
+                                            "emit": [
+                                              "traps",
+                                              {
+                                                "obj": {
+                                                  "by": {
+                                                    "var": "me"
+                                                  },
+                                                  "q": {
+                                                    "var": "p1.q"
+                                                  },
+                                                  "r": {
+                                                    "var": "p1.r"
+                                                  },
+                                                  "effect_id": {
+                                                    "var": "cast.attach.effect_id"
+                                                  },
+                                                  "elements": {
+                                                    "merge": [
+                                                      {
+                                                        "var": "cast.attach.elements"
+                                                      }
+                                                    ]
+                                                  },
+                                                  "card_id": null,
+                                                  "power": 20,
+                                                  "trigger": "enter",
+                                                  "mode": "damage",
+                                                  "holder": {
+                                                    "var": "effect_id"
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "note": [
+                                      "∀ ",
+                                      {
+                                        "if": [
+                                          {
+                                            ">": [
+                                              {
+                                                "var": "n"
+                                              },
+                                              1
+                                            ]
+                                          },
+                                          2,
+                                          1
+                                        ]
+                                      },
+                                      " more ",
+                                      {
+                                        "var": "cast.attach.effect_id"
+                                      },
+                                      " trap(s) laid nearby"
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
         "call": [
           "land_permanent"
         ]
@@ -402,5 +671,6 @@
         ]
       }
     ]
-  }
+  },
+  "every_text": "In addition, put traps of the same effect on 2 random nearby tiles (not occupied by an enemy)."
 }

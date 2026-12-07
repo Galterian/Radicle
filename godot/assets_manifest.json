@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-07T00:30:28.529Z",
-  "total_bytes": 631929955,
-  "count": 4154,
+  "generated": "2026-12-07T11:32:23.388Z",
+  "total_bytes": 633247287,
+  "count": 4179,
   "missing": 0,
   "entries": [
     {
@@ -8025,6 +8025,16 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Buildings/Daemons/Doomspire (level 4)/Doomspire (level 4) - base [BKV3].png",
+      "size": 144952,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Daemons/Doomspire (level 4)/Doomspire (level 4) - info [BKV3i].png",
+      "size": 33777,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Buildings/Daemons/Gallows/Gallows - base [BPGA].png",
       "size": 33776,
       "src": "resources"
@@ -8177,6 +8187,16 @@
     {
       "path": "assets/Sprites/Buildings/Dark Dwarves/Furnace (level 4)/Furnace (level 4) - info [BKA3i].png",
       "size": 31965,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Dark Dwarves/Furnace (level 5)/Furnace (level 5) - base [BKA4].png",
+      "size": 100412,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Dark Dwarves/Furnace (level 5)/Furnace (level 5) - info [BKA4i].png",
+      "size": 31998,
       "src": "resources"
     },
     {
@@ -8675,6 +8695,16 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Buildings/Empire/Palace (level 3)/Palace (level 3) - base [BKP2].png",
+      "size": 74844,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Empire/Palace (level 3)/Palace (level 3) - info [BKP2i].png",
+      "size": 37333,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Buildings/Empire/Quartermaster/Quartermaster - base [BPQM].png",
       "size": 17758,
       "src": "resources"
@@ -8980,6 +9010,11 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Buildings/High Elves/White Tower (level 3)/White Tower (level 3) - info [BKE2i].png",
+      "size": 19485,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Buildings/Knights/Cathedral/Cathedral - base [BPCA].png",
       "size": 47008,
       "src": "resources"
@@ -9280,6 +9315,16 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Buildings/Minotaurs/Ziggurat (level 5)/Ziggurat (level 5) - base [BKH4].png",
+      "size": 123659,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Minotaurs/Ziggurat (level 5)/Ziggurat (level 5) - info [BKH4i].png",
+      "size": 32370,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Buildings/Neutral/Black Portal/Black Portal - base [BMBP].png",
       "size": 55114,
       "src": "resources"
@@ -9490,6 +9535,21 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Buildings/Neutral/Mausoleum/Mausoleum - base [BZMA].png",
+      "size": 28380,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Neutral/Mausoleum/Mausoleum - construction [BZMAz].png",
+      "size": 8904,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Neutral/Mausoleum/Mausoleum - info [BZMAi].png",
+      "size": 10347,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Buildings/Neutral/Metal Mine (size 2)/Metal Mine (size 2) - base [BRM1].png",
       "size": 29778,
       "src": "resources"
@@ -9550,6 +9610,21 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Buildings/Neutral/Shop (FG - unknown, large hall)/Shop (FG - unknown, large hall) - base [BSFG].png",
+      "size": 35439,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Neutral/Shop (FG - unknown, large hall)/Shop (FG - unknown, large hall) - construction [BSFGz].png",
+      "size": 65500,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Neutral/Shop (FG - unknown, large hall)/Shop (FG - unknown, large hall) - info [BSFGi].png",
+      "size": 21615,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Buildings/Neutral/Shrine/Shrine - base [BMSH].png",
       "size": 102631,
       "src": "resources"
@@ -9567,6 +9642,16 @@
     {
       "path": "assets/Sprites/Buildings/Neutral/SnakeDragon Temple/SnakeDragon Temple - base [BTDR].png",
       "size": 62524,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Neutral/Spider Eggs/Spider Eggs - base [BMEG].png",
+      "size": 9280,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Neutral/Spider Eggs/Spider Eggs - info [BMEGi].png",
+      "size": 23374,
       "src": "resources"
     },
     {
@@ -9837,6 +9922,16 @@
     {
       "path": "assets/Sprites/Buildings/Plaguelords/Hall of Plague (level 3)/Hall of Plague (level 3) - info [BKG2i].png",
       "size": 36870,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Plaguelords/Hall of Plague (level 4)/Hall of Plague (level 4) - base [BKG3].png",
+      "size": 124056,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Plaguelords/Hall of Plague (level 4)/Hall of Plague (level 4) - info [BKG3i].png",
+      "size": 36139,
       "src": "resources"
     },
     {
@@ -10350,6 +10445,16 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Buildings/Ssrathi/Sun Temple (level 5)/Sun Temple (level 5) - base [BKL4].png",
+      "size": 34013,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Ssrathi/Sun Temple (level 5)/Sun Temple (level 5) - info [BKL4i].png",
+      "size": 30545,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Buildings/Ssrathi/Warrior Sect/Warrior Sect - base [BAKS].png",
       "size": 28543,
       "src": "resources"
@@ -10427,6 +10532,16 @@
     {
       "path": "assets/Sprites/Buildings/Swarm/Dunekeep (level 3)/Dunekeep (level 3) - info [BKR2i].png",
       "size": 17485,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Swarm/Dunekeep (level 4)/Dunekeep (level 4) - base [BKR3].png",
+      "size": 55201,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Swarm/Dunekeep (level 4)/Dunekeep (level 4) - info [BKR3i].png",
+      "size": 20415,
       "src": "resources"
     },
     {
@@ -10727,6 +10842,16 @@
     {
       "path": "assets/Sprites/Buildings/Wood Elves/Haven (level 4)/Haven (level 4) - info [BKW3i].png",
       "size": 32540,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Wood Elves/Haven (level 5)/Haven (level 5) - base [BKW4].png",
+      "size": 123383,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Buildings/Wood Elves/Haven (level 5)/Haven (level 5) - info [BKW4i].png",
+      "size": 33908,
       "src": "resources"
     },
     {
@@ -16436,7 +16561,7 @@
     },
     {
       "path": "assets/gamemodels/catalog.json",
-      "size": 2179800,
+      "size": 2215457,
       "src": "code"
     },
     {
@@ -20651,7 +20776,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_space_bending.json",
-      "size": 19284,
+      "size": 12289,
       "src": "code"
     },
     {
@@ -20671,12 +20796,12 @@
     },
     {
       "path": "game/effects-data/effects/effect_super_sense.json",
-      "size": 8272,
+      "size": 8508,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_teleportation.json",
-      "size": 17322,
+      "size": 33986,
       "src": "code"
     },
     {
@@ -20686,17 +20811,17 @@
     },
     {
       "path": "game/effects-data/effects/effect_throw.json",
-      "size": 26185,
+      "size": 21324,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_traps_mastery.json",
-      "size": 11610,
+      "size": 23595,
       "src": "code"
     },
     {
       "path": "game/effects-data/effects/effect_turn_life.json",
-      "size": 12713,
+      "size": 18030,
       "src": "code"
     },
     {

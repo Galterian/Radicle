@@ -26,6 +26,15 @@ import { ELEM_GLYPH } from './skill_card.js';
 import { WBC3_KIND, wbc3Unit, wbc3Resources, wbc3NameSuggestion } from './wbc3.js';   // WBC3 look picker (user 2026-12-01)
 import { loadWbc3Catalog } from './sprites.js';
 import { createWbc3Picker } from './wbc3-picker.js';
+import { ttsLanguages, normLang, DEFAULT_LANG } from './tts-voices.js';   // text to speech language (user 2026-12-07)
+
+// "Български — Bulgarian (Bulgaria)": the language's own name first when the browser knows it (Intl), else the English
+const ttsLangLabel = (l) => {
+  let own = '';
+  try { own = new Intl.DisplayNames([l.code], { type: 'language' }).of(l.code) || ''; } catch { own = ''; }
+  own = own ? own[0].toUpperCase() + own.slice(1) : '';
+  return own && own !== l.name ? `${own} — ${l.name}` : l.name;
+};
 
 // Mirrors profile.mjs LIMITS; the server's copy (GET /api/profile → limits) wins when present.
 export const DEFAULT_LIMITS = {
@@ -763,11 +772,22 @@ function renderPanel() {
   // Test Random with other teams' GameModels proposals (2026-11-25): remembered on this device
   const propBox = h('input', { type: 'checkbox', checked: (() => { try { return localStorage.getItem('chaosd6.testProposals') === '1'; } catch { return false; } })(),
     onchange: (ev) => { try { localStorage.setItem('chaosd6.testProposals', ev.target.checked ? '1' : '0'); } catch {} } });
+  // Text to speech (user 2026-12-07): on by default, remembered on this device; the language the NPCs speak in.
+  // main.js reads the same keys for the 🔊 toggle and sends `&lang=` with every /tts line.
+  const ttsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+  const ttsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const ttsLangSel = sel(ttsLanguages().map(l => ({ value: l.code, text: ttsLangLabel(l) })), normLang(ttsGet('chaosd6.ttsLang', DEFAULT_LANG)),
+    { class: 'pp-select pp-small', title: 'the language the NPCs speak (and their lines are translated to)', onchange: (ev) => ttsSet('chaosd6.ttsLang', ev.target.value) });
+  const ttsBox = h('input', { type: 'checkbox', checked: ttsGet('chaosd6.tts', '1') !== '0',
+    onchange: (ev) => { ttsSet('chaosd6.tts', ev.target.checked ? '1' : '0'); ttsLangSel.disabled = !ev.target.checked; } });
+  ttsLangSel.disabled = !ttsBox.checked;
   const od = S.od = { testSel };   // one dimension at a time: refreshOneDim greys these launch buttons
   row(od.test = btn('Test my character', () => launchProfile(launchBody.testCharacter(testSel.value), `test game as ${chars.find(c => c.id === testSel.value)?.name || 'my character'}`), { disabled: !has }),
     [testSel],
     h('span', null, btn('Test Random character', () => launchProfile(launchBody.testRandom(propBox.checked), `test game with a random character${propBox.checked ? ' and other teams\' proposals' : ''}`), { class: 'pp-btn pp-alt' }),
-      h('label', { class: 'pp-check', title: 'Up to 3 NPCs / buildings / monsters other teams proposed to chaosD6-GameModels join the game; meet them and vote (+6..−6)' }, propBox, ' with other teams\' proposals')));
+      h('label', { class: 'pp-check', title: 'Up to 3 NPCs / buildings / monsters other teams proposed to chaosD6-GameModels join the game; meet them and vote (+6..−6)' }, propBox, ' with other teams\' proposals'),
+      h('label', { class: 'pp-check pp-tts', title: 'NPCs and units speak their speech balloons aloud (Edge neural voices, chosen by race, unit type and personality; needs the internet)' },
+        ttsBox, ' use the text to speech ', ttsLangSel)));
   // 2. Test my team "as <the chosen team>" <tier> (user 2026-12-04: no count — the team order below decides who
   // plays; the tier also drives "⚑ Join my team" in the Dimensions list and the allies of Create Dimension).
   const tierSel = sel([

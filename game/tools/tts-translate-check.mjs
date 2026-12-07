@@ -1,0 +1,78 @@
+// node tools/tts-translate-check.mjs [--live]
+// Offline: tts-translate.mjs (cache, peers first, publish, record validation, English passthrough), js/tts-voices.js
+// (languages, stable voices, native voices for bg / ja), npc-mind.mjs parseProfile's optional voice hint.
+// --live: also translates 3 lines with this device's 8B route (effect-gen genConfig → llm.json) and prints the timing.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createTranslator, trKey, parseTrRecord, needsTranslation } from '../tts-translate.mjs';
+import { voiceFor, voicesFor, ttsLanguages, normLang } from '../js/tts-voices.js';
+import { parseProfile } from '../npc-mind.mjs';
+
+let fails = 0;
+const ok = (label, cond, extra = '') => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${label}${extra ? ` ${extra}` : ''}`); if (!cond) fails++; };
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tts-tr-'));
+
+// ---- voices
+ok('142 languages, English (United States) first', ttsLanguages().length === 142 && ttsLanguages()[0].code === 'en-US');
+ok('normLang: bg → bg-BG, ja → ja-JP, es → es-ES, xx → en-US', ['bg', 'ja', 'es', 'xx'].map(normLang).join() === 'bg-BG,ja-JP,es-ES,en-US');
+const who = { key: 'seed:vil_3_4_r2', race: 'race_dwarves', role: 'smith', name: 'Smith', persona: { temper: 'volatile', traits: ['boastful'] } };
+ok('the same unit → the same voice', JSON.stringify(voiceFor({ ...who, lang: 'bg' })) === JSON.stringify(voiceFor({ ...who, lang: 'bg-BG' })));
+ok('Bulgarian → a native bg-BG voice', /^bg-BG-/.test(voiceFor({ ...who, lang: 'bg-BG' }).voice));
+ok('Japanese → a native ja-JP voice', /^ja-JP-/.test(voiceFor({ ...who, lang: 'ja-JP' }).voice));
+ok('Spanish (Spain) → an es-ES voice', /^es-ES-/.test(voiceFor({ ...who, lang: 'es-ES' }).voice));
+ok('the 8B hint decides the gender', voiceFor({ ...who, lang: 'en-US', hint: { gender: 'female' } }).gender === 'female' && voiceFor({ ...who, lang: 'en-US', hint: { gender: 'male' } }).gender === 'male');
+const dragon = voiceFor({ key: 'd', lang: 'en-US', race: 'race_daemons', role: 'dragon', name: 'Fire Dragon' }), sprite = voiceFor({ key: 'd', lang: 'en-US', race: 'race_fey', role: 'villager', name: 'Faerie Sprite' });
+ok('a dragon is deeper and slower than a sprite', dragon.pitch < sprite.pitch && dragon.rate < sprite.rate, `(${dragon.pitch}Hz ${dragon.rate}% vs ${sprite.pitch}Hz ${sprite.rate}%)`);
+ok('rate and pitch stay within ±35', [dragon, sprite].every(v => Math.abs(v.rate) <= 35 && Math.abs(v.pitch) <= 35));
+ok('bg voices: own voices first, then the multilingual ones', voicesFor('bg')[0].name.startsWith('bg-BG-') && voicesFor('bg').some(v => v.multilingual));
+
+// ---- npc-mind voice hint
+const base = { greeting: 'Well met 🪓', ask: 'Seen the orcs?', interests: ['a', 'b', 'c'], goods: ['x', 'y', 'z'], lines: {} };
+ok('a profile with a voice keeps it', JSON.stringify(parseProfile({ ...base, voice: { gender: 'female', age: 'old' } })?.voice) === '{"gender":"female","age":"old"}');
+ok('a profile without a voice is still valid (old minds)', !!parseProfile(base) && !('voice' in parseProfile(base)));
+ok('a bad voice value is dropped, not the profile', JSON.stringify(parseProfile({ ...base, voice: { gender: 'robot', age: 'old' } })?.voice) === '{"age":"old"}');
+
+// ---- translator
+let calls = 0, published = [];
+const fakeAsk = async (cfg, o) => { calls++; return { json: { text: `[${/into ([^.]+)\./.exec(o.user)?.[1]}] ${/Line: (.*)/.exec(o.user)?.[1]}` } }; };
+const T = createTranslator({ dir, configs: () => [{ tag: '8B', url: 'http://127.0.0.1:1' }], askJson: fakeAsk, publish: (r) => published.push(r) });
+ok('English needs no translation', !needsTranslation('en-GB') && needsTranslation('bg'));
+ok('English passes through, no 8B call', (await T.translate('Hello', 'en-US')) === 'Hello' && calls === 0);
+const a = await T.translate('Well met, traveller.', 'bg');
+ok('bg: one 8B call, published once', /^\[Bulgarian \(Bulgaria\)\] Well met/.test(a) && calls === 1 && published.length === 1, a);
+await T.translate('Well met, traveller.', 'bg-BG');
+ok('the same line again: cache, no new call', calls === 1);
+const [p1, p2] = await Promise.all([T.translate('Two at once', 'ja'), T.translate('Two at once', 'ja')]);
+ok('two requests at once → one call', p1 === p2 && calls === 2);
+await new Promise(r => setTimeout(r, 2300));
+ok('saved per language on disk', fs.existsSync(path.join(dir, 'tr-bg-BG.json')) && fs.existsSync(path.join(dir, 'tr-ja-JP.json')));
+const T2 = createTranslator({ dir, configs: () => [], askJson: fakeAsk });
+ok('a restart reads the disk cache', (await T2.translate('Well met, traveller.', 'bg')) === a && calls === 2);
+// peers first
+const rec = { key: trKey('From a friend', 'es-ES'), lang: 'es-ES', src: 'From a friend', text: 'De un amigo' };
+const T3 = createTranslator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'tts-tr3-')), configs: () => [{ tag: '8B' }], askJson: fakeAsk, askPeers: async (q) => (q.key === rec.key ? rec : null) });
+ok('a peer\'s translation is used before the 8B', (await T3.translate('From a friend', 'es')) === 'De un amigo' && calls === 2);
+ok('a record whose key does not match its line is refused', !parseTrRecord({ ...rec, src: 'something else' }) && !T3.receive({ ...rec, key: 'f'.repeat(24) }));
+ok('an English record is refused', !parseTrRecord({ key: trKey('x', 'en-US'), lang: 'en-US', src: 'x', text: 'x' }));
+const T4 = createTranslator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'tts-tr4-')), configs: () => [], askJson: fakeAsk });
+ok('received → looked up, no call', T4.receive(rec) && T4.lookup(rec.key, 'es') && (await T4.translate('From a friend', 'es-ES')) === 'De un amigo' && calls === 2);
+ok('no 8B and nobody has it → null (the caller stays silent)', (await T4.translate('Nobody knows this', 'bg')) === null);
+const busy = createTranslator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'tts-tr5-')), configs: () => [{ tag: '8B', url: 'l' }, { tag: '8B (remote)', url: 'r' }],
+  slotsFree: async () => false, askJson: async (cfg) => ({ json: { text: `via ${cfg.url}` } }) });
+ok('a busy local 8B → the remote route', (await busy.translate('Busy?', 'bg')) === 'via r');
+
+if (process.argv.includes('--live')) {
+  const { genConfig } = await import('../effect-gen.mjs');
+  const { askJson } = await import('../npc-mind.mjs');
+  const big = genConfig(process.env, { file: path.join(os.homedir(), '.chaosd6', 'llm.json') });
+  const cfgs = [big.url && { url: big.url, key: big.key, signer: big.signer, model: big.model, tag: '8B' }].filter(Boolean);
+  console.log(`live: ${cfgs.length ? `8B at ${new URL(cfgs[0].url).host}` : 'no 8B config'}`);
+  const L = createTranslator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'tts-live-')), configs: () => cfgs, askJson, log: console.log });
+  for (const [lang, line] of [['bg-BG', 'Ha! You call that a scar? 💪'], ['ja-JP', 'The clan remembers who stood beside us.'], ['es-ES', 'Speak plain, little one, or speak to my axe. 🪓']]) {
+    const t0 = Date.now(), out = await L.translate(line, lang);
+    console.log(`live ${lang}: ${Date.now() - t0} ms → ${out}`);
+  }
+}
+console.log(fails ? `${fails} check(s) FAILED` : 'all tts-translate checks passed');
+process.exit(fails ? 1 : 0);

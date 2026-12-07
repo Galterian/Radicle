@@ -266,6 +266,7 @@ const state = {
   charges: {},        // phase E: my Smith charges per category { id, kind, name, n, max, broken, pic, text, drawback }
   villageTraps: [],   // phase D (2026-11-29): village traps I may see (peer villageTrapsForUI: kind village | found | laying)
   blessMode: false,   // Blessing clicked: the next effect card replaces what it holds
+  retrapMode: false,  // Traps Mastery clicked (2026-12-07): the next effect card becomes its trap
   phylacteryMode: false, // Possess clicked: the next enemy perm pill is the one to shatter
   bonusPlans: [],     // plans committed so far this action, as sent: { slots, skills, effect, target }
   bonus: { max: 0, balefire: 0, plans: [] },   // the peer's echo: allowance and plans with card_ids
@@ -635,6 +636,23 @@ const SPEECH_MS = 4500;
 // `onShow` runs when the line pops up (log line, 💬 strip); a speaker that fell or left meanwhile is skipped.
 const SPEECH_GAP_MS = 350, SPEECH_STALE_MS = 20000, SPEECH_QUEUE_MAX = 8;
 const speechQ = { busyUntil: 0, items: [], timer: 0 };
+// Text to speech (user 2026-12-07 "integrate edge-tts, based on the NPC personality"): every balloon but my own hero's
+// is spoken in its speaker's voice — the peer's /tts picks it (team-talk.mjs voiceOf: gender, age, temper, people) and
+// caches the mp3 (tts.mjs). Fetched when the line is queued, played when it pops up; a failure stays silent.
+// localStorage chaosd6.tts '1' | '0' (default on; the start screen and the 🔊 on the 💬 strip), chaosd6.ttsLang (en-US).
+const ttsOn = () => localStorage.getItem('chaosd6.tts') !== '0';
+const ttsUrl = (id, text, pre = false) => `${PEER_URL.replace(/^ws/, 'http').replace(/\/+$/, '')}/tts?id=${encodeURIComponent(id)}&text=${encodeURIComponent(text)}&lang=${encodeURIComponent(localStorage.getItem('chaosd6.ttsLang') || 'en-US')}${pre ? '&prefetch=1' : ''}`;
+let ttsAudio = null;
+const ttsWanted = (id, text) => ttsOn() && !!id && id !== state.myPeerId && /[A-Za-z0-9]/.test(String(text || ''));
+// another language: the peer answers the translated line in X-Tts-Text — the balloon shows it if it has not popped up yet
+function ttsPrefetch(id, text, item = null) {
+  if (!ttsWanted(id, text)) return;
+  fetch(ttsUrl(id, text, true)).then(r => { const t = r.headers.get('X-Tts-Text'); if (t && item && speechQ.items.includes(item)) item.text = decodeURIComponent(t); }).catch(() => {});
+}
+function ttsSpeak(id, text) {
+  if (!ttsWanted(id, text)) return;
+  try { ttsAudio?.pause(); ttsAudio = new Audio(ttsUrl(id, text)); ttsAudio.play().catch(() => {}); } catch {}
+}
 function sayBalloon(id, text, duration = SPEECH_MS, { onShow = null, kind = 'shout' } = {}) {
   if (!id || !text) return;
   if (speechQ.items.length >= SPEECH_QUEUE_MAX) {
@@ -642,7 +660,9 @@ function sayBalloon(id, text, duration = SPEECH_MS, { onShow = null, kind = 'sho
     if (i < 0 && kind === 'shout') return;
     speechQ.items.splice(i < 0 ? 0 : i, 1);
   }
-  speechQ.items.push({ id, text, duration, onShow, kind, queuedAt: Date.now() });
+  const item = { id, text, src: text, duration, onShow, kind, queuedAt: Date.now() };
+  speechQ.items.push(item);
+  ttsPrefetch(id, text, item);
   pumpSpeech();
 }
 function pumpSpeech() {
@@ -656,6 +676,7 @@ function pumpSpeech() {
     if (!e || !(e.life > 0) || isGone(e)) continue;   // fell or left meanwhile: its line is skipped
     (state.ui.speech ||= {})[it.id] = { text: it.text, startAt: performance.now(), duration: it.duration };
     try { it.onShow?.(e); } catch {}
+    ttsSpeak(it.id, it.src || it.text);   // the original line: the peer translates and caches it
     rendererRef?.render?.();
     speechQ.busyUntil = now + it.duration + SPEECH_GAP_MS;
     if (speechQ.items.length) speechQ.timer = setTimeout(pumpSpeech, it.duration + SPEECH_GAP_MS);
@@ -1535,10 +1556,13 @@ function recomputeSightSet() {
     addDisc(g.q, g.r, Number.isInteger(g.radius) ? g.radius : DEFAULT_REVEAL_RADIUS);   // Seeker: radius 5
   }
   if (!state.entities || !state.entities.length) { state.ui.sightSet = set; return; }
+  // City-Heart Relics (2026-12-07): the Ossuary's Shroud of Blindness — my snapshot's relic_sight "radius:until"
+  const blind = (() => { const s = String(state.entities.find(p => p.peer_id === state.myPeerId)?.relic_sight || ''); const n = Number(s.split(':')[0]); return s && Number.isInteger(n) ? n : null; })();
   for (const e of state.entities) {
     if (e.life <= 0) continue;
     if (!Number.isInteger(e.tile_q) || !Number.isInteger(e.tile_r)) continue;
     const mine = e.peer_id === state.myPeerId;
+    if (blind !== null) { if (mine) addDisc(e.tile_q, e.tile_r, blind); continue; }
     const ownedByMe = e.owner_peer_id === state.myPeerId;
     const alliedChar = sameSide(e);
     if (!(mine || ownedByMe || alliedChar)) continue;   // enemies don't share sight
@@ -2761,6 +2785,25 @@ function showObjectCard(obj, clientX, clientY, keepPos = false) {
       statsEl.innerHTML = `${obj.ptower ? `<span class="oc-pill elem" title="this tower's element (picked when it was built): emit it to stat-buy the tower down">${escHtml(obj.ptower.elem_name)}</span><span class="oc-pill hp" title="tower hit points">${obj.ptower.hp}/${obj.ptower.hp_max} hp</span>` : ''}<span class="oc-pill thresh" title="stat-buy it: each ${fz.stat} emission within ${FORTRESS.near} hex banks your ${fz.stat}; the bank must reach this">${fz.stat} ${fz.value}</span>
         <span class="oc-pill hp" title="what you have banked against it so far">bank ${bank}/${fz.value}</span>
         <button type="button" class="oc-break${aimed ? ' armed' : ''}" ${near && state.phase === 'planning' && !state.locked ? '' : 'disabled'} title="${near ? `your ${fz.stat} is ${mine}; breaking it point-buys ${fortressBonusDice(fz.value)} dice — the highest becomes a ${fz.stat} bonus token (like Artifice's)` : `stand within ${FORTRESS.near} hex of it first`}">${aimed ? '✓ aimed — click to cancel' : `💥 stat buy (+${mine} → ${Math.min(fz.value, bank + mine)}/${fz.value})`}</button>`;
+      // City-Heart Relic (2026-12-07): its charge, why it cannot fire now, and the Activate button (peer.mjs relicsForUI)
+      const rl = (state.relics || []).find(x => x.q === fz.q && x.r === fz.r);
+      if (rl) {
+        const armed = state.relic?.q === rl.q && state.relic?.r === rl.r;
+        const ok = rl.ready && state.phase === 'planning' && !state.locked;
+        statsEl.insertAdjacentHTML('beforeend', `<div class="oc-relic">
+          <span class="oc-pill elem" title="the relic's charge: each activation spends ${rl.cost}; +10 comes back 50 turns after the last change">✨ charge ${rl.charge}/${rl.max}</span>
+          <button type="button" class="oc-break oc-relic-go${armed ? ' armed' : ''}" ${ok || armed ? '' : 'disabled'} title="${escHtml(rl.text || '')}${rl.why ? ` — ${escHtml(rl.why)}` : ''}">${armed ? '✓ staged — click to cancel' : rl.ready ? `✨ Activate ${escHtml(rl.name)}${rl.bolt ? ' (on your target)' : ''}` : `✨ ${escHtml(rl.why || 'not ready')}`}</button></div>`);
+        statsEl.querySelector('.oc-relic-go')?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const off = state.relic?.q === rl.q && state.relic?.r === rl.r;
+          state.relic = off ? null : { q: rl.q, r: rl.r };   // optimistic; the next hand msg is the truth
+          const tgt = rl.bolt && state.target && typeof state.target === 'string' ? state.target : null;
+          send({ kind: 'relic', q: rl.q, r: rl.r, ...(tgt ? { target: tgt } : {}) });
+          if (!off) cancelPathJourney('relic');
+          logUI(off ? `${rl.name}: cancelled` : `staged: fire ${rl.name} with this action's Posture`, 'phase');
+          showObjectCard(obj, NaN, NaN);
+        });
+      }
       statsEl.querySelector('.oc-break')?.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const off = state.destroy?.building === `${fz.q},${fz.r}`;
@@ -2828,7 +2871,7 @@ function myPermCards() {
   return myPermanents().filter(id => !id.startsWith('class_')).map(id => ({
     id, name: id.replace(/^(skill|effect)_/, '').replace(/_/g, ' '), die: power[id] || 0, every: every.has(id),
     action: fxUi(id).perm_action === 'aura' && every.has(id) ? 'aura' : fxUi(id).perm_action === 'bonus' ? 'bonus'
-      : fxUi(id).perm_action === 'bless' ? 'bless' : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast' : fxUi(id).possess && state.possessMode === 'phylactery' ? 'phylactery' : null,
+      : fxUi(id).perm_action === 'bless' ? 'bless' : fxUi(id).perm_action === 'retrap' ? 'retrap' : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast' : fxUi(id).possess && state.possessMode === 'phylactery' ? 'phylactery' : null,
   })).map(p => !fxUi(p.id).possess ? p : { ...p, name: state.possessMode === 'phylactery' ? 'phylactery' : 'possess' });
 }
 // Possess (user ruling 2026-11-17): what the Possess permanent holds — the creature I play, or the Phylactery's aim.
@@ -2855,6 +2898,7 @@ function permShortcutsForIds(permIds, entity) {
     const action = fxUi(id).perm_action === 'aura' && every.has(id) ? 'aura'
       : fxUi(id).perm_action === 'bonus' ? 'bonus'
       : fxUi(id).perm_action === 'bless' ? 'bless'
+      : fxUi(id).perm_action === 'retrap' ? 'retrap'
       : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast'
       : fxUi(id).possess && (entity?.possess_mode || (entity?.peer_id === state.myPeerId ? state.possessMode : null)) === 'phylactery' ? 'phylactery'
       : null;
@@ -2951,7 +2995,7 @@ function renderPerms() {
     const permCasting = !!p.action && state.permCast === p.id;   // 2026-12-05: its held card is being cast
     // Haste (user ruling 2026-11-12): once per turn — grey from the moment its bonus round is committed until the next turn.
     const hasteSpent = p.action === 'bonus' && !state.bonus?.balefire && (!!state.bonus?.haste_spent || (plans.length > 0 && !state.bonusMode));
-    const active = (p.action === 'aura' && state.withAura) || (p.action === 'bonus' && !hasteSpent && (state.bonusMode || plans.length > 0)) || (p.action === 'bless' && state.blessMode) || permCasting || (p.action === 'phylactery' && !!state.queuedPhylactery);
+    const active = (p.action === 'aura' && state.withAura) || (p.action === 'bonus' && !hasteSpent && (state.bonusMode || plans.length > 0)) || (p.action === 'bless' && state.blessMode) || (p.action === 'retrap' && state.retrapMode) || permCasting || (p.action === 'phylactery' && !!state.queuedPhylactery);
     // Phylactery with nothing to shatter in reach: greyed, the click does nothing (user ruling 2026-11-17).
     const phylInactive = p.action === 'phylactery' && !state.queuedPhylactery && !state.phylacteryTarget;
     const hint = p.action === 'aura' ? `Aura ∀ — cast the queued effect on everyone within 10 hexes; the Aura is spent (key ${key || '·'})`
@@ -2959,6 +3003,7 @@ function renderPerms() {
       : fxUi(p.id).summon ? `${p.name} (6) — holds ${mySummoned().map(x => x.name).join(', ') || 'your creature / ward'}; an enemy needs a 6 to destroy it, then the creature vanishes and its card goes to your archive`
       : p.action === 'bless' ? `${fxUi(p.id).perm_help || p.name} — holds ${blessed?.name || 'nothing'}${blessed ? ': click to cast it from here (its card stays); click again to cancel and pick another card' : ': click, then an effect card in hand'} (key ${key || '·'})`
       : p.action === 'cast' ? `${fxUi(p.id).perm_help || p.name} — click to cast ${p.name} from it (the permanent stays) (key ${key || '·'})`
+      : p.action === 'retrap' ? `${p.name} — click, then an effect card in hand: it becomes the trap under it (the old card is discarded) (key ${key || '·'})`
       : fxUi(p.id).perm_help ? `${fxUi(p.id).perm_help}${key ? ` (key ${key})` : ''}` : '';
     // Every permanent's hover / tap shows its card's full rule first, then what the holder does with it (2026-11-28:
     // Barricade / Force Shield showed only their name, Aura only its key hint).
@@ -2967,7 +3012,7 @@ function renderPerms() {
     const phylWhy = fxUi(p.id).possess && state.possessMode === 'phylactery' ? 'Possess found no creature in your archive when it landed, so it is the Phylactery: click it while an enemy with a permanent is within reach — the best permanent of that enemy shatters. To play a creature instead: put the creature card back into your archive (archive pile, then the card) and cast a Possess card again.' : '';
     // Traps Mastery: the trap lying under it (my traps_json, holder = this permanent)
     const meE = state.entities.find(e => e.peer_id === state.myPeerId);
-    const trapUnder = fxUi(p.id).trap_attach || /trap/i.test(p.id) ? (() => { try { return JSON.parse(meE?.traps_json || '[]').find(t => t.holder === p.id); } catch { return null; } })() : null;
+    const trapUnder = fxUi(p.id).trap_attach || /trap/i.test(p.id) ? (() => { try { const l = JSON.parse(meE?.traps_json || '[]'); return l.find(t => t.holder === p.id && t.card_id) || l.find(t => t.holder === p.id); } catch { return null; } })() : null;
     const trapLine = trapUnder ? `🪤 ${skillInfo(trapUnder.effect_id)?.name || trapUnder.effect_id}` : '';
     const trapHow = trapUnder ? `Under it: ${skillInfo(trapUnder.effect_id)?.name || trapUnder.effect_id} (power ${trapUnder.power} per element) — it springs on the first enemy that targets you while you stand on (${trapUnder.q},${trapUnder.r}).`
       : /trap/i.test(p.id) ? 'No trap under it. To lay one: queue the Traps Mastery card, then click a second effect card in your hand — it rides on the cast and becomes the trap.' : '';
@@ -2976,6 +3021,7 @@ function renderPerms() {
       : p.action === 'bless' ? (permCasting ? `✨ ${blessed?.name || 'cast'}` : state.blessMode ? '📎 pick a card' : blessed ? `📎 ${blessed.name}` : 'empty')
       : p.action === 'cast' ? (permCasting ? '✨ casting' : '✨ cast')
       : fxUi(p.id).possess ? possessPermLine()
+      : p.action === 'retrap' && state.retrapMode ? '🪤 pick a card'
       : trapLine ? `${trapLine}${p.die ? ` ⚄${p.die}` : ''}`
       : p.die ? `⚄${p.die}` : 'perm';
     const powerBadge = p.die ? `<span class="perm-power" title="power ${p.die} — an enemy's emission must beat it to destroy this perm (Rule 24)">${p.die}</span>` : '';
@@ -3112,6 +3158,12 @@ function clickPermanent(k) {
       send({ kind: 'perm_cast', holder: p.id }); clearQueuePick();
       logUI(`✨ casting ${blessed.name} from the Blessing — Posture / Empty Posture emits it`, 'phase');
     }
+    renderDeck(); renderPerms();
+  }
+  if (p.action === 'retrap') {
+    // Traps Mastery (user 2026-12-07): click, then an effect card in hand — it becomes the trap under the permanent.
+    state.retrapMode = !state.retrapMode;
+    logUI(state.retrapMode ? '🪤 Traps Mastery: click an effect card in hand — it becomes the trap (the old card is discarded)' : 'trap swap cancelled', 'phase');
     renderDeck(); renderPerms();
   }
   if (p.action === 'cast') {
@@ -3524,6 +3576,8 @@ function connect() {
         if (typeof m.round === 'number') state.round = m.round;
         if (m.casting !== undefined) state.casting = m.casting || null;
         if (m.destroy !== undefined) state.destroy = m.destroy || null;
+        if (Array.isArray(m.relics)) state.relics = m.relics;   // City-Heart Relics near me (2026-12-07)
+        if (m.relic !== undefined) state.relic = m.relic || null;
         if (typeof m.lost_actions === 'number') { if (m.lost_actions > state.lostActions) logUI(`you lose ${m.lost_actions} action${m.lost_actions > 1 ? 's' : ''} — Empty Posture until it passes`, 'phase'); state.lostActions = m.lost_actions; }
         if (m.turn_end) { state.willDiscard.clear(); logUI(`turn end — hand refilled to ${state.hand.length}`, 'phase'); }
         // 2026-10-29 batch: what rides on the queued cast and what my permanents hold.
@@ -4062,7 +4116,10 @@ function banterStrip(e, text) {
     const x = document.createElement('button');
     x.type = 'button'; x.className = 'banter-x'; x.textContent = '✕'; x.title = 'mute the units’ banter (AI skirmish)';
     x.onclick = () => { localStorage.setItem('chaosd6.banter', 'off'); box.remove(); logUI('💬 banter muted (localStorage chaosd6.banter = off)', 'phase'); };
-    box.append(x, document.createElement('ol'));
+    const sp = document.createElement('button');   // 🔊 / 🔇 the spoken balloons (2026-12-07)
+    sp.type = 'button'; sp.className = 'banter-x banter-tts'; sp.textContent = ttsOn() ? '🔊' : '🔇'; sp.title = 'speak the balloons (edge-tts)';
+    sp.onclick = () => { const on = !ttsOn(); localStorage.setItem('chaosd6.tts', on ? '1' : '0'); sp.textContent = on ? '🔊' : '🔇'; if (!on) ttsAudio?.pause(); logUI(`🔊 spoken balloons ${on ? 'on' : 'off'}`, 'phase'); };
+    box.append(x, sp, document.createElement('ol'));
     document.body.appendChild(box);
   }
   // Pinned to the map's bottom-left corner (fixed: the map sits in a grid / fills the phone screen).
@@ -4317,6 +4374,13 @@ function queueSlot(key) {
   if (isEffect(card)) {
     const first = state.queuedEffect !== null ? state.hand[state.queuedEffect] : null;
     // Blessing held and clicked: this card goes under it (replaces the old one).
+    if (state.retrapMode) {
+      state.retrapMode = false;
+      if (card.takes_attach) { logUI('Traps Mastery cannot hold a Blessing / another trap layer', 'phase'); renderDeck(); renderPerms(); return; }
+      send({ kind: 'retrap', slot: key }); uilog('retrap', { detail: card.card_id });
+      logUI(`🪤 ${card.name} becomes the trap under Traps Mastery`, 'phase');
+      renderDeck(); renderPerms(); return;
+    }
     if (state.blessMode) {
       state.blessMode = false;
       if (card.takes_attach) { logUI('a Blessing cannot hold another Blessing / trap layer', 'phase'); renderDeck(); return; }
@@ -4646,7 +4710,7 @@ function wireInput() {
       hideObjectCard();
       const peek = document.getElementById('peek-popup');
       if (peek && !peek.hidden) { peek.hidden = true; return; }
-      if (state.blessMode || state.phylacteryMode) { state.blessMode = false; state.phylacteryMode = false; renderPerms(); renderRoster(); return; }
+      if (state.blessMode || state.phylacteryMode || state.retrapMode) { state.blessMode = false; state.phylacteryMode = false; state.retrapMode = false; renderPerms(); renderRoster(); return; }
       if (!document.getElementById('archive-popup')?.hidden) openArchive(false);
       else if (state.archiveMode) { state.archiveMode = false; renderDeck(); }
       return;

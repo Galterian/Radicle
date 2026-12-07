@@ -107,6 +107,10 @@ const CTX_OPS = {
   cast_elem_of: (c, [id]) => c.castElemOf(id),
   free_tiles_within: (c, [q, r, d]) => (c.freeTilesWithin ? [...c.freeTilesWithin(q, r, d)] : []),
   tile_tokens_at: (c, [q, r]) => (c.tileTokensAt ? [...c.tileTokensAt(q, r)] : []),
+  // 2026-12-07: a unit's stat (character) tokens {id, stat, elem, value} (Throw); free walkable hexes within d of (q, r)
+  // from the map seed — known or not (Teleportation ∀ 50 hexes ahead).
+  stat_tokens_of: (c, [id]) => (c.statTokensOf ? [...c.statTokensOf(id)] : []),
+  far_free_near: (c, [q, r, d]) => (c.farFreeNear ? [...c.farFreeNear(q, r, d)] : []),
   traps_at: (c, [q, r]) => (c.trapsAt ? [...c.trapsAt(q, r)] : []),
   obstacle_at: (c, [q, r]) => (c.obstacleAt ? c.obstacleAt(q, r) || null : null),
   library: (c) => (c.library ? [...c.library()] : []),

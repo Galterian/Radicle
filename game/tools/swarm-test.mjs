@@ -522,7 +522,9 @@ function startAgent(peerId, port, attempt = 0) {
         held.add(id);
       }
       if (R.resurrect && R.everyReviveRange) {
-        const dead = [...a.peers.values()].find(p => p.peer_id !== peerId && p.creature_id && (p.life ?? 1) <= 0 && Number.isInteger(p.tile_q) && dist(p) <= R.everyReviveRange);
+        // the raise takes the nearest fallen unit — so only when the nearest one is a creature 2+ hexes off (the ∀ reach)
+        const fallen = [...a.peers.values()].filter(p => p.peer_id !== peerId && (p.life ?? 1) <= 0 && Number.isInteger(p.tile_q)).sort((x, y) => dist(x) - dist(y));
+        const dead = fallen[0] && fallen[0].creature_id && dist(fallen[0]) >= 2 && dist(fallen[0]) <= R.everyReviveRange ? fallen[0] : null;
         if (pair && dead) { castPair(sIdx, dead.peer_id, `fallen ${dead.name || dead.creature_id} ${dist(dead)} hexes off`); return; }
         held.add(id);
       }

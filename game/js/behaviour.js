@@ -46,5 +46,6 @@ export function behaviourLine(b, n = 0) {
   const ph = b?.race?.speech?.phrases || [], em = b?.persona?.speech?.emoji || [];
   if (!ph.length) return '';
   const line = ph[((n % ph.length) + ph.length) % ph.length];
-  return /\p{Extended_Pictographic}/u.test(line) || !em.length ? line : `${line} ${em[((n % em.length) + em.length) % em.length]}`;
+  // explicit emoji ranges: the phone's nodejs-mobile has no \p{Extended_Pictographic} (SyntaxError at load, 2026-12-07)
+  return /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}]/u.test(line) || !em.length ? line : `${line} ${em[((n % em.length) + em.length) % em.length]}`;
 }

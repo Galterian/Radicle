@@ -39,6 +39,7 @@ export function mapWorld(st, tiles, sides, map = {}, opts = {}, sha) {
     castElemOf: () => 'elem_fire',
     threatElem: () => 'elem_fire',
     tileTokensAt: (q, r) => tokens.filter(t => t.q === q && t.r === r).map(strip),
+    statTokensOf: (id) => (map.stat?.[id] || []).map(t => ({ ...t })),   // 2026-12-07 Throw: a unit's stat (character) tokens
     trapsAt: (q, r) => traps.filter(t => t.q === q && t.r === r).map(strip),
     obstacleAt: (q, r) => { const o = obstacles.find(x => x.q === q && x.r === r); return o ? strip(o) : null; },
     freeTilesWithin: (q, r, d) => {
@@ -71,25 +72,24 @@ function targeted(id, sha) {
   const salts = ['fx', 'a1', 'b2', 'c3', 'd4', 'e5', 'f6', 'g7'];
 
   if (id === 'effect_throw') {
+    // 2026-12-07: the delta damage always; the target's best positive token (a bonus tile token on its tile, a stat token on
+    // it) onto my tile; ∀ all of them.
     const tk = (o) => ({ id: 'tk1', kind: 'bonus', elem: 'elem_fire', value: 3, owner: 'E', item: 'Sphere of Fire', q: 1, r: 0, ...o });
-    for (const s of salts) {
-      add(`pull ok/failed ${s}`, W(tiles, { tokens: [tk()] }), { ...c0, salt: s });
-      add(`pull high token ${s}`, W(tiles, { tokens: [tk({ value: 6 })] }), { ...c0, salt: s });
-      add(`pull roll fails (Matter 3) ${s}`, W(tiles, { tokens: [tk()] }, {}, { ...base, C: M(10, 10, 3, 10) }), { ...c0, salt: s });
-      add(`pull no item ${s}`, W(far, { tokens: [tk({ item: undefined, q: 1, r: -1, value: 1 })] }), { ...c0, salt: s, target: null });
+    const st = (o) => ({ id: 'st1', stat: 'world', elem: 'elem_air', value: 2, ...o });
+    for (const s of salts.slice(0, 3)) {
+      add(`one tile token ${s}`, W(tiles, { tokens: [tk()] }), { ...c0, salt: s });
+      add(`one stat token ${s}`, W(tiles, { stat: { E: [st()] } }), { ...c0, salt: s });
+      add(`∀ all tokens ${s}`, W(tiles, { tokens: [tk(), tk({ id: 'tk2', value: 1, item: undefined })], stat: { E: [st(), st({ id: 'st2', value: 5 })] } }), { ...c0, salt: s, every: true });
     }
-    add('token under ally ignored → smash', W(tiles, { tokens: [tk({ id: 'tk2', q: -1, r: 0, owner: 'A' })] }), c0);
-    add('own token ignored', W(tiles, { tokens: [tk({ owner: 'C' })] }), c0);
-    add('fire / shield tokens ignored', W(tiles, { tokens: [tk({ kind: 'fire' }), tk({ id: 'z', kind: 'shield' })] }), c0);
-    add('token on my own tile ignored', W(tiles, { tokens: [tk({ q: 0, r: 0 })] }), c0);
-    add('strongest element first', W(tiles, { tokens: [tk({ id: 'a', elem: 'elem_vitality', value: 1 }), tk({ id: 'b', elem: 'elem_concentration', value: 1, q: 0, r: -1 })] }), c0);
-    add('id tie-break', W(tiles, { tokens: [tk({ id: 'b', value: 1 }), tk({ id: 'a', value: 1, q: 1, r: -1 }), tk({ id: 'B', value: 1, q: 0, r: -1 })] }), c0);
-    add('no tileTokensAt → smash', W(tiles, { tokens: [tk()] }, { no: ['tileTokensAt'] }), c0);
-    add('no tokens → smash', W(tiles, {}), c0);
-    add('alone, no tokens → fizzled', W(far, {}), { ...c0, target: null });
-    add('alone, token pulled', W(far, { tokens: [tk({ q: 0, r: -1, value: 1 })] }), { ...c0, target: null });
-    add('aura ∀ + token', W(far, { tokens: [tk({ q: 0, r: -1, value: 1 })] }), { ...c0, aura: true });
-    add('dead ally tile not protected', W(tiles, { tokens: [tk({ q: -1, r: 0, value: 1 })] }, { life: { A: 0 } }), c0);
+    add('best token first (stat 5 beats tile 3)', W(tiles, { tokens: [tk()], stat: { E: [st({ value: 5 })] } }), c0);
+    add('value tie → id order', W(tiles, { tokens: [tk({ id: 'b' })], stat: { E: [st({ id: 'a', value: 3 })] } }), c0);
+    add('negative stat token ignored', W(tiles, { stat: { E: [st({ value: -2 })] } }), c0);
+    add('fire / shield tile tokens ignored', W(tiles, { tokens: [tk({ kind: 'fire' }), tk({ id: 'z', kind: 'shield' })] }), c0);
+    add('token on a neighbour tile ignored', W(tiles, { tokens: [tk({ q: 0, r: -1 })] }), c0);
+    add('no ctx queries → damage only', W(tiles, { tokens: [tk()], stat: { E: [st()] } }, { no: ['tileTokensAt', 'statTokensOf'] }), c0);
+    add('no tokens → damage only', W(tiles, {}), c0);
+    add('alone → fizzled', W(far, { tokens: [tk({ q: 5, r: 0 })] }), { ...c0, target: null });
+    add('aura + tokens', W(tiles, { tokens: [tk()], stat: { F: [st({ id: 'f1' })] } }, { perms: { C: ['effect_aura'] } }), c0);
     add('disabled air', W(tiles, { tokens: [tk()] }, { disabled: { C: ['elem_air'] } }), c0);
   }
   if (id === 'effect_metaphysics') {
@@ -277,10 +277,10 @@ export function e2cBranch(id, cast, o) {
   b.push(`status ${o.status}`);
   if (o.hits.length) b.push('damage');
   if (id === 'effect_throw') {
-    if (o.pulls.length) b.push('pull ok');
-    if (has('pull failed')) b.push('pull failed');
-    if (o.rolls.some(r => String(r.elem).startsWith('pull:') && !r.ok)) b.push('pull roll failed');
-    if (o.hits.length && !o.rolls.length) b.push('smash');
+    if (o.pulls.length === 1) b.push('one token');
+    if (o.pulls.length > 1) b.push('∀ all tokens');
+    if (o.pulls.some(p => p.from === 'stat')) b.push('a stat token');
+    if (o.hits.length && !o.pulls.length) b.push('damage only');
   }
   if (id === 'effect_metaphysics') {
     if (o.links.length === 1) b.push('squeeze one');
@@ -314,7 +314,7 @@ export function e2cBranch(id, cast, o) {
   return b;
 }
 export const E2C_BRANCHES = {
-  effect_throw: ['pull ok', 'pull failed', 'pull roll failed', 'smash', 'status done', 'status fizzled', 'status retry', 'status blocked'],
+  effect_throw: ['one token', '∀ all tokens', 'a stat token', 'damage only', 'damage', 'status done', 'status fizzled', 'status blocked'],
   effect_metaphysics: ['squeeze one', '∀ squeeze', 'no one to squeeze', 'damage', 'status done', 'status fizzled', 'status blocked'],
   effect_disruption: ['moved trap', 'dest refused', 'nothing to move', 'tile cast deals damage', 'damage', 'status done', 'status fizzled', 'status blocked'],
   effect_mind_blast: ['switch with the target', '∀ switch', 'still completes', 'self damage equal', 'status done', 'status fizzled', 'status casting', 'status retry', 'status blocked'],

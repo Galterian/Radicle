@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { loadGameModels, checkGameModels, compileCatalog, knownIds } from '../gamemodels.mjs';
 import { agendaGoal, questMet } from '../agenda.mjs';
-import { setVillageCatalog, villageOfCell, villagesNear, villageHexAt, villageFeatureAt, villageResidents, villageWanderers, nearestVillage, compass, isVillageWallAt, villageRep, standingOf, villageColour, MIN_APART, ORIGIN_MIN, ORIGIN_MAX } from '../js/villages.js';
+import { setVillageCatalog, villageOfCell, villagesNear, villageHexAt, villageFeatureAt, villageResidents, villageWanderers, nearestVillage, compass, isVillageWallAt, villageRep, standingOf, villageColour, villageWallRing, MIN_APART, ORIGIN_MIN, ORIGIN_MAX } from '../js/villages.js';
 import { assetFile } from '../asset-root.mjs';
 
 const dist = (a, b) => (Math.abs(a.q - b.q) + Math.abs(a.r - b.r) + Math.abs(a.q + a.r - b.q - b.r)) / 2;
@@ -467,6 +467,10 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   const outpost = Object.keys(m.village).find(id => m.village[id].size);
   if (outpost) planted(c => { c.village[outpost].raid = { max_party: 6 }; }, /a full village only/);
   assert.ok(Object.values(cat.villages).filter(t => !t.size).every(t => t.raid), 'every full village has its raid block');
+  // layout ~v4 (2026-12-07 "increase the city radius by 1"): a walled village's ring 5, disc 4, cleared 6; ~v3 keeps 4
+  const v4 = villageOfCell('grow0~v4', 0, 0), v3 = villageOfCell('grow0~v3', 0, 0);
+  assert.deepEqual([v4.wall?.radius, v4.radius, v4.clear_radius, v4.towers?.length, v3.wall?.radius, v3.radius], [5, 4, 6, 4, 4, 3], 'the ~v4 village is one hex bigger');
+  assert.deepEqual([villageWallRing(v4).hexes.length, villageWallRing(v4).hexes.filter(h => h.tower).length, villageWallRing(v3).hexes.length], [30, 4, 24], 'the ~v4 wall ring: 6 × 5 hexes');
   // R5 dens
   const seed = 'raidscan0~v2', v = villageOfCell(seed, 0, 0);
   assert.ok(D.DEN.test('Lair (Goblin)') && D.DEN.test('Harpy nest') && !D.DEN.test('Crypt'), 'den names');

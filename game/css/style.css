@@ -1331,6 +1331,8 @@ html.mobile .profile-panel .pp-order-name { min-height: 34px; }
 .profile-panel .pp-btn, .pp-titlebar .pp-btn { background: #1b2a44; color: #e8ecf1; border: 1px solid #2a3c5c; border-radius: 4px; padding: 3px 9px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; white-space: nowrap; }
 .profile-panel .pp-btn.pp-alt, .pp-titlebar .pp-btn.pp-alt { background: #1a2333; }
 .profile-panel .pp-check { font-size: 12px; margin-left: 8px; opacity: 0.85; white-space: nowrap; }
+.profile-panel .pp-check.pp-tts { display: block; margin-top: 3px; }   /* its own line, under "with other teams' proposals" */
+.profile-panel .pp-check.pp-tts .pp-select { max-width: 16em; }
 .profile-panel .pp-btn:hover:not([disabled]), .pp-titlebar .pp-btn:hover:not([disabled]) { border-color: #2a6ddf; background: #20335a; }
 .profile-panel .pp-btn[disabled], .pp-titlebar .pp-btn[disabled] { background: #141a24; color: #5a6a82; border-color: #1a2130; cursor: not-allowed; }
 .profile-panel .pp-btn.join-team-main { background: #1e3a26; border-color: #2f5c3a; }
@@ -1668,6 +1670,7 @@ html.mobile .slot.skill .card .fx-src::before { content: '⎇'; }
 #banter-strip b.foe { color: #ff9a9a; }
 #banter-strip .banter-x { position: absolute; top: 2px; right: 3px; pointer-events: auto; background: transparent; border: 0; color: #9fb0c8; cursor: pointer; font-size: 11px; padding: 0 3px; }
 #banter-strip.idle .banter-x { pointer-events: none; }
+#banter-strip .banter-tts { right: 20px; }   /* the spoken balloons' toggle, left of the mute (2026-12-07) */
 html.mobile #banter-strip { font-size: 11px; max-width: calc(100vw - var(--m-panel-w) - 24px); z-index: 22; }   /* over the deck bar (20), the hand never hides it */
 /* Phase C (2026-11-29): another hero's question — raid invite / trade offer (main.js parleyAsk) */
 #parley-asks { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column; gap: 6px; width: min(440px, 92vw); pointer-events: none; }

@@ -1,8 +1,9 @@
 // NPC minds (user 2026-12-06, "a real RPG"): what a hero can tell a village's people (true or a lie), what they make of
 // it, the contradictions between heroes, the GateKeeper's intel, the legend quizzes and "what would you do?" questions,
-// and each NPC's own profile (interests, goods, its question) — the 8B (chaosd6-llm-big) writes the profile and the
-// quiz from the GameModels behaviours (js/behaviour.js: the team's pattern + the NPC's personality); without it the
-// same come from the behaviour data itself. Pure except askJson (one HTTP call).
+// and each NPC's own profile (interests, goods, its question, its lines) — the 8B (chaosd6-llm-big, OCI) writes the
+// profile, the lines and MIND_QUIZZES quizzes ONCE, when the NPC is created (its peer, peer.mjs writeMyMind; user
+// 2026-12-07), from the GameModels behaviours (js/behaviour.js: the team's pattern + the NPC's personality); until it
+// has, the same come from the behaviour data itself. Pure except askJson (one HTTP call).
 //
 // Ledger records (a hero's world edits — every peer reads them, villageRep / diplomacyLedger sum them):
 //   vinf:<vid>:<subject>            { v, d, claim, lie: 0|1, ver: 0|1, turn }  I told village vid something (once per subject)
@@ -135,10 +136,11 @@ export function quizFallback(b, others, seedStr, otherWays = []) {
   return { questions: [q1, q2], by: 'rules' };
 }
 export const QUIZ_SYSTEM = 'You write short quizzes for NPCs of a fantasy hex-map game. Answer with JSON only. Plain words; one fitting emoji per question.';
-export function quizPrompt(b, { npc = 'the villager', team = 'the village' } = {}) {
+// `theme`: the legend this quiz tells (an NPC writes MIND_QUIZZES of them at its creation, each on another theme).
+export function quizPrompt(b, { npc = 'the villager', team = 'the village', theme = '' } = {}) {
   const R = b?.race || {}, P = b?.pattern || {}, S = b?.persona || {};
   return [`${npc} of ${team} shares a legend and tests a hero.`,
-    `The people: ${R.summary || ''} They value ${(R.values || []).join(', ')}; fear ${(R.fears || []).join(', ')}. Legend themes: ${(R.quiz_themes || []).join('; ')}.`,
+    `The people: ${R.summary || ''} They value ${(R.values || []).join(', ')}; fear ${(R.fears || []).join(', ')}. ${theme ? `The legend: ${theme}.` : `Legend themes: ${(R.quiz_themes || []).join('; ')}.`}`,
     `This village (${P.name || 'its way'}): ${P.summary || ''} Priorities: ${(P.priorities || []).join(', ')}.`,
     `The speaker (${S.name || 'a villager'}): ${S.summary || ''}`,
     'Write 2 questions, 4 answers each, exactly one right: (1) about a legend of these people — the answer follows from the facts above;',
@@ -157,7 +159,13 @@ export function parseQuiz(o) {
   return out.length === 2 ? { questions: out, by: '8B' } : null;
 }
 
-// ---- an NPC's own profile (8B, lazily, once per NPC) ----------------------------------------------------------------
+// ---- an NPC's own profile + its lines (8B, once, at the NPC's creation — user 2026-12-07) ----------------------------
+// The lines are what it says in the dialogues above, in its own voice (the % / the answers are added by the caller).
+export const MIND_LINES = ['eager', 'polite', 'doubt', 'thanks', 'quiz_start', 'quiz_win', 'quiz_lose', 'quiz_half'];
+export const DEFAULT_LINES = { eager: '😮 That is worth knowing!', polite: '🙂 Hm. Good to know.', doubt: '😒 You take me for a fool?', thanks: 'Thank you, traveller. 🙏',
+  quiz_start: 'Listen well, and tell me what you understood…', quiz_win: '🎉 You understand us!', quiz_lose: '😞 You know nothing of our ways.', quiz_half: '😐 Half of it…' };
+const LINE_ASKS = { eager: 'news it wanted to hear', polite: 'news it does not care much about', doubt: 'a lie it sees through', thanks: 'the hero has no more news',
+  quiz_start: 'it starts telling a legend', quiz_win: 'the hero understood both answers', quiz_lose: 'the hero got both wrong', quiz_half: 'one right, one wrong' };
 export const PROFILE_SYSTEM = 'You give NPCs of a fantasy hex-map game a personality. Answer with JSON only. Short plain phrases.';
 export function profilePrompt(b, { npc = 'a villager', role = '', team = '' } = {}) {
   const R = b?.race || {}, P = b?.pattern || {}, S = b?.persona || {};
@@ -165,25 +173,109 @@ export function profilePrompt(b, { npc = 'a villager', role = '', team = '' } = 
     `Its people: ${R.summary || ''} Speech: ${R.speech?.tone || ''} They trade ${(R.trade?.offers || []).join(', ')}; want ${(R.wants || []).join(', ')}.`,
     `Its village's way (${P.name || ''}): ${P.summary || ''} Goods it favours: ${(P.goods_bias || []).join(', ')}. Quirk: ${P.quirk || ''}`,
     `Its personality (${S.name || ''}): ${S.summary || ''} Traits: ${(S.traits || []).join(', ')}; asks about ${(S.asks || []).join(', ')}.`,
-    'Give: a greeting (under 90 characters, in its voice, one emoji), 3 interests, 3 goods it offers, and ONE question it asks heroes (under 80 characters).',
-    'JSON: {"greeting": "...", "interests": ["...","...","..."], "goods": ["...","...","..."], "ask": "..."}'].join('\n');
+    'Give: a greeting (under 90 characters, in its voice, one emoji), 3 interests, 3 goods it offers, ONE question it asks heroes (under 80 characters),',
+    `and its lines (each under 80 characters, in its voice, one emoji) for: ${MIND_LINES.map(k => `${k} = ${LINE_ASKS[k]}`).join('; ')}.`,
+    'and how its voice sounds: gender (male / female) and age (young / adult / old).',   // the text to speech voice (js/tts-voices.js voiceFor hint)
+    `JSON: {"greeting": "...", "interests": ["...","...","..."], "goods": ["...","...","..."], "ask": "...", "lines": {${MIND_LINES.map(k => `"${k}": "..."`).join(', ')}}, "voice": {"gender": "...", "age": "..."}}`].join('\n');
 }
-export const profileSchema = () => ({ type: 'object', additionalProperties: false, required: ['greeting', 'interests', 'goods', 'ask'], properties: {
+export const VOICE_GENDERS = ['male', 'female'], VOICE_AGES = ['young', 'adult', 'old'];
+export const profileSchema = () => ({ type: 'object', additionalProperties: false, required: ['greeting', 'interests', 'goods', 'ask', 'lines', 'voice'], properties: {
+  voice: { type: 'object', additionalProperties: false, required: ['gender', 'age'], properties: { gender: { type: 'string', enum: VOICE_GENDERS }, age: { type: 'string', enum: VOICE_AGES } } },
   greeting: { type: 'string', maxLength: 110 }, ask: { type: 'string', maxLength: 100 },
-  interests: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 50 } }, goods: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 50 } } } });
-export function parseProfile(o) {
+  interests: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 50 } }, goods: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 50 } },
+  lines: { type: 'object', additionalProperties: false, required: MIND_LINES, properties: Object.fromEntries(MIND_LINES.map(k => [k, { type: 'string', maxLength: 100 }])) } } });
+// A line missing or empty → the default one (an 8B profile without lines still counts).
+const parseLines = (o) => Object.fromEntries(MIND_LINES.map(k => [k, cleanText(o?.[k], 100) || DEFAULT_LINES[k]]));
+export function parseProfile(o, by = '8B') {
   const L = (x) => (Array.isArray(x) ? x : []).map(s => cleanText(s, 50)).filter(Boolean).slice(0, 3);
-  const p = { greeting: cleanText(o?.greeting, 110), ask: cleanText(o?.ask, 100), interests: L(o?.interests), goods: L(o?.goods), by: '8B' };
+  const p = { greeting: cleanText(o?.greeting, 110), ask: cleanText(o?.ask, 100), interests: L(o?.interests), goods: L(o?.goods), lines: parseLines(o?.lines), by: by === 'rules' ? 'rules' : '8B' };
+  // optional (2026-12-07): minds saved before the voice hint stay valid; a bad value is dropped, not the profile
+  const vg = VOICE_GENDERS.includes(o?.voice?.gender) ? o.voice.gender : null, va = VOICE_AGES.includes(o?.voice?.age) ? o.voice.age : null;
+  if (vg || va) p.voice = { ...(vg ? { gender: vg } : {}), ...(va ? { age: va } : {}) };
   return p.greeting && p.ask && p.interests.length === 3 && p.goods.length === 3 ? p : null;
 }
 export function profileFallback(b, n = 0) {
   const R = b?.race || {}, P = b?.pattern || {}, S = b?.persona || {};
   const ph = R.speech?.phrases || [], em = S.speech?.emoji || R.speech?.emoji || [];
   const g = pick(ph, n) || 'Well met.';
-  return { greeting: /\p{Extended_Pictographic}/u.test(g) || !em.length ? g : `${g} ${pick(em, n)}`,
+  // explicit emoji ranges, not \p{Extended_Pictographic}: the phone's nodejs-mobile rejects it at load (2026-12-07)
+  return { greeting: /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}]/u.test(g) || !em.length ? g : `${g} ${pick(em, n)}`,
     interests: [...new Set([...(S.asks || []), ...(R.wants || [])])].slice(0, 3),
     goods: [...new Set([...(P.goods_bias || []), ...(R.trade?.offers || [])])].slice(0, 3),
-    ask: `What do you know of ${pick([...(R.asks || []), ...(S.asks || [])], n) || 'the roads'}? ❓`, by: 'rules' };
+    ask: `What do you know of ${pick([...(R.asks || []), ...(S.asks || [])], n) || 'the roads'}? ❓`, lines: { ...DEFAULT_LINES }, by: 'rules' };
+}
+// ---- what the NPC tells (user 2026-12-07): 3 items in its voice, from what it really knows ----------------------------
+// `facts`: [{ text, hearsay }] — its village's dens / raids / neighbours, and what heroes told it (hearsay: maybe a lie).
+export const INFO_SYSTEM = 'You voice NPCs of a fantasy hex-map game. Answer with JSON only. Use ONLY the facts given; invent no places or names.';
+export function infoPrompt(b, { npc = 'a villager', team = 'the village', facts = [] } = {}) {
+  const R = b?.race || {}, S = b?.persona || {};
+  return [`${npc} of ${team} tells a hero what it has heard lately. Its people: ${R.speech?.tone || R.summary || ''} Its personality (${S.name || ''}): ${S.summary || ''}`,
+    'What it knows:', ...facts.map((f, i) => `${i + 1}. ${f.text}${f.hearsay ? ' (a traveller told us — maybe untrue)' : ''}`),
+    'Write 3 items, each under 120 characters, in its voice, one emoji each; each from one of the facts (say "they say" for a traveller\'s tale).',
+    'JSON: {"items": ["...", "...", "..."]}'].join('\n');
+}
+export const infoSchema = () => ({ type: 'object', additionalProperties: false, required: ['items'], properties: { items: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string', maxLength: 160 } } } });
+export function parseInfo(o) {
+  const items = (Array.isArray(o?.items) ? o.items : []).map(s => cleanText(s, 160)).filter(Boolean).slice(0, 3);
+  return items.length ? items : null;
+}
+// ---- its answers to the news heroes near it could tell (user 2026-12-07: heroes within MIND_NEAR share their facts) ----
+// facts: [{ subject, truth, lie }] (heroFacts texts) → per subject: truth (it is told the truth), believed (a lie it
+// believes), doubt (a lie it sees through).
+export const REACT_SYSTEM = 'You voice NPCs of a fantasy hex-map game. Answer with JSON only. Short replies in the NPC\'s voice.';
+export function reactPrompt(b, { npc = 'a villager', team = 'the village', facts = [] } = {}) {
+  const R = b?.race || {}, P = b?.pattern || {}, S = b?.persona || {};
+  return [`${npc} of ${team} hears news from a hero. Its people: ${R.speech?.tone || ''} Its village's way: ${P.summary || ''} Its personality (${S.name || ''}): ${S.summary || ''}`,
+    'For each piece of news give 3 replies (each under 90 characters, one emoji): "truth" = it hears this true news; "believed" = it believes the false version; "doubt" = it sees through the false version.',
+    ...facts.map(f => `- ${f.subject}: true: "${f.truth}"${f.lie ? ` | false: "${f.lie}"` : ''}`),
+    'JSON: {"reactions": [{"subject": "...", "truth": "...", "believed": "...", "doubt": "..."}]}'].join('\n');
+}
+export const reactSchema = (n = MIND_FACTS_BATCH) => ({ type: 'object', additionalProperties: false, required: ['reactions'], properties: { reactions: { type: 'array', minItems: 1, maxItems: n, items: {
+  type: 'object', additionalProperties: false, required: ['subject', 'truth', 'believed', 'doubt'],
+  properties: { subject: { type: 'string', maxLength: 80 }, truth: { type: 'string', maxLength: 120 }, believed: { type: 'string', maxLength: 120 }, doubt: { type: 'string', maxLength: 120 } } } } } });
+// only the asked subjects, all three replies present
+export function parseReactions(o, subjects) {
+  const want = new Set(subjects || []), out = {};
+  for (const r of Array.isArray(o?.reactions) ? o.reactions : []) {
+    const s = cleanText(r?.subject, 80), x = { truth: cleanText(r?.truth, 120), believed: cleanText(r?.believed, 120), doubt: cleanText(r?.doubt, 120) };
+    if (want.has(s) && x.truth && x.believed && x.doubt) out[s] = x;
+  }
+  return out;
+}
+// A quiz's id: a short hash of its words (the hero's vquiz edit carries it — the NPC sees it was completed, the hero
+// never gets it twice).
+export function quizId(q) {
+  let h = 2166136261;
+  for (const ch of (q?.questions || []).map(x => x.q).join('|')) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return `q${h.toString(36)}`;
+}
+// An NPC's whole mind (what its peer wrote and sends heroes): { v: 1, ver, profile, quizzes, info, reactions }.
+// Checked whole on every receipt (a bad profile → null; bad parts dropped).
+export const MIND_QUIZZES = 2;
+export const MIND_REGEN_TURNS = 200;   // a completed quiz / heard info is written anew 200 turns later, when the 8B is free
+export const MIND_NEAR = 15;           // heroes within 15 hexes share the news they could tell it
+export const MIND_FACTS_BATCH = 6, MIND_REACTIONS_MAX = 30;
+export function parseMind(o) {
+  const profile = o?.profile ? parseProfile(o.profile, o.profile.by) : null;
+  if (!profile) return null;
+  const quizzes = (Array.isArray(o.quizzes) ? o.quizzes : []).slice(0, 8).map(q => parseQuiz(q)).filter(Boolean).slice(0, MIND_QUIZZES).map(q => ({ ...q, id: quizId(q) }));
+  const info = parseInfo({ items: o.info }) || [];
+  const reactions = {};
+  for (const [s, r] of Object.entries(o.reactions && typeof o.reactions === 'object' ? o.reactions : {}).slice(0, MIND_REACTIONS_MAX)) Object.assign(reactions, parseReactions({ reactions: [{ subject: s, ...r }] }, [cleanText(s, 80)]));
+  return { v: 1, ver: Number.isInteger(o.ver) ? o.ver : 1, profile, quizzes, info, reactions };
+}
+
+// Is the 8B free (user 2026-12-07: "lazy and non intrusive … whenever the 8B is free")? llama-server's /slots: every
+// slot idle. A server without /slots (404 / 501) counts as free; no answer as busy.
+export async function slotsFree(cfg, { fetchImpl = globalThis.fetch, timeoutMs = 10_000 } = {}) {
+  if (!cfg?.url || typeof fetchImpl !== 'function') return false;
+  const url = `${cfg.url}/slots`;
+  try {
+    const r = await fetchImpl(url, { headers: authHeaders(cfg, 'GET', url, ''), signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) return r.status === 404 || r.status === 501;
+    const s = await r.json();
+    return Array.isArray(s) ? s.every(x => !x?.is_processing) : true;
+  } catch { return false; }
 }
 
 // ---- the call (llama-server / OCI gate, OpenAI-compatible) ----------------------------------------------------------

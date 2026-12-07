@@ -1,0 +1,251 @@
+// Voices for the text to speech (user 2026-12-07: "use the text to speech <language>", "based on the NPC personality",
+// "the NPC personality also includes the race and the unit type"). Pure, no imports: the browser (start-screen language
+// list), the desktop peer and the phone's nodejs-mobile (no Intl, no Unicode property escapes) load the same file.
+//   LOCALES          — every Edge neural voice by locale (generated 2026-12-07 from the live voices/list: 142 locales,
+//                      315 voices; tools/out/_tts_voices_gen.mjs). 'Name:G' = <locale>-<Name>Neural, G = M | F.
+//   ttsLanguages()   — [{code, name, voices}] for the language select, English (United States) first
+//   voicesFor(lang)  — [{name, gender, multilingual?}] — the language's own voices (the exact locale first, then the
+//                      other locales of the language), then the 8 Multilingual voices, which read any language's text
+//   voiceFor(who)    — {voice, rate, pitch, volume, gender}: one unit's voice, the same on every device (seeded by `key`)
+// bg / ja / … have 2 voices each: there the personality is heard in rate (%) and pitch (Hz), which tts.mjs ssml() takes.
+export const DEFAULT_LANG = 'en-US';
+export const LOCALES = {
+  'af-ZA': ['Afrikaans (South Africa)', 'Adri:F Willem:M'],
+  'am-ET': ['Amharic (Ethiopia)', 'Ameha:M Mekdes:F'],
+  'ar-AE': ['Arabic (United Arab Emirates)', 'Fatima:F Hamdan:M'],
+  'ar-BH': ['Arabic (Bahrain)', 'Ali:M Laila:F'],
+  'ar-DZ': ['Arabic (Algeria)', 'Amina:F Ismael:M'],
+  'ar-EG': ['Arabic (Egypt)', 'Salma:F Shakir:M'],
+  'ar-IQ': ['Arabic (Iraq)', 'Bassel:M Rana:F'],
+  'ar-JO': ['Arabic (Jordan)', 'Sana:F Taim:M'],
+  'ar-KW': ['Arabic (Kuwait)', 'Fahed:M Noura:F'],
+  'ar-LB': ['Arabic (Lebanon)', 'Layla:F Rami:M'],
+  'ar-LY': ['Arabic (Libya)', 'Iman:F Omar:M'],
+  'ar-MA': ['Arabic (Morocco)', 'Jamal:M Mouna:F'],
+  'ar-OM': ['Arabic (Oman)', 'Abdullah:M Aysha:F'],
+  'ar-QA': ['Arabic (Qatar)', 'Amal:F Moaz:M'],
+  'ar-SA': ['Arabic (Saudi Arabia)', 'Hamed:M Zariyah:F'],
+  'ar-SY': ['Arabic (Syria)', 'Amany:F Laith:M'],
+  'ar-TN': ['Arabic (Tunisia)', 'Hedi:M Reem:F'],
+  'ar-YE': ['Arabic (Yemen)', 'Maryam:F Saleh:M'],
+  'az-AZ': ['Azerbaijani (Azerbaijan)', 'Babek:M Banu:F'],
+  'bg-BG': ['Bulgarian (Bulgaria)', 'Borislav:M Kalina:F'],
+  'bn-BD': ['Bangla (Bangladesh)', 'Nabanita:F Pradeep:M'],
+  'bn-IN': ['Bangla (India)', 'Bashkar:M Tanishaa:F'],
+  'bs-BA': ['Bosnian (Bosnia and Herzegovina)', 'Vesna:F Goran:M'],
+  'ca-ES': ['Catalan', 'Enric:M Joana:F'],
+  'cs-CZ': ['Czech (Czech)', 'Antonin:M Vlasta:F'],
+  'cy-GB': ['Welsh (United Kingdom)', 'Aled:M Nia:F'],
+  'da-DK': ['Danish (Denmark)', 'Christel:F Jeppe:M'],
+  'de-AT': ['German (Austria)', 'Ingrid:F Jonas:M'],
+  'de-CH': ['German (Switzerland)', 'Jan:M Leni:F'],
+  'de-DE': ['German (Germany)', 'Tanja:F Christoph:M'],
+  'el-GR': ['Greek (Greece)', 'Athina:F Nestoras:M'],
+  'en-AU': ['English (Australia)', 'WilliamMultilingual:M Natasha:F'],
+  'en-CA': ['English (Canada)', 'Clara:F Liam:M'],
+  'en-GB': ['English (United Kingdom)', 'Libby:F Maisie:F Ryan:M Sonia:F Thomas:M'],
+  'en-HK': ['English (Hong Kong SAR)', 'Yan:F Sam:M'],
+  'en-IE': ['English (Ireland)', 'Connor:M Emily:F'],
+  'en-IN': ['English (India)', 'NeerjaExpressive:F Neerja:F Prabhat:M'],
+  'en-KE': ['English (Kenya)', 'Asilia:F Chilemba:M'],
+  'en-NG': ['English (Nigeria)', 'Abeo:M Ezinne:F'],
+  'en-NZ': ['English (New Zealand)', 'Mitchell:M Molly:F'],
+  'en-PH': ['English (Philippines)', 'James:M Rosa:F'],
+  'en-SG': ['English (Singapore)', 'Luna:F Wayne:M'],
+  'en-TZ': ['English (Tanzania)', 'Elimu:M Imani:F'],
+  'en-US': ['English (United States)', 'Ava:F Andrew:M Emma:F Brian:M Ana:F AndrewMultilingual:M Aria:F AvaMultilingual:F BrianMultilingual:M Christopher:M EmmaMultilingual:F Eric:M Guy:M Jenny:F Michelle:F Roger:M Steffan:M'],
+  'en-ZA': ['English (South Africa)', 'Leah:F Luke:M'],
+  'es-AR': ['Spanish (Argentina)', 'Elena:F Tomas:M'],
+  'es-BO': ['Spanish (Bolivia)', 'Marcelo:M Sofia:F'],
+  'es-CL': ['Spanish (Chile)', 'Catalina:F Lorenzo:M'],
+  'es-CO': ['Spanish (Colombia)', 'Gonzalo:M Salome:F'],
+  'es-CR': ['Spanish (Costa Rica)', 'Juan:M Maria:F'],
+  'es-CU': ['Spanish (Cuba)', 'Belkys:F Manuel:M'],
+  'es-DO': ['Spanish (Dominican Republic)', 'Emilio:M Ramona:F'],
+  'es-EC': ['Spanish (Ecuador)', 'Andrea:F Luis:M'],
+  'es-ES': ['Spanish (Spain)', 'Ximena:F Alvaro:M Elvira:F'],
+  'es-GQ': ['Spanish (Equatorial Guinea)', 'Javier:M Teresa:F'],
+  'es-GT': ['Spanish (Guatemala)', 'Andres:M Marta:F'],
+  'es-HN': ['Spanish (Honduras)', 'Carlos:M Karla:F'],
+  'es-MX': ['Spanish (Mexico)', 'Dalia:F Jorge:M'],
+  'es-NI': ['Spanish (Nicaragua)', 'Federico:M Yolanda:F'],
+  'es-PA': ['Spanish (Panama)', 'Margarita:F Roberto:M'],
+  'es-PE': ['Spanish (Peru)', 'Alex:M Camila:F'],
+  'es-PR': ['Spanish (Puerto Rico)', 'Karina:F Victor:M'],
+  'es-PY': ['Spanish (Paraguay)', 'Mario:M Tania:F'],
+  'es-SV': ['Spanish (El Salvador)', 'Lorena:F Rodrigo:M'],
+  'es-US': ['Spanish (United States)', 'Alonso:M Paloma:F'],
+  'es-UY': ['Spanish (Uruguay)', 'Mateo:M Valentina:F'],
+  'es-VE': ['Spanish (Venezuela)', 'Paola:F Sebastian:M'],
+  'et-EE': ['Estonian (Estonia)', 'Anu:F Kert:M'],
+  'fa-IR': ['Persian (Iran)', 'Dilara:F Farid:M'],
+  'fi-FI': ['Finnish (Finland)', 'Harri:M Noora:F'],
+  'fil-PH': ['Filipino (Philippines)', 'Angelo:M Blessica:F'],
+  'fr-BE': ['French (Belgium)', 'Charline:F Gerard:M'],
+  'fr-CA': ['French (Canada)', 'Thierry:M Antoine:M Jean:M Sylvie:F'],
+  'fr-CH': ['French (Switzerland)', 'Ariane:F Fabrice:M'],
+  'fr-FR': ['French (France)', 'Yvette:F Yves:M'],
+  'ga-IE': ['Irish (Ireland)', 'Colm:M Orla:F'],
+  'gl-ES': ['Galician', 'Roi:M Sabela:F'],
+  'gu-IN': ['Gujarati (India)', 'Dhwani:F Niranjan:M'],
+  'he-IL': ['Hebrew (Israel)', 'Avri:M Hila:F'],
+  'hi-IN': ['Hindi (India)', 'Madhur:M Swara:F'],
+  'hr-HR': ['Croatian (Croatia)', 'Gabrijela:F Srecko:M'],
+  'hu-HU': ['Hungarian (Hungary)', 'Noemi:F Tamas:M'],
+  'id-ID': ['Indonesian (Indonesia)', 'Ardi:M Gadis:F'],
+  'is-IS': ['Icelandic (Iceland)', 'Gudrun:F Gunnar:M'],
+  'it-IT': ['Italian (Italy)', 'GiuseppeMultilingual:M Diego:M Elsa:F Isabella:F'],
+  'iu-Cans-CA': ['Inuktitut (Syllabics, Canada)', 'Siqiniq:F Taqqiq:M'],
+  'iu-Latn-CA': ['Inuktitut (Latin, Canada)', 'Siqiniq:F Taqqiq:M'],
+  'ja-JP': ['Japanese (Japan)', 'Keita:M Nanami:F'],
+  'jv-ID': ['Javanese (Indonesia)', 'Dimas:M Siti:F'],
+  'ka-GE': ['Georgian (Georgia)', 'Eka:F Giorgi:M'],
+  'kk-KZ': ['Kazakh (Kazakhstan)', 'Aigul:F Daulet:M'],
+  'km-KH': ['Khmer (Cambodia)', 'Piseth:M Sreymom:F'],
+  'kn-IN': ['Kannada (India)', 'Gagan:M Sapna:F'],
+  'ko-KR': ['Korean (Korea)', 'HyunsuMultilingual:M InJoon:M SunHi:F'],
+  'lo-LA': ['Lao (Laos)', 'Chanthavong:M Keomany:F'],
+  'lt-LT': ['Lithuanian (Lithuania)', 'Leonas:M Ona:F'],
+  'lv-LV': ['Latvian (Latvia)', 'Everita:F Nils:M'],
+  'mk-MK': ['Macedonian (North Macedonia)', 'Aleksandar:M Marija:F'],
+  'ml-IN': ['Malayalam (India)', 'Midhun:M Sobhana:F'],
+  'mn-MN': ['Mongolian (Mongolia)', 'Bataa:M Yesui:F'],
+  'mr-IN': ['Marathi (India)', 'Aarohi:F Manohar:M'],
+  'ms-MY': ['Malay (Malaysia)', 'Osman:M Yasmin:F'],
+  'mt-MT': ['Maltese (Malta)', 'Grace:F Joseph:M'],
+  'my-MM': ['Burmese (Myanmar)', 'Nilar:F Thiha:M'],
+  'nb-NO': ['Norwegian (Bokmål Norway)', 'Finn:M Pernille:F'],
+  'ne-NP': ['Nepali (Nepal)', 'Hemkala:F Sagar:M'],
+  'nl-BE': ['Dutch (Belgium)', 'Arnaud:M Dena:F'],
+  'nl-NL': ['Dutch (Netherlands)', 'Colette:F Fenna:F Maarten:M'],
+  'pl-PL': ['Polish (Poland)', 'Marek:M Zofia:F'],
+  'ps-AF': ['Pashto (Afghanistan)', 'GulNawaz:M Latifa:F'],
+  'pt-BR': ['Portuguese (Brazil)', 'ThalitaMultilingual:F Antonio:M Francisca:F'],
+  'pt-PT': ['Portuguese (Portugal)', 'Duarte:M Raquel:F'],
+  'ro-RO': ['Romanian (Romania)', 'Alina:F Emil:M'],
+  'ru-RU': ['Russian (Russia)', 'Dmitry:M Svetlana:F'],
+  'si-LK': ['Sinhala (Sri Lanka)', 'Sameera:M Thilini:F'],
+  'sk-SK': ['Slovak (Slovakia)', 'Lukas:M Viktoria:F'],
+  'sl-SI': ['Slovenian (Slovenia)', 'Petra:F Rok:M'],
+  'so-SO': ['Somali (Somalia)', 'Muuse:M Ubax:F'],
+  'sq-AL': ['Albanian (Albania)', 'Anila:F Ilir:M'],
+  'sr-RS': ['Serbian (Serbia)', 'Nicholas:M Sophie:F'],
+  'su-ID': ['Sundanese (Indonesia)', 'Jajang:M Tuti:F'],
+  'sv-SE': ['Swedish (Sweden)', 'Mattias:M Sofie:F'],
+  'sw-KE': ['Swahili (Kenya)', 'Rafiki:M Zuri:F'],
+  'sw-TZ': ['Swahili (Tanzania)', 'Daudi:M Rehema:F'],
+  'ta-IN': ['Tamil (India)', 'Pallavi:F Valluvar:M'],
+  'ta-LK': ['Tamil (Sri Lanka)', 'Kumar:M Saranya:F'],
+  'ta-MY': ['Tamil (Malaysia)', 'Kani:F Surya:M'],
+  'ta-SG': ['Tamil (Singapore)', 'Anbu:M Venba:F'],
+  'te-IN': ['Telugu (India)', 'Mohan:M Shruti:F'],
+  'th-TH': ['Thai (Thailand)', 'Niwat:M Premwadee:F'],
+  'tr-TR': ['Turkish (Turkey)', 'Emel:F Ahmet:M'],
+  'uk-UA': ['Ukrainian (Ukraine)', 'Ostap:M Polina:F'],
+  'ur-IN': ['Urdu (India)', 'Gul:F Salman:M'],
+  'ur-PK': ['Urdu (Pakistan)', 'Asad:M Uzma:F'],
+  'uz-UZ': ['Uzbek (Uzbekistan)', 'Madina:F Sardor:M'],
+  'vi-VN': ['Vietnamese (Vietnam)', 'HoaiMy:F NamMinh:M'],
+  'zh-CN': ['Chinese (Mainland)', 'Xiaoxiao:F Xiaoyi:F Yunjian:M Yunxi:M Yunxia:M Yunyang:M'],
+  'zh-CN-liaoning': ['Chinese (Northeastern Mandarin)', 'Xiaobei:F'],
+  'zh-CN-shaanxi': ['Chinese (Zhongyuan Mandarin Shaanxi)', 'Xiaoni:F'],
+  'zh-HK': ['Chinese (Hong Kong SAR)', 'HiuGaai:F HiuMaan:F WanLung:M'],
+  'zh-TW': ['Chinese (Taiwan)', 'HsiaoChen:F YunJhe:M HsiaoYu:F'],
+  'zu-ZA': ['Zulu (South Africa)', 'Thando:F Themba:M'],
+};
+const MULTI = ['en-US-AndrewMultilingualNeural:M', 'en-US-BrianMultilingualNeural:M', 'en-AU-WilliamMultilingualNeural:M', 'it-IT-GiuseppeMultilingualNeural:M',
+  'ko-KR-HyunsuMultilingualNeural:M', 'en-US-AvaMultilingualNeural:F', 'en-US-EmmaMultilingualNeural:F', 'pt-BR-ThalitaMultilingualNeural:F']
+  .map(s => { const [name, g] = s.split(':'); return { name, gender: g === 'F' ? 'female' : 'male', multilingual: true }; });
+
+const voicesOf = (loc) => (LOCALES[loc]?.[1] || '').split(' ').filter(Boolean)
+  .map(s => { const [n, g] = s.split(':'); return { name: `${loc}-${n}Neural`, gender: g === 'F' ? 'female' : 'male', ...(/Multilingual$/.test(n) ? { multilingual: true } : {}) }; });
+// 'bg', 'bg-BG', 'bg_bg' → the locale we have ('bg-BG'), else DEFAULT_LANG
+export function normLang(lang) {
+  const s = String(lang || '').replace('_', '-');
+  if (LOCALES[s]) return s;
+  const exact = Object.keys(LOCALES).find(l => l.toLowerCase() === s.toLowerCase());
+  if (exact) return exact;
+  const base = s.split('-')[0].toLowerCase();
+  const pref = { en: 'en-US', es: 'es-ES', pt: 'pt-BR', zh: 'zh-CN', fr: 'fr-FR', de: 'de-DE', ar: 'ar-SA' }[base];
+  return pref || Object.keys(LOCALES).find(l => l.split('-')[0] === base) || DEFAULT_LANG;
+}
+export const langBase = (lang) => normLang(lang).split('-')[0];
+// plain code-unit order (no localeCompare: the phone's Node has no ICU, and the list must read the same everywhere)
+export function ttsLanguages() {
+  return Object.entries(LOCALES).map(([code, [name, v]]) => ({ code, name, voices: v.split(' ').length }))
+    .sort((a, b) => (b.code === DEFAULT_LANG) - (a.code === DEFAULT_LANG) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+export function voicesFor(lang) {
+  const loc = normLang(lang), base = loc.split('-')[0];
+  const own = [...voicesOf(loc), ...Object.keys(LOCALES).filter(l => l !== loc && l.split('-')[0] === base).flatMap(voicesOf)];
+  const seen = new Set(own.map(v => v.name));
+  return [...own, ...MULTI.filter(v => !seen.has(v.name))];
+}
+
+// ---- one unit's voice ------------------------------------------------------------------------------------------
+const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h >>> 0; };
+const roll = (key, salt, n) => fnv(`${key}:${salt}`) % n;
+const FEMALE = /\b(queen|princess|priestess|sorceress|enchantress|witch|huntress|matron|maiden|lady|mistress|siren|banshee|harpy|dryad|nymph|valkyrie|amazon|medusa|gorgon|succubus|nun|abbess|mother|sister|daughter|wife|widow|countess|duchess|empress|goddess|seeress|oracle)\b/i;
+const MALE = /\b(king|prince|lord|priest|monk|wizard|warlock|sorcerer|father|brother|son|duke|count|baron|emperor|god|master|chieftain|khan)\b/i;
+const BEAST = /\b(dog|wolf|hound|bear|boar|beast|golem|dragon|drake|wyrm|wyvern|serpent|spider|rat|bat|troll|ogre|giant|behemoth|basilisk|hydra|minotaur|gargoyle|elemental|horror|abomination|colossus|titan)\b/i;
+// sneaky (rogues, assassins, stalkers, spiders) → slower, lower, quieter; user 2026-12-07 "the sneaky rogue intimidating voice"
+const SNEAKY = /(assassin|stalker|shadow|spider|rogue|thief|cutpurse|spy|fence|blackguard|cultist|witch|night|shade)/i;
+// child voices only for the small / young (en-US Ana, en-GB Maisie are children)
+const CHILD = new Set(['en-US-AnaNeural', 'en-GB-MaisieNeural']);
+const SMALL = /\b(imp|sprite|pixie|faerie|fairy|gnome|goblin|kobold|halfling|child|boy|girl|squire|apprentice|runner)\b/i;
+// race → [pitch Hz, rate %, the English accents it prefers]
+const RACE = {
+  race_barbarians: [-8, 4, ['en-AU', 'en-NZ', 'en-GB']], race_dwarves: [-10, -2, ['en-GB', 'en-IE']], race_dark_dwarves: [-12, -4, ['en-GB', 'en-IE']],
+  race_minotaurs: [-16, -8, ['en-US', 'en-ZA']], race_orcs: [-12, 2, ['en-ZA', 'en-AU']], race_daemons: [-14, -10, ['en-GB']],
+  race_undead: [-12, -14, ['en-GB']], race_plaguelords: [-10, -12, ['en-GB', 'en-IE']], race_ssrathi: [-4, -10, ['en-IN', 'en-GB']],
+  race_swarm: [10, 12, ['en-US']], race_fey: [12, 8, ['en-IE', 'en-GB']], race_wood_elves: [5, -4, ['en-IE', 'en-GB']],
+  race_high_elves: [4, -6, ['en-GB']], race_dark_elves: [0, -4, ['en-GB']], race_empire: [0, 0, ['en-GB', 'en-US']], race_knights: [-2, -2, ['en-GB']],
+};
+// unit role (GameModels npcs[].role) → [pitch Hz, rate %]
+const ROLE = {
+  guard: [-3, -4], fighter: [-3, 0], mercenary: [-2, 2], ambusher: [-3, -6, -15], trap_seeker: [0, 4, -5], wanderer: [0, 4], trader: [2, 8], diplomat: [1, 4],
+  storyteller: [0, -8], wizard: [-1, -8], healer: [2, -6], quest_giver: [0, -4], smith: [-4, -2], builder: [-3, 2], engineer: [-1, 4],
+  dragon: [-25, -15], siege: [-10, -10], villager: [0, 0],
+};
+const TEMPER = { calm: [-1, -6], volatile: [2, 10], touchy: [3, 4] };   // GameModels personas[].temper
+// [re, pitch Hz, rate %, volume %]
+const TRAIT = [[/cold|grim|stern|dour|menacing|ruthless|sadistic|cruel/, -4, -6, -5], [/cheer|jovial|playful|merry|witty|bubbly/, 4, 5, 0], [/patient|wise|serene|gentle/, 0, -4, 0],
+  [/nervous|anxious|eager|restless|greedy/, 2, 6, 0], [/proud|boastful|domineer|arrogant/, -2, -2, 5], [/cunning|sly|sneak|shrewd|scheming|devious|secretive|treacher|disloyal/, -3, -6, -15]];
+const clamp = (x, a, b) => Math.max(a, Math.min(b, Math.round(x)));
+/**
+ * who = { key, lang, race, role, name, persona: {temper, traits[]}, life, hint: {gender, age, pitch, rate} }
+ *  key   — stable per unit (dimension seed + home label): the same unit sounds the same on every device
+ *  hint  — the unit's saved 8B personality voice (npc-mind profile `voice`), when there is one: its gender / age win
+ */
+export function voiceFor(who = {}) {
+  const key = String(who.key || who.name || 'unit'), lang = normLang(who.lang), name = String(who.name || '');
+  const role = String(who.role || ''), race = RACE[who.race] || [0, 0, []], h = who.hint || {};
+  const beast = role === 'dragon' || BEAST.test(name), small = SMALL.test(name);
+  const gender = h.gender === 'female' || h.gender === 'male' ? h.gender
+    : FEMALE.test(name) ? 'female' : MALE.test(name) || beast ? 'male' : roll(key, 'g', 2) ? 'female' : 'male';
+  let pitch = race[0], rate = race[1], volume = 0;
+  const r = ROLE[role]; if (r) { pitch += r[0]; rate += r[1]; volume += r[2] || 0; }
+  if (SNEAKY.test(name)) { pitch -= 3; rate -= 6; volume -= 15; }
+  const t = TEMPER[who.persona?.temper]; if (t) { pitch += t[0]; rate += t[1]; }
+  const traits = (who.persona?.traits || []).join(' ').toLowerCase();
+  for (const [re, p, q, vol] of TRAIT) if (re.test(traits)) { pitch += p; rate += q; volume += vol; }
+  if (beast || Number(who.life) >= 10) { pitch -= 8; rate -= 6; }
+  if (small) { pitch += 10; rate += 6; }
+  if (h.age === 'old') { pitch -= 5; rate -= 10; } else if (h.age === 'young') { pitch += 5; rate += 5; }
+  if (Number.isFinite(h.pitch)) pitch += h.pitch;
+  if (Number.isFinite(h.rate)) rate += h.rate;
+  pitch += roll(key, 'p', 9) - 4; rate += roll(key, 'r', 9) - 4;   // two units with the same personality still differ a little
+  // English: the race's accents first. Other languages: the language's own voices (a native accent beats variety —
+  // bg / ja then differ by rate and pitch); a multilingual voice only when the language has none of that gender.
+  let pool = voicesFor(lang).filter(v => v.gender === gender && (small || h.age === 'young' || !CHILD.has(v.name)));
+  if (langBase(lang) === 'en') {
+    const acc = pool.filter(v => race[2].some(l => v.name.startsWith(`${l}-`)));
+    if (acc.length) pool = acc;
+  } else {
+    const exact = pool.filter(v => v.name.startsWith(`${lang}-`)), own = pool.filter(v => !v.multilingual && v.name.startsWith(`${langBase(lang)}-`));
+    if (exact.length) pool = exact; else if (own.length) pool = own;   // Spanish (Spain) sounds Spanish, not Colombian
+  }
+  if (!pool.length) pool = voicesFor(lang);
+  const v = pool[roll(key, `v:${lang}`, pool.length)];
+  return { voice: v.name, rate: clamp(rate, -35, 35), pitch: clamp(pitch, -35, 35), volume: clamp(volume, -25, 10), gender };
+}

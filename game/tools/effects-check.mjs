@@ -163,6 +163,11 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   const stats = { C: M(15, 10, 10, 10), E: M(8, 10, 10, 10), F: M(8, 10, 10, 10), A: M(8, 10, 10, 10) };
   const far = { C: { q: 0, r: 0 }, E: { q: 5, r: 0 }, F: { q: 0, r: 5 }, A: { q: -1, r: 0 } };
   eq('turn life heals when alone', resolveEffect(world(stats, far, sides), { actor: 'C', effect_id: 'effect_turn_life', elements: ['elem_vitality', 'elem_harmony'], salt: 'x', target: null, is_instant: true }).heals, [{ on: 'C', amount: 2 }]);
+  // ∀ (user 2026-12-07): the alt heal goes to me and every ally within 1 — A at (-1,0) is, F (an enemy) is not.
+  const tl = { actor: 'C', effect_id: 'effect_turn_life', elements: ['elem_vitality', 'elem_harmony'], salt: 'x', target: null, is_instant: true, every: true };
+  eq('turn life ∀ alone: me + the adjacent ally', resolveEffect(world(stats, far, sides), tl).heals, [{ on: 'C', amount: 2 }, { on: 'A', amount: 2 }]);
+  eq('turn life ∀ pointed at the ally: the same two heals', resolveEffect(world(stats, far, sides), { ...tl, target: { kind: 'character', ref: 'A' } }).heals, [{ on: 'C', amount: 2 }, { on: 'A', amount: 2 }]);
+  eq('turn life ∀ with an enemy in reach still damages', resolveEffect(world(stats, tiles, sides), { ...tl, target: { kind: 'character', ref: 'E' } }).heals.length, 0);
 }
 // Summoning (user spec): stat buy — each Souls emission banks my World stat (12); a creature of Σ30
 // needs 3 emissions: casting, casting, done with the permanent (power fixed at 6 on the peer side).
@@ -288,12 +293,14 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   eq('traps mastery without an attachment fizzles', resolveEffect(w, { ...tm, attach: null }).status, 'fizzled');
   const sb = { actor: 'C', effect_id: 'effect_space_bending', elements: ['elem_space'], salt: 'b', target: null, is_instant: false, attach: { effect_id: 'effect_lightning', elements: ['elem_fire', 'elem_air'], card_id: 'card-l' } };
   const sbo = resolveEffect(wa, sb);
-  eq('space bending alone lays the attached card as an enter trap on a free tile within 10', [sbo.status, sbo.traps.length, sbo.traps[0]?.trigger, [3, 4, 5].includes(sbo.traps[0]?.q)], ['done', 1, 'enter', true]);
+  eq('space bending alone fizzles — no alt trap since 2026-12-07', [sbo.status, sbo.traps.length], ['fizzled', 0]);
   eq('space bending with an enemy in reach damages + locks, no trap', [resolveEffect(w, { ...sb, target: { kind: 'character', ref: 'E' } }).traps.length, resolveEffect(w, { ...sb, target: { kind: 'character', ref: 'E' } }).locks.length], [0, 1]);
-  // User ruling 2026-10-30: with a Library the alt trap is a RANDOM library card (library: true, no card_id), not the attached one.
-  const wl = world(stats, alone, sides); wl.freeTilesWithin = w.freeTilesWithin; wl.library = () => [{ effect_id: 'effect_fireball', elements: ['elem_fire', 'elem_fire'] }, { effect_id: 'effect_drain', elements: ['elem_souls', 'elem_harmony'] }];
-  const sbl = resolveEffect(wl, sb);
-  eq('space bending alone with a Library lays a random library card (library: true, no card id)', [sbl.status, sbl.traps.length, sbl.traps[0]?.library, sbl.traps[0]?.card_id, ['effect_fireball', 'effect_drain'].includes(sbl.traps[0]?.effect_id)], ['done', 1, true, null, true]);
+  // ∀ (2026-12-07): 2 locks; the teleport building is the peer's (resolver), not the effect's outcome
+  eq('space bending ∀ on E: 2 locks, no trap', [resolveEffect(w, { ...sb, every: true, target: { kind: 'character', ref: 'E' } }).locks.map(l => l.n), resolveEffect(w, { ...sb, every: true, target: { kind: 'character', ref: 'E' } }).traps.length], [[2], 0]);
+  // Traps Mastery ∀ (2026-12-07): 2 more enter traps of the attached effect on free tiles within 2 (no card of their own)
+  const tmx = resolveEffect(w, { ...tm, every: true });
+  eq('traps mastery ∀: the held trap + 2 enter traps nearby, no card', [tmx.traps.length, tmx.traps.slice(1).map(t => [t.effect_id, t.trigger, t.card_id, t.holder]), tmx.traps.slice(1).every(t => t.q || t.r),tmx.traps[1].q !== tmx.traps[2].q || tmx.traps[1].r !== tmx.traps[2].r],
+    [3, [['effect_fireball', 'enter', null, 'effect_traps_mastery'], ['effect_fireball', 'enter', null, 'effect_traps_mastery']], true, true]);
   // Trap damage: power 20 per element vs the victim's stat, /10. Water+Vitality vs Matter 8 / Vitality 10 → 12 + 10 = 22 → 2.
   eq('trap damage 20/20 vs 8/10 → 22', trapDamageSum(['elem_water', 'elem_vitality'], el => ({ elem_water: 8, elem_vitality: 10 })[el]), 22);
 }
@@ -310,6 +317,13 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   eq('teleport on equal life sends me', resolveEffect(we, tp).moves[0].who, 'C');
   const noT = resolveEffect(we, { ...tp, target: null });
   eq('teleport without a tile picks a random free tile within 10', [noT.status, [3, 4].includes(noT.moves[0]?.q)], ['done', true]);
+  // ∀ (user 2026-12-07): 50 hexes along my facing — the free walkable hex nearest that point (farFreeNear, known or not)
+  const wf = world(stats, tiles, sides, { life: { C: 4, A: 4 } }); wf.farFreeNear = (q, r) => [{ q: q + 1, r }, { q, r }, { q: q - 1, r: r + 1 }];
+  eq('teleport ∀ jumps 50 hexes along my facing', resolveEffect(wf, { ...tp, every: true, facing: { dq: 0, dr: 1 } }).moves, [{ who: 'C', q: 0, r: 50, reason: 'teleported' }]);
+  eq('teleport ∀ without a facing goes east', resolveEffect(wf, { ...tp, every: true }).moves[0], { who: 'C', q: 50, r: 0, reason: 'teleported' });
+  eq('teleport ∀ sends the weaker adjacent ally', resolveEffect(world(stats, tiles, sides, { life: { C: 4, A: 2 } }), { ...tp, every: true }).status, 'fizzled');
+  const wfa = world(stats, tiles, sides, { life: { C: 4, A: 2 } }); wfa.farFreeNear = wf.farFreeNear;
+  eq('teleport ∀ moves the weaker adjacent ally 50 ahead', resolveEffect(wfa, { ...tp, every: true, facing: { dq: -1, dr: 0 } }).moves, [{ who: 'A', q: -50, r: 0, reason: 'teleported' }]);
   eq('teleport to a tile beyond 10 falls back to a random tile', resolveEffect(we, { ...tp, target: { kind: 'tile', ref: { q: 30, r: 0 } } }).moves[0].q <= 4, true);
 }
 
@@ -360,9 +374,14 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   w.tileTokensAt = (q, r) => (q === 1 && r === 0) ? [{ id: 'tk1', kind: 'bonus', elem: 'elem_fire', value: 3, owner: 'E', item: 'Sphere of Fire' }] : [];
   const th = { actor: 'C', effect_id: 'effect_throw', elements: ['elem_air'], salt: 'th', target: { kind: 'character', ref: 'E' }, is_instant: false };
   const po = resolveEffect(w, th);
-  eq('force pull: Matter 30 pulls the Fire(3) token under E onto my tile, no damage', [po.status, po.hits.length, po.pulls.map(p => [p.token_id, p.owner, p.q, p.r])], ['done', 0, [['tk1', 'E', 0, 0]]]);
+  eq('throw (2026-12-07): damage + the Fire(3) token under E onto my tile', [po.status, po.hits.length, po.pulls.map(p => [p.token_id, p.owner, p.from, p.q, p.r])], ['done', 1, [['tk1', 'E', 'tile', 0, 0]]]);
+  // E also carries stat (character) tokens: the best one goes first; ∀ takes everything positive
+  w.statTokensOf = (id) => id === 'E' ? [{ id: 'st1', stat: 'world', elem: 'elem_air', value: 5 }, { id: 'st2', stat: 'will', elem: 'elem_souls', value: -2 }] : [];
+  eq('throw takes the best token — the Air(5) character token', resolveEffect(w, th).pulls.map(p => [p.token_id, p.from, p.elem, p.value]), [['st1', 'stat', 'elem_air', 5]]);
+  eq('throw ∀ takes every positive token of E', resolveEffect(w, { ...th, every: true }).pulls.map(p => p.token_id), ['st1', 'tk1']);
+  w.statTokensOf = () => [];
   w.tileTokensAt = (q, r) => (q === -1 && r === 0) ? [{ id: 'tk2', kind: 'bonus', elem: 'elem_fire', value: 3, owner: 'A' }] : [];
-  eq('force pull ignores a token under an ally → Smash damage instead', [resolveEffect(w, th).pulls.length, resolveEffect(w, th).hits.length], [0, 1]);
+  eq('throw ignores a token that is not on the target → damage only', [resolveEffect(w, th).pulls.length, resolveEffect(w, th).hits.length], [0, 1]);
   const ar = { actor: 'C', effect_id: 'effect_artifice', elements: ['elem_earth'], salt: 'ar', target: { kind: 'tile', ref: { q: 0, r: -1 } }, is_instant: false, elem: 'elem_fire' };
   const ao = resolveEffect(w, ar);
   eq('artifice with a neighbour tile puts a Fire bonus token there and no holding token', [ao.tokens.map(t => [t.kind, t.elem, t.q, t.r]), ao.statTokens.length], [[['bonus', 'elem_fire', 0, -1]], 0]);

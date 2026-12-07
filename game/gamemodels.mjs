@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { compileAgenda, varsOf, CONTEXT_ROOTS, GOALS, questMet } from './agenda.mjs';
+import { compileAgenda, expandConds, varsOf, CONTEXT_ROOTS, GOALS, questMet } from './agenda.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Default checkout locations relative to the Code repo root: a true sibling, or /home/galt/repo_radicle_clone2/chaosD6
@@ -68,7 +68,38 @@ export const npcHasRole = (n, role) => !!n && (n.role === role || (Array.isArray
 export const SIEGE_KINDS = { catapult: { min: 2, max: 4 }, ballista: { min: 1, max: 3 }, ram: { min: 1, max: 1 } };
 // unit.tags the engine reads: flying (passes over walls and scenery, lands on open ground)
 export const UNIT_TAGS = ['flying'];
-export const BUILDING_ROLES = ['centre', 'keep', 'producer', 'temple', 'shop', 'lore', 'house', 'tower', 'ministry'];   // ministry: the Ministry of Foreign Affairs (2026-11-25)
+export const BUILDING_ROLES = ['centre', 'keep', 'producer', 'temple', 'shop', 'lore', 'house', 'tower', 'ministry', 'city_heart_relic'];   // city_heart_relic (2026-12-07): one per full village, next to the centre   // ministry: the Ministry of Foreign Affairs (2026-11-25)
+// City-Heart Relics (user 2026-12-07): a full village's relic stands next to its centre ("near_city_center", within
+// RELIC_NEAR of [0,0]); its `relic` block holds a charge pool (max_capacity, current, cost_per_use, cooldown_turns,
+// regen_delay_turns, regen_amount), a zone (radius, activation_skill, min_reputation) and JsonLogic:
+//   logic.can_activate — may a hero fire it now?         over { relic, zone, hero, turn }
+//   logic.auto         — does the village fire it itself? over { relic, zone, village, turn }
+//   logic.regen        — does the pool get regen_amount back now? over { relic, turn }
+//   logic.ally / logic.foe — is this unit hit as an ally / a foe? over { unit, zone } (per unit in the zone)
+// and ops[] (what one activation does, in order). Every stat change is a PERMANENT token (user 2026-12-07: "+6 as permanent
+// token bonus … −6 as permanent token penalty to enemies"): allies +RELIC_TOKEN, foes −RELIC_TOKEN, never more on a stat
+// (the cap). Locks (limit / vision / night) last RELIC_LOCK_TURNS. The engine (later) runs these; `{"cond": name}` reads
+// the agenda library's conditions. `bank` stays the stat-buy break threshold: the element's stat (RELIC_ELEM_STAT).
+export const RELIC_NEAR = 3, RELIC_TOKEN = 6, RELIC_LOCK_TURNS = 3;
+export const RELIC_ROOTS = ['relic', 'zone', 'hero', 'village', 'unit', 'target', 'turn'];
+export const RELIC_ELEM_STAT = { elem_vitality: 'vitality', elem_souls: 'world', elem_time: 'world', elem_space: 'world', elem_air: 'matter', elem_water: 'matter', elem_earth: 'matter', elem_fire: 'matter', elem_concentration: 'will', elem_harmony: 'will' };   // = data/elements.json (tools/relic-check.mjs keeps them equal)
+export const RELIC_CHARGE_KEYS = { max_capacity: [1, 100], current: [0, 100], cost_per_use: [1, 100], cooldown_turns: [0, 200], regen_delay_turns: [1, 500], regen_amount: [1, 100] };
+export const RELIC_OPS = {
+  token: ['to', 'stat', 'value'],       // a permanent stat token: stat one of STATS or "random" (seeded per unit); until: destroyed (default) | next_attack; vs: JsonLogic over { target } (only against those)
+  rider: ['to', 'kind'],                // a permanent rule token: kind on_kill_heal (value HP) | reflect (value: share 0..1, never reflected again) | attack_wins_ties
+  summon: ['count', 'turns'],           // npc (a GameModels npc id) or unit { name, wbc3, stats, life }, near relic | zone, for `turns`
+  heal: ['to', 'value'],                // HP back
+  cleanse: ['to'],                      // every penalty token, lock and burn of the unit goes
+  cast: ['to', 'effect'],               // an effect lands on each unit (every: ∀; permanent: kept until destroyed)
+  bolt: ['to', 'effect'],               // the effect on ONE foe the activator chooses (to: chosen_foe); later ops with to "target" hit it
+  banish: ['to', 'range'],              // thrown `range` hexes from the relic onto a free hex (seeded); a cast in progress is interrupted (Rule 19)
+  walls: ['quadrants', 'radius'],       // `quadrants` quarter-circle walls, each at a seeded radius in [min, max], `gap` hexes open in each
+  limit: ['to', 'card', 'max'],         // at most `max` cards of kind EM | EP per turn for RELIC_LOCK_TURNS
+  vision: ['to', 'radius'],             // sight radius for RELIC_LOCK_TURNS
+  night: [],                            // the zone is Night for RELIC_LOCK_TURNS
+};
+export const RELIC_TO = ['allies', 'foes', 'target', 'chosen_foe'];
+export const RELIC_RIDERS = ['on_kill_heal', 'reflect', 'attack_wins_ties'];
 // What a hired builder's building does (npc.builds[].power → js/building-bonus.js, for a hero standing on it).
 export const BUILD_POWERS = ['stance', 'mend', 'draw', 'explore'];
 export const STATS = ['vitality', 'world', 'matter', 'will'];
@@ -160,6 +191,8 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if (!m.race[b.race]) e(id, `unknown race ${b.race}`);
     if (!BUILDING_ROLES.includes(b.role)) e(id, `role "${b.role}" not in ${BUILDING_ROLES.join('|')}`);
     if (!STATS.includes(b.bank?.stat) || !Number.isInteger(b.bank?.value) || b.bank.value < 1) e(id, 'bank { stat, value ≥ 1 } needed (stat-buy threshold, like the Citadel)');
+    if ((b.role === 'city_heart_relic') !== (b.relic !== undefined)) e(id, 'relic: exactly a city_heart_relic has one');
+    if (b.relic) relicCheck(id, b, e, known, lib);
     if (b.produces) {
       if (!m.npc[b.produces.npc]) e(id, `produces unknown npc ${b.produces.npc}`);
       if (!Number.isInteger(b.produces.every_turns) || b.produces.every_turns < 5) e(id, 'produces.every_turns must be an integer ≥ 5');
@@ -317,6 +350,9 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     }
     if ((v.layout || []).filter(l => m.building[l.building]?.role === 'centre').length !== 1) e(id, 'exactly one centre building (the relationship building)');
     if (!(v.layout || []).some(l => String(l.at) === '0,0' && m.building[l.building]?.role === 'centre')) e(id, 'the centre building stands at [0,0]');
+    const relics = (v.layout || []).filter(l => m.building[l.building]?.role === 'city_heart_relic');   // 2026-12-07
+    if (relics.length !== (v.size ? 0 : 1)) e(id, v.size ? 'an outpost has no City-Heart Relic' : 'a full village has exactly one City-Heart Relic');
+    for (const l of relics) if (dist(l.at) > RELIC_NEAR) e(id, `layout: the relic ${l.building} at ${l.at} — within ${RELIC_NEAR} of the centre (near_city_center)`);
     // the wall ring: between the buildings and the cleared edge, its gate a corner hex (on an axis), sprites on disk
     const w = v.wall, cr = v.clear_radius ?? v.radius + 3;
     if (w) {
@@ -427,6 +463,76 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
   return err;
 }
 
+// A City-Heart Relic's `relic` block (2026-12-07) — every problem through e(id, msg).
+function relicCheck(id, b, e, known, lib) {
+  const R = b.relic, conds = lib?.conditions || {};
+  if (b.placement !== 'near_city_center') e(id, 'placement: "near_city_center"');
+  if (!RELIC_ELEM_STAT[R.element]) e(id, `relic.element: one of ${Object.keys(RELIC_ELEM_STAT).join('|')}`);
+  else if (b.bank?.stat !== RELIC_ELEM_STAT[R.element]) e(id, `bank.stat: ${RELIC_ELEM_STAT[R.element]} (the stat of ${R.element})`);
+  const c = R.charge || {};
+  for (const [k, [lo, hi]] of Object.entries(RELIC_CHARGE_KEYS)) if (!(Number.isInteger(c[k]) && c[k] >= lo && c[k] <= hi)) e(id, `relic.charge.${k}: an integer ${lo}..${hi}`);
+  for (const k of Object.keys(c)) if (!RELIC_CHARGE_KEYS[k]) e(id, `relic.charge.${k}: unknown`);
+  if (c.current > c.max_capacity || c.cost_per_use > c.max_capacity || c.regen_amount > c.max_capacity) e(id, 'relic.charge: current, cost_per_use, regen_amount ≤ max_capacity');
+  const z = R.zone || {};
+  if (!(Number.isInteger(z.radius) && z.radius >= 1 && z.radius <= 30)) e(id, 'relic.zone.radius: an integer 1..30');
+  if (!(Number.isInteger(z.min_reputation) && z.min_reputation >= 0 && z.min_reputation <= 100)) e(id, 'relic.zone.min_reputation: 0..100');
+  if (!/^skill_[a-z0-9_]+$/.test(z.activation_skill || '')) e(id, 'relic.zone.activation_skill: a skill id (skill_*)');
+  for (const k of ['can_activate', 'auto', 'regen', 'ally', 'foe']) {
+    if (R.logic?.[k] === undefined) { e(id, `relic.logic.${k}: JsonLogic needed`); continue; }
+    try { for (const v of varsOf(expandConds(R.logic[k], conds))) if (!RELIC_ROOTS.includes(v.split('.')[0])) e(id, `relic.logic.${k} reads "${v}" — not in ${RELIC_ROOTS.join(', ')}`); }
+    catch (x) { e(id, `relic.logic.${k}: ${x.message}`); }
+  }
+  const ops = R.ops;
+  if (!Array.isArray(ops) || !ops.length) { e(id, 'relic.ops: a non-empty list'); return; }
+  let bolt = false;
+  ops.forEach((o, i) => {
+    const at = `relic.ops[${i}] ${o?.op}`;
+    const need = RELIC_OPS[o?.op];
+    if (!need) { e(id, `relic.ops[${i}]: op not in ${Object.keys(RELIC_OPS).join('|')}`); return; }
+    for (const k of need) if (o[k] === undefined) e(id, `${at}: ${k} needed`);
+    if (o.to !== undefined && !RELIC_TO.includes(o.to)) e(id, `${at}: to not in ${RELIC_TO.join('|')}`);
+    if (o.to === 'target' && !bolt) e(id, `${at}: to "target" only after a bolt`);
+    if (o.to === 'chosen_foe' && o.op !== 'bolt') e(id, `${at}: to "chosen_foe" only on a bolt`);
+    if (o.op === 'bolt') { bolt = true; if (o.to !== 'chosen_foe') e(id, `${at}: to "chosen_foe"`); }
+    if ((o.op === 'cast' || o.op === 'bolt') && known?.effects && !known.effects.has(o.effect)) e(id, `${at}: unknown effect ${o.effect}`);
+    if (o.op === 'token') {
+      if (![...STATS, 'random'].includes(o.stat)) e(id, `${at}: stat one of ${STATS.join('|')}|random`);
+      const want = o.to === 'allies' ? RELIC_TOKEN : -RELIC_TOKEN;
+      if (o.value !== want) e(id, `${at}: value ${want} (allies +${RELIC_TOKEN}, foes and the target −${RELIC_TOKEN})`);
+      if (o.until !== undefined && !['destroyed', 'next_attack'].includes(o.until)) e(id, `${at}: until destroyed | next_attack`);
+      if (o.vs !== undefined) for (const v of varsOf(o.vs)) if (v.split('.')[0] !== 'target') e(id, `${at}: vs reads "${v}" — only target.*`);
+    }
+    if (o.op === 'rider') {
+      if (!RELIC_RIDERS.includes(o.kind)) e(id, `${at}: kind not in ${RELIC_RIDERS.join('|')}`);
+      if (o.kind === 'reflect' && !(o.value > 0 && o.value <= 1)) e(id, `${at}: reflect value 0..1 (the share)`);
+      if (o.kind === 'on_kill_heal' && !(Number.isInteger(o.value) && o.value >= 1 && o.value <= 3)) e(id, `${at}: on_kill_heal value 1..3`);
+    }
+    if (o.op === 'summon') {
+      if (!(Number.isInteger(o.count) && o.count >= 1 && o.count <= 6)) e(id, `${at}: count 1..6`);
+      if (!(Number.isInteger(o.turns) && o.turns >= 1 && o.turns <= 100)) e(id, `${at}: turns 1..100`);
+      if ((o.npc === undefined) === (o.unit === undefined)) e(id, `${at}: exactly one of npc | unit`);
+      if (o.npc !== undefined && !/^npc_[a-z0-9_]+$/.test(o.npc)) e(id, `${at}: npc id`);
+      if (o.unit !== undefined) {
+        const u = o.unit, st = u.stats || {};
+        if (typeof u.name !== 'string' || !/^wbc3:/.test(u.wbc3 || '')) e(id, `${at}: unit { name, wbc3: "wbc3:<Race>/<Unit>" }`);
+        if (!STATS.every(k => Number.isInteger(st[k]) && st[k] >= 0)) e(id, `${at}: unit.stats { ${STATS.join(', ')} }`);
+        else if (u.life !== Math.round(STATS.reduce((a, k) => a + st[k], 0) / 10)) e(id, `${at}: unit.life = round(Σstats / 10)`);
+      }
+      if (o.near !== undefined && !['relic', 'zone'].includes(o.near)) e(id, `${at}: near relic | zone`);
+    }
+    if (o.op === 'heal' && !(Number.isInteger(o.value) && o.value >= 1 && o.value <= 3)) e(id, `${at}: value 1..3`);
+    if (o.op === 'banish' && !(Number.isInteger(o.range) && o.range >= 1 && o.range <= 30)) e(id, `${at}: range 1..30`);
+    if (o.op === 'walls') {
+      if (!(Number.isInteger(o.quadrants) && o.quadrants >= 1 && o.quadrants <= 4)) e(id, `${at}: quadrants 1..4`);
+      const [lo, hi] = Array.isArray(o.radius) ? o.radius : [];
+      if (!(Number.isInteger(lo) && Number.isInteger(hi) && lo >= 3 && lo <= hi && hi <= (R.zone?.radius || 15))) e(id, `${at}: radius [min, max], 3 ≤ min ≤ max ≤ zone.radius`);
+      if (o.gap !== undefined && !(Number.isInteger(o.gap) && o.gap >= 0 && o.gap <= 3)) e(id, `${at}: gap 0..3`);
+    }
+    if (o.op === 'limit' && (!['EM', 'EP'].includes(o.card) || !(Number.isInteger(o.max) && o.max >= 0 && o.max <= 2))) e(id, `${at}: card EM | EP, max 0..2`);
+    if (o.op === 'vision' && !(Number.isInteger(o.radius) && o.radius >= 0 && o.radius <= 5)) e(id, `${at}: radius 0..5`);
+  });
+}
+
 // The compact catalog the map (js/villages.js), the renderer and the peers read. Agendas are compiled.
 export function compileCatalog(m) {
   const lib = Object.values(m.lib)[0];
@@ -436,7 +542,8 @@ export function compileCatalog(m) {
   return {
     format: 1, hash: sha.digest('hex'),
     races: Object.fromEntries(Object.entries(m.race).map(([id, r]) => [id, pick(r, ['name', 'temper', 'village', 'village_names', 'person_names', 'wbc3_race', 'alignment', 'alignment_pct', 'ruler_title'])])),
-    buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'produces', 'text']), sprites: b.card.resources.sprites }])),
+    // a relic's JsonLogic with the library's conditions expanded (2026-12-07)
+    buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'produces', 'text']), ...(b.relic ? { relic: { ...b.relic, logic: Object.fromEntries(Object.entries(b.relic.logic || {}).map(([k, l]) => [k, expandConds(l, lib?.conditions || {})])) } } : {}), sprites: b.card.resources.sprites }])),
     villages: Object.fromEntries(Object.entries(m.village).map(([id, v]) => [id, pick(v, ['race', 'size', 'team', 'radius', 'clear_radius', 'cap', 'layout', 'residents', 'wanderers', 'reputation', 'quests', 'wall', 'raid'])])),
     npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs', 'traps', 'rescued_from', 'charges']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
     monsters: Object.fromEntries(Object.entries(m.monster).map(([id, mo]) => [id, { creature: mo.creature ?? id, agenda: compileAgenda(mo.agenda, lib) }])),
