@@ -1,6 +1,6 @@
 {
-  "generated": "2026-12-07T19:04:08.889Z",
-  "total_bytes": 633269340,
+  "generated": "2026-12-07T21:33:44.613Z",
+  "total_bytes": 633269719,
   "count": 4179,
   "missing": 0,
   "entries": [
@@ -20401,12 +20401,12 @@
     },
     {
       "path": "data/actions.json",
-      "size": 40672,
+      "size": 40714,
       "src": "code"
     },
     {
       "path": "data/battle_system.json",
-      "size": 28676,
+      "size": 28711,
       "src": "code"
     },
     {
@@ -20466,12 +20466,12 @@
     },
     {
       "path": "data/logic_rules.json",
-      "size": 148769,
+      "size": 149049,
       "src": "code"
     },
     {
       "path": "data/rules.json",
-      "size": 183070,
+      "size": 183092,
       "src": "code"
     },
     {

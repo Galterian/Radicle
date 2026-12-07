@@ -13012,7 +13012,9 @@ function ttsVoiceFor(id, lang = '') {
   let who = null;
   try { who = p?.voice_who_json ? JSON.parse(p.voice_who_json) : null; } catch {}
   const look = unitTypeOf(p?.resources_id, p?.character_id, p?.creature_id);   // a hero publishes no who: its look still says what it is (a Troll)
-  return voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: look.race, unit: look.unit }, lang || undefined);
+  const vo = voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: look.race, unit: look.unit }, lang || undefined);
+  // my own hero speaks too (user 2026-12-07: "my character also has a race and unit type"), louder than the others
+  return id === PEER_ID_STRING && IS_HUMAN && !IS_COMPANION ? { ...vo, volume: Math.min(40, (vo.volume || 0) + 25) } : vo;
 }
 async function ttsServe(req, res) {
   const u = new URL(req.url, 'http://x'), id = String(u.searchParams.get('id') || ''), text = String(u.searchParams.get('text') || '').slice(0, 500), lang = String(u.searchParams.get('lang') || '');

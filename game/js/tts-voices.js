@@ -253,7 +253,7 @@ const STYLE = {
   sexy:   [-4, -12, -8, ['en-US-AndrewNeural', 'en-US-BrianNeural'], ['en-US-AvaNeural', 'en-US-EmmaNeural', 'en-US-AriaNeural']],
   funny:  [12, 12, 5, ['en-US-BrianNeural', 'en-AU-WilliamMultilingualNeural'], ['en-US-JennyNeural', 'en-AU-NatashaNeural', 'en-IE-EmilyNeural']],
   noble:  [-3, -6, 5, ['en-GB-RyanNeural', 'en-GB-ThomasNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
-  beast:  [-35, -20, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural'], ['en-US-MichelleNeural']],
+  beast:  [-28, -16, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural', 'en-US-RogerNeural', 'en-IE-ConnorNeural', 'en-ZA-LukeNeural'], ['en-US-MichelleNeural']],
   plain:  [0, 0, 0, [], []],
 };
 const ST_TRAIT = [   // persona traits → style (GameModels' 16 personas), the first match wins
@@ -393,8 +393,12 @@ export function voiceFor(who = {}) {
   // (2026-12-07 "now they all sound the same": with every unit styled, style + race + role piled half of them on the
   // −35 Hz / −35 % floor — the style now weighs 0.7 and a soft limit (tanh) keeps them apart near the ends)
   pitch = B[0] * 0.7 + pitch * 0.8; rate = B[1] * 0.7 + rate * 0.8; volume = B[2] + volume * 0.6;
-  pitch = SOFT(pitch * PITCH_GAIN, 36); rate = SOFT(rate * RATE_GAIN, 36);
-  pitch += roll(key, 'p', 9) - 4; rate += roll(key, 'r', 9) - 4;   // two units with the same personality still differ a little
+  // (2026-12-07 on the phone, an undead village + monsters: "everyone is using the default voice" — still a third of
+  // the units bent onto −33..−35 Hz, where Guy / Christopher / Thomas / Ryan sound alike: the limit is 28 and the
+  // seeded spread ±7, so a deep unit lands anywhere from −21 to −35 and its neighbour elsewhere)
+  pitch = SOFT(pitch * PITCH_GAIN, 28); rate = SOFT(rate * RATE_GAIN, 28);
+  pitch += roll(key, 'p', 15) - 7; rate += roll(key, 'r', 13) - 6;   // two units with the same personality still differ
+  rate += 10;   // everyone a little quicker (user 2026-12-07: a village of old / undead / beasts dragged at −13..−32 %)
   // English: the race's accents first. Other languages: the language's own voices (a native accent beats variety —
   // bg / ja then differ by rate and pitch); a multilingual voice only when the language has none of that gender.
   let pool = voicesFor(lang).filter(v => v.gender === gender && (small || h.age === 'young' || !CHILD.has(v.name)));
@@ -408,8 +412,10 @@ export function voiceFor(who = {}) {
     const acc = pool.filter(v => race[2].some(l => v.name.startsWith(`${l}-`)));
     const wide = pool.filter(v => !v.multilingual && /^en-(US|GB|IE|AU|NZ|CA|ZA)-/.test(v.name));
     const d = roll(key, 'vp', 10), ownP = (mine.length ? mine : own).map(n => ({ name: n, gender }));
-    if (style === 'beast') pool = ownP.length && (d < 6 || !acc.length) ? ownP : acc.length ? acc : pool;
-    else if (ownP.length && d < 4) pool = ownP;
+    // (2026-12-07 phone: 4 voices still covered 3 in 4 of the units — a beast now takes any native male 6 in 10, the
+    // style's voices are 3 in 10 for everyone, the race's accents 4 in 10)
+    if (style === 'beast') pool = d < 4 && ownP.length ? ownP : d < 6 && acc.length ? acc : wide.length ? wide : ownP.length ? ownP : pool;
+    else if (ownP.length && d < 3) pool = ownP;
     else if (acc.length && d < 7) pool = acc;
     else if (wide.length) pool = wide;
     else if (ownP.length) pool = ownP;

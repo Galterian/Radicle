@@ -637,13 +637,13 @@ const SPEECH_MS = 4500;
 const SPEECH_GAP_MS = 350, SPEECH_STALE_MS = 20000, SPEECH_QUEUE_MAX = 8;
 const speechQ = { busyUntil: 0, items: [], timer: 0 };
 // Text to speech (user 2026-12-07 "integrate edge-tts, based on the NPC personality"): every balloon but my own hero's
-// is spoken in its speaker's voice — the peer's /tts picks it (team-talk.mjs voiceOf: gender, age, temper, people) and
+// is spoken in its speaker's voice (my own hero's too since 2026-12-07: its race and unit type give it one, a little louder) — the peer's /tts picks it (team-talk.mjs voiceOf: gender, age, temper, people) and
 // caches the mp3 (tts.mjs). Fetched when the line is queued, played when it pops up; a failure stays silent.
 // localStorage chaosd6.tts '1' | '0' (default on; the start screen and the 🔊 on the 💬 strip), chaosd6.ttsLang (en-US).
 const ttsOn = () => localStorage.getItem('chaosd6.tts') !== '0';
 const ttsUrl = (id, text, pre = false) => `${PEER_URL.replace(/^ws/, 'http').replace(/\/+$/, '')}/tts?id=${encodeURIComponent(id)}&text=${encodeURIComponent(text)}&lang=${encodeURIComponent(localStorage.getItem('chaosd6.ttsLang') || 'en-US')}${pre ? '&prefetch=1' : ''}`;
 let ttsAudio = null;
-const ttsWanted = (id, text) => ttsOn() && !!id && id !== state.myPeerId && /[A-Za-z0-9]/.test(String(text || ''));
+const ttsWanted = (id, text) => ttsOn() && !!id && /[A-Za-z0-9]/.test(String(text || ''));
 // another language: the peer answers the translated line in X-Tts-Text — the balloon shows it if it has not popped up yet
 function ttsPrefetch(id, text, item = null) {
   if (!ttsWanted(id, text)) return;
@@ -655,7 +655,7 @@ function ttsSpeak(id, text) {
 }
 let ttsClickAt = 0;
 function ttsClick(e) {
-  if (!e?.peer_id || !ttsOn() || e.peer_id === state.myPeerId || !(e.life > 0) || Date.now() - ttsClickAt < 1500) return;
+  if (!e?.peer_id || !ttsOn() || !(e.life > 0) || Date.now() - ttsClickAt < 1500) return;
   ttsClickAt = Date.now();
   fetch(`${ttsUrl(e.peer_id, '', true)}&click=1`).then(r => { const t = r.headers.get('X-Tts-Text'); if (t) sayBalloon(e.peer_id, decodeURIComponent(t), SPEECH_MS, { kind: 'banter' }); }).catch(() => {});
 }

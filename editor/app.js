@@ -310,7 +310,9 @@ function npcTree(depth, activeId) {
 // The collection tree both menus show (the ☰ nav and the Collections list): sections → collections → nested collections.
 // Paper rules (user 2026-11-25): Concept holds Rules, Battle System and Stats; Stats holds Elements; the Core battle system
 // (battle_system.json) is the landing page of Battle System (actions.json), so it is no item of its own.
-const NEST = { concept: ['rules', 'actions', 'stats'], stats: ['elements'] };
+// Battle System (actions) stays a top item of Paper rules (user 2026-12-07: "I see no Battle System in the left menu"
+// once Concept moved to Additional); Concept keeps Rules and Stats.
+const NEST = { concept: ['rules', 'stats'], stats: ['elements'] };
 const LANDING = { actions: 'battle_system' };   // collection → the collection whose first entry is its landing page
 const LANDED = Object.fromEntries(Object.entries(LANDING).map(([a, b]) => [b, a]));
 const TREES = { gm_races: ['gm/races', raceTree], gm_npcs: ['gm/npcs', npcTree] };   // entry trees, nav only

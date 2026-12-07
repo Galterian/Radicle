@@ -32,7 +32,8 @@ ok('styles: a tyrant barks, a schemer trails off, a coward stammers', voiceFor({
   && voiceFor({ key: 'x', lang: 'en-US', name: 'Borin', persona: { traits: ['cunning', 'secretive'] } }).style === 'sneaky' && voiceFor({ key: 'x', lang: 'en-US', name: 'Borin', hint: { courage: 'cowardly' } }).style === 'coward'
   && voiceFor({ key: 'x', lang: 'en-US', name: 'Mirela', persona: { traits: ['charming', 'manipulative'] } }).style === 'sexy' && voiceFor({ key: 'x', lang: 'en-US', name: 'Mirela', hint: { style: 'funny' } }).style === 'funny');
 const dwarfGuard = voiceFor({ key: 'g', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Khazdun', persona: { temper: 'calm' } });
-ok('a dwarf guard is clearly lower and slower (heard, not subtle)', dwarfGuard.pitch <= -15 && dwarfGuard.rate <= -10, `(${dwarfGuard.pitch}Hz ${dwarfGuard.rate}%)`);
+ok('a dwarf guard is clearly lower and slower (heard, not subtle)', dwarfGuard.pitch <= -15 && dwarfGuard.rate <= -5,   // −5: everyone +10 % quicker since 2026-12-07
+   `(${dwarfGuard.pitch}Hz ${dwarfGuard.rate}%)`);
 const dragon = voiceFor({ key: 'd', lang: 'en-US', race: 'race_daemons', role: 'dragon', name: 'Fire Dragon' }), sprite = voiceFor({ key: 'd', lang: 'en-US', race: 'race_fey', role: 'villager', name: 'Faerie Sprite' });
 ok('a dragon is deeper and slower than a sprite', dragon.pitch < sprite.pitch && dragon.rate < sprite.rate, `(${dragon.pitch}Hz ${dragon.rate}% vs ${sprite.pitch}Hz ${sprite.rate}%)`);
 ok('rate and pitch stay within ±35', [dragon, sprite].every(v => Math.abs(v.rate) <= 35 && Math.abs(v.pitch) <= 35));
@@ -56,9 +57,13 @@ ok('a summoned Dwarf Berserker: angry, male, a dwarven (British / Irish) voice',
 // the mix (user 2026-12-07: unit type + 8B personality + race + temper, all of them): every source shows in the blend
 const mixed = voiceFor({ key: 'k', lang: 'en-US', name: 'Kerstel', unit: 'Troll', race: 'race_orcs', persona: { temper: 'volatile', traits: ['cunning'] }, hint: { style: 'sneaky' } });
 ok('Troll + Orc + volatile + 8B sneaky → a blend of sneaky, beast and angry, still deep and male', /sneaky/.test(mixed.mix) && /beast/.test(mixed.mix) && /angry/.test(mixed.mix)
-  && mixed.gender === 'male' && mixed.pitch <= -30 && mixed.also === 'beast', mixed.mix);
+  && mixed.gender === 'male' && mixed.pitch <= -20 && mixed.also === 'beast', mixed.mix);   // deep, not on the floor (2026-12-07 spread)
 const lone = voiceFor({ key: 'k', lang: 'en-US', name: 'Kerstel', unit: 'Troll' });
 ok('the 8B sneaky makes the Troll quieter than a plain Troll', mixed.volume < lone.volume, `${mixed.volume} vs ${lone.volume}`);
+// 2026-12-07 on the phone (an undead village + monsters): "everyone is using the default voice" — the deep end was a floor
+const deep = Array.from({ length: 60 }, (_, i) => voiceFor({ key: `s:m${i}`, lang: 'en-US', role: 'creature', name: 'Ruinous Minotaur', unit: 'Minotaur', race: 'race_minotaurs' }));
+const vn = new Set(deep.map(v => v.voice)), floor = deep.filter(v => v.pitch <= -33).length;
+ok('60 Minotaurs: ≥ 8 voices, at most 1 in 5 on the −33..−35 Hz floor, pitch spread ≥ 10 Hz', vn.size >= 8 && floor <= 12 && Math.max(...deep.map(v => v.pitch)) - Math.min(...deep.map(v => v.pitch)) >= 10, `${vn.size} voices, ${floor} on the floor`);
 ok('WBC3 race folder → race id', raceKeyOf('Dark Elves') === 'race_dark_elves' && raceKeyOf('none') === '' && raceKeyOf('') === '');
 ok('bg voices: own voices first, then the multilingual ones', voicesFor('bg')[0].name.startsWith('bg-BG-') && voicesFor('bg').some(v => v.multilingual));
 
