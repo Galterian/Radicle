@@ -338,6 +338,8 @@ dl.fields dd .prose { margin: 0; font-size: 14px; }
 .rps-table td.win { background: var(--win-bg); color: var(--good); }
 .rps-table td.lose { background: var(--lose-bg); color: var(--bad); }
 .rps-table td.zero, .rps-table td.diag { background: var(--bg); color: var(--fg-mute); font-weight: 400; }
+/* both sides hurt (Attack vs Attack / Move: 1 each way) */
+.rps-swatch.trade, .rps-table td.trade, .rps-table td.trade.diag { background: color-mix(in srgb, #e0a040 16%, var(--bg)); color: #e8b860; font-weight: 600; }
 .rps-note { font-size: 12.5px; margin: 8px 0; min-height: 1.5em; }
 
 /* ---------------------------------------------------------------- tables */

@@ -67,23 +67,39 @@ function sv(tag, attrs = {}, ...kids) {
   return n;
 }
 // A > P > M > B > A on a diamond: an arrow from the winner to the loser, labelled with the edge's damage. The empty
-// actions sit outside it (user 2026-12-07 "I see no EP/EM in the scheme"): Empty Posture top right (Attack and Posture
-// hit it), Empty Move bottom left (Block hits it) — dashed, straight arrows.
+// actions sit outside it (user 2026-12-07 "I see no EP/EM in the scheme"), right of Posture: Attack and Posture hit
+// both (an empty is read as the action it loses to; Block does not beat EM — user 2026-12-07). Dashed arrows, bent
+// round any circle they would cross.
 const CORE = new Set(['A', 'B', 'M', 'P']);
 function cycleDiagram(edges, hrefOfCode) {
-  const POS = { A: [170, 48], P: [288, 136], M: [170, 224], B: [52, 136], EP: [300, 34], EM: [44, 236] };
+  const POS = { A: [170, 48], P: [288, 136], M: [170, 224], B: [52, 136], EP: [346, 40], EM: [346, 232] };
   const NAME = { A: 'Attack', P: 'Posture', M: 'Move', B: 'Block', EP: 'Empty Posture', EM: 'Empty Move' };
   const LABEL = { ...NAME, EP: 'EP', EM: 'EM' };
   const rOf = (c) => (CORE.has(c) ? 30 : 21);
   const codes = Object.keys(POS).filter(c => CORE.has(c) || edges.some(e => e.actor === c || e.defender === c));
-  const svg = sv('svg', { viewBox: '0 0 340 270', class: 'lp-cycle', role: 'img', 'aria-label': 'Who beats whom: ' + edges.map(e => `${NAME[e.actor]} beats ${NAME[e.defender]}`).join(', ') });
+  // the bend of an empty edge: none, else the smallest that keeps the curve clear of every other circle
+  const clearBow = (a, b, x1, y1, x2, y2, ux, uy) => {
+    const others = codes.filter(c => c !== a && c !== b).map(c => [...POS[c], rOf(c) + 8]);
+    const clear = (bow) => {
+      const mx = (x1 + x2) / 2 + uy * bow, my = (y1 + y2) / 2 - ux * bow;
+      for (let t = 0.08; t < 0.95; t += 0.04) {
+        const x = (1 - t) ** 2 * x1 + 2 * (1 - t) * t * mx + t * t * x2, y = (1 - t) ** 2 * y1 + 2 * (1 - t) * t * my + t * t * y2;
+        if (others.some(([cx, cy, r]) => Math.hypot(x - cx, y - cy) < r)) return false;
+      }
+      return true;
+    };
+    for (const k of [0, 30, 50, 70, 90, 110]) for (const s of [1, -1]) if (clear(k * s)) return k * s;
+    return 0;
+  };
+  const svg = sv('svg', { viewBox: '0 0 380 270', class: 'lp-cycle', role: 'img', 'aria-label': 'Who beats whom: ' + edges.map(e => `${NAME[e.actor]} beats ${NAME[e.defender]}`).join(', ') });
   svg.appendChild(sv('defs', {}, sv('marker', { id: 'lp-head', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' },
     sv('path', { d: 'M0,0 L10,5 L0,10 z', class: 'lp-cycle-head' }))));
   for (const e of edges) {
     if (!POS[e.actor] || !POS[e.defender]) continue;
     const [x1, y1] = POS[e.actor], [x2, y2] = POS[e.defender];
     const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
-    const core = CORE.has(e.actor) && CORE.has(e.defender), bow = core ? 24 : 0;   // the cycle bows outward; empty edges run straight
+    const core = CORE.has(e.actor) && CORE.has(e.defender);
+    const bow = core ? 24 : clearBow(e.actor, e.defender, x1, y1, x2, y2, ux, uy);   // the cycle bows outward; empty edges run straight unless blocked
     const mx = (x1 + x2) / 2 + uy * bow, my = (y1 + y2) / 2 - ux * bow;
     const sx = x1 + ux * rOf(e.actor), sy = y1 + uy * rOf(e.actor), ex = x2 - ux * (rOf(e.defender) + 4), ey = y2 - uy * (rOf(e.defender) + 4);
     svg.appendChild(sv('path', { d: `M${sx},${sy} Q${mx},${my} ${ex},${ey}`, class: 'lp-cycle-edge' + (core ? '' : ' empty'), 'marker-end': 'url(#lp-head)' }));
@@ -97,7 +113,7 @@ function cycleDiagram(edges, hrefOfCode) {
     svg.appendChild(href ? sv('a', { href }, sv('title', {}, `${NAME[code]} — open the action card`), g) : g);
   }
   svg.appendChild(sv('text', { x: 170, y: 140, class: 'lp-cycle-mid', 'text-anchor': 'middle' }, '↻ beats'));
-  if (codes.some(c => !CORE.has(c))) svg.appendChild(sv('text', { x: 336, y: 266, class: 'lp-cycle-note', 'text-anchor': 'end' }, 'EP / EM: read as the action they lose to (rule 6)'));
+  if (codes.some(c => !CORE.has(c))) svg.appendChild(sv('text', { x: 6, y: 266, class: 'lp-cycle-note', 'text-anchor': 'start' }, 'EP / EM: read as the action they lose to (rule 6)'));
   return svg;
 }
 
@@ -165,17 +181,21 @@ export function battleLanding({ core, actions = [], rules = [], named = [], href
   // an edge with a positive bonus = the actor wins (renderers.js rpsGrid reads it the same way)
   const edges = (mm.edges || []).filter(e => ACT_CODES.has(e.actor) && ACT_CODES.has(e.defender) && Number(e.bonus_damage_to_actor) > 0)
     .map(e => ({ actor: e.actor, defender: e.defender, bonus: Number(e.bonus_damage_to_actor) }));
+  // beats / loses to off the same matrix edges as the diagram (the empties included), else the card's own lists
+  const wins = (c) => edges.filter(e => e.actor === c).map(e => e.defender), losses = (c) => edges.filter(e => e.defender === c).map(e => e.actor);
   const actionBox = (a) => {
     const ad = dataOf(a);
+    const won = edges.length && ACT_CODES.has(ad.code) ? wins(ad.code) : ad.rps_wins_against || [];
+    const lost = edges.length && ACT_CODES.has(ad.code) ? losses(ad.code) : ad.rps_loses_against || [];
     return box({ title: ACT_CODES.has(ad.code) ? pillAction(ad.code) : a.name || a.id, href: href(a.id), kind: 'lp-k-action', badge: ad.code ? el('span', { class: 'mono muted' }, ad.code) : null,
       sub: firstSentence(ad.text, 110),
       children: el('div', { class: 'lp-chips' },
-        (ad.rps_wins_against || []).length ? pillTag('beats ' + ad.rps_wins_against.join(', '), 'good') : null,
-        (ad.rps_loses_against || []).length ? pillTag('loses to ' + ad.rps_loses_against.join(', '), 'bad') : null,
+        won.length ? pillTag('beats ' + won.join(', '), 'good') : null,
+        lost.length ? pillTag('loses to ' + lost.join(', '), 'bad') : null,
         ad.can_cast_non_instant_effects ? pillTag('emits') : null) });
   };
   const cards = actions.filter(a => ACT_CODES.has(dataOf(a).code)), meta = actions.filter(a => !ACT_CODES.has(dataOf(a).code));
-  const beats = section('Who beats whom', 'The 4-cycle of the action cards, and the empty actions the winners still hit. Click a circle or a card for its rules; the full grid is below.',
+  const beats = section('Who beats whom', 'The 4-cycle of the action cards, and the empty actions the winners still hit (1 damage each). Attack also deals 1 to a Move or another Attack — only Block stops it. Click a circle or a card for its rules; the full grid below shows every pairing.',
     el('div', { class: 'lp-split' },
       edges.length ? el('div', { class: 'lp-cycle-wrap' }, cycleDiagram(edges, (c) => (actByCode.has(c) ? href(actByCode.get(c).id) : null))) : null,
       el('div', { class: 'lp-grid' }, cards.map(actionBox))),

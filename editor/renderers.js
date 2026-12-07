@@ -72,23 +72,27 @@ export const statsRow = (stats) => el('div', { class: 'stats-row' },
 
 /* ------------------------------------------------------------------ RPS grid */
 export function rpsGrid(matrix) {
-  const codes = ['A', 'B', 'M', 'P', 'EP'];
-  const N = { A: 'Attack', B: 'Block', M: 'Move', P: 'Posture', EP: 'Empty Posture' };
+  // Empty Move too (user 2026-12-07: Attack and Posture beat it, Block does not) — shown when the matrix has an edge for it
+  const codes = ['A', 'B', 'M', 'P', 'EP', ...((matrix.edges || []).some(e => e.actor === 'EM' || e.defender === 'EM') ? ['EM'] : [])];
+  const N = { A: 'Attack', B: 'Block', M: 'Move', P: 'Posture', EP: 'Empty Posture', EM: 'Empty Move' };
   const legend = el('div', { class: 'rps-legend', html: `
-    <p><strong>How to read.</strong> Column = what the <em>actor</em> plays, row = what the <em>defender</em> plays. Cell =
-    <span class="rps-swatch win">defender takes N</span> (actor wins), <span class="rps-swatch lose">actor takes N</span>
-    (defender wins) or <span class="rps-swatch zero">neutral</span>. The diagonal is a mirror match.</p>` });
+    <p><strong>How to read.</strong> Column = what the <em>actor</em> plays, row = what the <em>defender</em> plays. Cell = the
+    damage the game deals: <span class="rps-swatch win">defender takes N</span> (actor wins), <span class="rps-swatch lose">actor takes N</span>
+    (defender wins), <span class="rps-swatch trade">both take N</span> or <span class="rps-swatch zero">neutral</span>.
+    Attack deals 1 to everything but Block (user ruling 2026-11-05).</p>` });
   if (matrix.cycle) legend.appendChild(el('p', null, el('strong', null, 'Cycle: '), matrix.cycle));
+  // The damage as the resolver deals it (game/peer.mjs edgeDmg + mapDef, user 2026-12-07 "I want this visual fixed"):
+  // Attack 1 to all but Block, plus the matrix edges, with an empty read as the action it loses to.
+  const edgeOf = (a, d) => Number((matrix.edges || []).find(e => e.actor === a && e.defender === d)?.bonus_damage_to_actor) || 0;
+  const mapDef = (a, d) => d === 'EP' ? ({ A: 'P', P: 'M', M: 'EP', B: 'EP' }[a] || d) : d === 'EM' ? ({ A: 'EM', P: 'M', M: 'EM', B: 'M' }[a] || d) : d;
+  const dmg = (a, d) => (a === 'A' && ['P', 'EP', 'EM'].includes(d) ? 1 : Math.max(0, (a === 'A' ? 1 : 0) + edgeOf(a, mapDef(a, d))));
   const head = el('tr', null, el('th', { class: 'corner' }), codes.map(c => el('th', { class: 'col-name' }, N[c])));
   const rows = codes.map(def => el('tr', null, el('th', { class: 'row-name' }, N[def]), codes.map(act => {
-    let cls = 'zero', label = 'neutral', note = `${N[act]} vs ${N[def]}: neutral.`;
-    if (act === def) { cls = 'diag'; label = 'mirror'; note = `Both play ${N[act]}: mirror match.`; }
-    else {
-      const edge = (matrix.edges || []).find(e => e.actor === act && e.defender === def);
-      const bonus = edge ? edge.bonus_damage_to_actor : 0;
-      if (bonus > 0) { cls = 'win'; label = `defender takes ${bonus}`; note = `${N[act]} beats ${N[def]} — defender takes ${bonus} damage.`; }
-      else if (bonus < 0) { cls = 'lose'; label = `actor takes ${-bonus}`; note = `${N[def]} beats ${N[act]} — actor takes ${-bonus} damage.`; }
-    }
+    const dealt = dmg(act, def), taken = act === def ? dealt : dmg(def, act);
+    let cls = act === def ? 'diag' : 'zero', label = act === def ? 'mirror' : 'neutral', note = act === def ? `Both play ${N[act]}: no damage.` : `${N[act]} vs ${N[def]}: neutral.`;
+    if (dealt > 0 && taken > 0) { cls = 'trade' + (act === def ? ' diag' : ''); label = dealt === taken ? `both take ${dealt}` : `${dealt} / ${taken}`; note = act === def ? `Both play ${N[act]}: each takes ${dealt} damage.` : `${N[act]} vs ${N[def]}: the defender takes ${dealt}, the actor ${taken}.`; }
+    else if (dealt > 0) { cls = 'win'; label = `defender takes ${dealt}`; note = `${N[act]} beats ${N[def]} — defender takes ${dealt} damage.`; }
+    else if (taken > 0) { cls = 'lose'; label = `actor takes ${taken}`; note = `${N[def]} beats ${N[act]} — actor takes ${taken} damage.`; }
     // The sentence is shown under the table on tap (no hover-only info).
     return el('td', { class: cls, title: note, onclick: (ev) => { const n = ev.currentTarget.closest('.rps-container').querySelector('.rps-note'); n.textContent = note; } }, label);
   })));

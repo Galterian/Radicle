@@ -1,16 +1,16 @@
 {
   "collection": "actions",
-  "notes": "Battle actions A/B/M/P need the matching card in hand (caster.hand_has.<code>, assumed context); EP/EM are always available (no card). Combat damage comes straight off the resolution matrix (rps_edge: Attack base 1 + one edge A>P, P>M, M>B, B>A; empty actions are read as the action they lose to). Move = 1 hex toward the target, Empty Move = ceil(dist/2) hexes (min 1 when the target is not the actor's tile). Meta codes COMBO/TRADE/ENTER/DOOR carry their paper preconditions. Assumed context fields beyond the README shape: caster.hand_has.<code>, caster.combo_complete, target.moving_toward_caster, target.is_start_tile, target.is_door, target.dimension_value, cast.ally_agrees.",
+  "notes": "Battle actions A/B/M/P need the matching card in hand (caster.hand_has.<code>, assumed context); EP/EM are always available (no card). Combat damage comes straight off the resolution matrix (rps_edge: Attack deals 1 to every action but Block, which takes 0 and hits back; Posture 1 to Move / EM / EP, Move 1 to Block, Block 1 to an Attack; empty actions are read as the action they lose to). Move = 1 hex toward the target, Empty Move = ceil(dist/2) hexes (min 1 when the target is not the actor's tile). Meta codes COMBO/TRADE/ENTER/DOOR carry their paper preconditions. Assumed context fields beyond the README shape: caster.hand_has.<code>, caster.combo_complete, target.moving_toward_caster, target.is_start_tile, target.is_door, target.dimension_value, cast.ally_agrees.",
   "entries": {
     "action_attack": {
-      "description": "Attack card (A). Needs the card in hand and an enemy in contact (or an empty tile, which makes it a one-hex movement intent without damage). Combat damage = 1 base + 1 vs Posture / Empty Posture (A>P), 0 vs Block (B>A: the attacker takes 1 from the blocker unless they hold Ranged Weapon), 1 vs Move. Cannot emit non-instant effects (Reaver excepted); instants ride on it. Rule 15 follow: an Attack may chase a moving target.",
+      "description": "Attack card (A). Needs the card in hand and an enemy in contact (or an empty tile, which makes it a one-hex movement intent without damage). Combat damage = 1 against every action but Block (Posture, Empty Posture, Empty Move, Move, Attack — user ruling 2026-11-05), 0 vs Block (B>A: the attacker takes 1 from the blocker unless they hold Ranged Weapon). Cannot emit non-instant effects (Reaver excepted); instants ride on it. Rule 15 follow: an Attack may chase a moving target.",
       "prerequisites": [
         { "id": "card_in_hand", "description": "An Attack card is in the caster's hand.", "when": { "!!": { "var": "caster.hand_has.A" } } },
         { "id": "target_in_contact", "description": "The right-clicked target is in contact (distance <= 1).", "when": { "rule": ["in_contact", { "dist": { "var": "dist" } }] } },
         { "id": "enemy_or_tile", "description": "The target is an enemy unit or an empty tile.", "when": { "or": [{ "==": [{ "var": "target.kind" }, null] }, { "rule": ["is_enemy", { "a_alliance": { "var": "caster.alliance" }, "b_alliance": { "var": "target.alliance" } }] }] } }
       ],
       "effects": [
-        { "id": "combat_damage", "description": "Matrix damage of the Attack against the defender's action (A>P/EP 2, vs M 1, vs B 0).", "target": "target", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "caster.action" }, "defender": { "var": "defender.action" } }] } },
+        { "id": "combat_damage", "description": "Matrix damage of the Attack against the defender's action (1 against everything but Block, vs B 0).", "target": "target", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "caster.action" }, "defender": { "var": "defender.action" } }] } },
         { "id": "damage_taken_from_block", "description": "Damage the attacker takes back from a blocking defender: 1, or 0 with Ranged Weapon.", "target": "caster", "unit": "damage", "value": { "if": [{ "and": [{ "==": [{ "var": "defender.action" }, "B"] }, { "!": { "includes": [{ "var": "caster.permanents" }, "skill_ranged_weapon"] } }] }, { "rule": ["rps_edge", { "actor": "B", "defender": "A" }] }, 0] } },
         { "id": "hexes_moved", "description": "Swinging into an empty tile steps one hex toward it; a unit target is not approached.", "target": "caster", "unit": "hexes", "value": { "if": [{ "==": [{ "var": "target.kind" }, null] }, 1, 0] } },
         { "id": "may_cast_non_instant", "description": "Attack does not emit (Rule 20), except the Reaver stance.", "target": "caster", "unit": "tokens", "value": { "or": [{ "rule": ["action_can_cast_non_instant", { "action": { "var": "caster.action" } }] }, { "includes": [{ "var": "caster.permanents" }, "class_reaver"] }] } }
@@ -58,7 +58,7 @@
       ]
     },
     "action_posture": {
-      "description": "Posture card (P). Needs the card in hand; takes no target. The only real action that emits an element for a non-instant cast (Rule 20); Posture skills ride on it. Scores 1 on every adjacent enemy playing Move / Empty Move / Empty Posture (P>M), takes 2 from an Attack (A>P).",
+      "description": "Posture card (P). Needs the card in hand; takes no target. The only real action that emits an element for a non-instant cast (Rule 20); Posture skills ride on it. Scores 1 on every adjacent enemy playing Move / Empty Move / Empty Posture (P>M), takes 1 from an Attack (A>P).",
       "prerequisites": [
         { "id": "card_in_hand", "description": "A Posture card is in the caster's hand.", "when": { "!!": { "var": "caster.hand_has.P" } } }
       ],
@@ -66,7 +66,7 @@
         { "id": "may_cast_non_instant", "description": "Posture emits: non-instant effects may advance.", "target": "caster", "unit": "tokens", "value": { "rule": ["action_can_cast_non_instant", { "action": { "var": "caster.action" } }] } },
         { "id": "elements_allowed", "description": "The emission must not use an element a Disable barred for the caster.", "target": "caster", "unit": "tokens", "value": { "rule": ["elements_not_disabled", { "elements": { "root": "elements" }, "disabled": { "root": "caster.disabled_elems" } }] } },
         { "id": "combat_damage_per_enemy", "description": "1 on each adjacent enemy playing M/EM/EP, 0 otherwise.", "target": "all_enemies", "unit": "damage", "value": { "if": [{ "rule": ["in_contact", { "dist": { "var": "dist" } }] }, { "rule": ["rps_edge", { "actor": { "var": "caster.action" }, "defender": { "var": "defender.action" } }] }, 0] } },
-        { "id": "damage_taken", "description": "What the defender's action scores on the poser (Attack 2, others 0).", "target": "caster", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "defender.action" }, "defender": { "var": "caster.action" } }] } }
+        { "id": "damage_taken", "description": "What the defender's action scores on the poser (Attack 1, others 0).", "target": "caster", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "defender.action" }, "defender": { "var": "caster.action" } }] } }
       ],
       "validation": [
         { "id": "code_unchanged", "description": "The code stays P.", "assert": { "==": [{ "var": "proposal.data.code" }, { "var": "entry.data.code" }] } },
@@ -84,7 +84,7 @@
         { "id": "may_cast_non_instant", "description": "Empty Posture emits.", "target": "caster", "unit": "tokens", "value": { "rule": ["action_can_cast_non_instant", { "action": "EP" }] } },
         { "id": "combat_action", "description": "The action combat is judged on after class stances: A / B for Reaver / Barbarian, else EP (the Monk's EP-as-Move stance was dropped, CR 2026-11-17).", "target": "caster", "unit": "actions", "value": { "if": [{ "includes": [{ "var": "caster.permanents" }, "class_reaver"] }, "A", { "includes": [{ "var": "caster.permanents" }, "class_barbarian"] }, "B", "EP"] } },
         { "id": "combat_damage", "description": "EP deals nothing by itself (matrix row 0).", "target": "target", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": "EP", "defender": { "var": "defender.action" } }] } },
-        { "id": "damage_taken", "description": "What the defender's action scores on a plain EP (Attack 2, Posture 1, Move/Block 0).", "target": "caster", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "defender.action" }, "defender": "EP" }] } },
+        { "id": "damage_taken", "description": "What the defender's action scores on a plain EP (Attack 1, Posture 1, Move/Block 0).", "target": "caster", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "defender.action" }, "defender": "EP" }] } },
         { "id": "cards_discarded", "description": "No card leaves the hand.", "target": "caster", "unit": "cards", "value": 0 }
       ],
       "validation": [
@@ -103,7 +103,7 @@
         { "id": "hexes_moved", "description": "Halfway toward the target: ceil(dist / 2), at least 1.", "target": "caster", "unit": "hexes", "value": { "max": [1, { "ceil": [{ "/": [{ "var": "dist" }, 2] }] }] } },
         { "id": "may_cast_non_instant", "description": "Empty Move emits like Empty Posture.", "target": "caster", "unit": "tokens", "value": { "rule": ["action_can_cast_non_instant", { "action": "EP" }] } },
         { "id": "combat_action", "description": "The action combat is judged on: A for a Reaver, B for a Barbarian (CR 2026-11-18 (a); the EM still moves, ruling 2026-11-19), else EM.", "target": "caster", "unit": "actions", "value": { "if": [{ "includes": [{ "var": "caster.permanents" }, "class_reaver"] }, "A", { "includes": [{ "var": "caster.permanents" }, "class_barbarian"] }, "B", "EM"] } },
-        { "id": "damage_taken", "description": "What the defender's action scores on a plain EM, as on a plain EP (Attack 2, Posture 1, Move/Block 0 — user 2026-12-07: Attack and Posture beat EM, Block does not).", "target": "caster", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "defender.action" }, "defender": "EM" }] } }
+        { "id": "damage_taken", "description": "What the defender's action scores on a plain EM, as on a plain EP (Attack 1, Posture 1, Move/Block 0 — user 2026-12-07: Attack and Posture beat EM, Block does not).", "target": "caster", "unit": "damage", "value": { "rule": ["rps_edge", { "actor": { "var": "defender.action" }, "defender": "EM" }] } }
       ],
       "validation": [
         { "id": "code_unchanged", "description": "The code stays EM.", "assert": { "==": [{ "var": "proposal.data.code" }, { "var": "entry.data.code" }] } },
