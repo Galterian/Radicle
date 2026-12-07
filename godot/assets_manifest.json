@@ -1,6 +1,6 @@
 {
-  "generated": "2026-12-07T13:45:02.055Z",
-  "total_bytes": 633247287,
+  "generated": "2026-12-07T14:18:36.487Z",
+  "total_bytes": 633253982,
   "count": 4179,
   "missing": 0,
   "entries": [
@@ -20416,7 +20416,7 @@
     },
     {
       "path": "data/classes.json",
-      "size": 595374,
+      "size": 602069,
       "src": "code"
     },
     {

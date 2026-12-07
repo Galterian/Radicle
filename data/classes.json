@@ -2076,8 +2076,45 @@
           "origin": "user_ruling",
           "parent_version": "1.1.0",
           "rebalance_links": ["class_witch", "class_priest"],
-          "status": "canonical",
+          "status": "superseded",
           "version": "1.2.0",
+          "vote_log": [],
+          "weight": 0.99
+        },
+        {
+          "author_peer_id": "",
+          "created_at": "2026-12-07",
+          "data": {"ability_kind": "once_per_round", "colors": ["elem_souls", "elem_air", "elem_concentration", "elem_harmony"], "text": "Once per turn, by itself: the first time in a turn an enemy Attack is about to deal you combat damage, this ability is used by itself and becomes inactive until the next turn. A random nearby enemy (within 3 hexes) returns its Action to its hand and must play another Action card from its hand instead — it may hold the same kind, so it can still go badly for you.", "passive": true, "range": 3, "publish_range": 6, "trigger": "attack"},
+          "logic": {
+            "description": "Class permanent, user rework 2026-11-14 (version 1.1.0). Colours: W (souls), M (air), Wi (concentration/harmony); destroyed colour by colour → archive, recast by emitting every colour (unchanged). Ability: PASSIVE, once per turn (hg.turn = 3 actions), no click. The first time in a turn the Manipulator is about to take COMBAT damage (a positive Attack / Block / Posture strike of the damage matrix in the main action — not bonus rounds, spells, traps, tokens or combos) the ability fires by itself and is spent until the next turn. A random enemy within range (3 hexes, pre-action tiles; index = sha(Manipulator's reveal salt : turn.action) mod the sorted candidates) returns its revealed Action — and every skill riding on it, Battle Trance included — to its hand and plays another Action card from its hand instead; it may be the same kind. A non-instant cast or a Rule 24 emission survives only if the new action still emits (P/EP, Reaver A, Monk M/EM); an interrupted cast is discarded (Rule 19). The round is then resolved again with the swap. Determinism: hands are private, so every unit within publish_range (6) of an enemy Manipulator commits `manip_alt` = one random OTHER Action card of its hand (Empty Posture when it has none), part of the commit hash; candidates without it cannot be picked. The ability is only spent when a swap happens. Code: game/class-manipulator.mjs, peer.mjs doPlanningEnd (manip_alt) and doResolution (probe + swap). Paper text 1.0.0: \"Force a player to act as a monster: draw a random Action card from their hand (not deck for monsters) and force them to use it.\" CR 2026-11-17 (1.2.0): only an incoming enemy Attack triggers the swap (data trigger \"attack\"), not a Block / Posture strike.",
+            "prerequisites": [
+              {"id": "class_card_held", "description": "The class card stands in the caster's permanents (not archived).", "when": {"and": [{"includes": [{"var": "caster.permanents"}, "class_manipulator"]}, {"!": {"var": "caster.class_archived"}}]}},
+              {"id": "not_used_this_turn", "description": "Once per turn (hg.turn = 3 actions): class_used_turn differs from the current turn.", "when": {"!=": [{"var": "caster.class_used_turn"}, {"var": "turn"}]}},
+              {"id": "about_to_take_attack_damage", "description": "CR 2026-11-17: a positive matrix strike of an enemy ATTACK (main action) is about to land on the Manipulator (probe run of the round).", "when": {">": [{"var": "incoming.attack_damage"}, 0]}},
+              {"id": "enemy_nearby_with_alt", "description": "The picked unit is an enemy within range (3) that committed a fallback Action (manip_alt).", "when": {"and": [{"rule": ["is_enemy", {"a_alliance": {"var": "caster.alliance"}, "b_alliance": {"var": "target.alliance"}}]}, {"<=": [{"var": "dist"}, 3]}, {"!!": {"var": "target.manip_alt"}}]}}
+            ],
+            "effects": [
+              {"id": "colours", "description": "The class colours (stat groups of its elements): W, M, Wi.", "target": "caster", "unit": "colours", "value": ["world", "matter", "will"]},
+              {"id": "colour_falls", "description": "An adjacent enemy's emission of one of the colour's elements strikes the colour down on a die of 6 (one colour per action).", "target": "caster", "unit": "colour", "value": {"rule": ["class_colour_falls", {"die": {"var": "die"}, "elem": {"var": "cast.elem"}, "colour_elems": {"var": "cast.colour_elems"}, "adjacent": {"rule": ["in_contact", {"dist": {"var": "dist"}}]}}]}},
+              {"id": "to_archive", "description": "Every colour down → the card leaves the board for the owner's archive.", "target": "caster", "unit": "archive", "value": {"rule": ["class_colours_all_down", {"colours": ["world", "matter", "will"], "down": {"var": "caster.class_down"}}]}},
+              {"id": "recast", "description": "From the archive: emit every colour (any successful roll, power 1) → back on the board as initially.", "target": "caster", "unit": "recast", "value": {"rule": ["class_progress_complete", {"colours": ["world", "matter", "will"], "done": {"var": "caster.class_progress.done"}}]}},
+              {"id": "swap_action", "description": "The target's action becomes its committed alt Action (riding skills return to its hand); the action is resolved again.", "target": "target", "unit": "action", "value": {"var": "target.manip_alt.code"}},
+              {"id": "spent_for_turn", "description": "The ability is inactive until the next turn.", "target": "caster", "unit": "class_used_turn", "value": {"var": "turn"}}
+            ],
+            "validation": [
+              {"id": "colors_within_one", "description": "Colour count stays within +-1 of canonical.", "assert": {"<=": [{"abs": [{"-": [{"count": [{"var": "proposal.data.colors"}]}, {"count": [{"var": "entry.data.colors"}]}]}]}, 1]}},
+              {"id": "ability_kind_valid", "description": "ability_kind is passive | once_per_round | static | tap.", "assert": {"in": [{"var": "proposal.data.ability_kind"}, ["passive", "once_per_round", "static", "tap"]]}},
+              {"id": "range_positive", "description": "The nearby range is at least 1 hex.", "assert": {">=": [{"var": "proposal.data.range"}, 1]}},
+              {"id": "has_text", "description": "The ability text is kept.", "assert": {">": [{"len": [{"var": "proposal.data.text"}]}, 10]}}
+            ],
+            "references": ["class_colour_falls", "class_colours_all_down", "class_progress_complete", "in_contact", "is_enemy"]
+          },
+          "notes": "user 2026-12-07: once per turn max, so listed under once per turn (ability_kind once_per_round, like Prophet); behaviour unchanged: passive, fires by itself",
+          "origin": "user_ruling",
+          "parent_version": "1.2.0",
+          "rebalance_links": ["class_witch", "class_priest"],
+          "status": "canonical",
+          "version": "1.2.1",
           "vote_log": [],
           "weight": 1.0
         }

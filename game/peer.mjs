@@ -14622,6 +14622,7 @@ const START_CLOCK_ENV = (ENV.START_ACTION ?? '') !== '' ? { action: Number(ENV.S
   : (ENV.START_TURN ?? '') !== '' ? { turn: Number(ENV.START_TURN), round: Number(ENV.START_ROUND || 0), source: ENV.START_CLOCK_SRC || 'START_TURN' } : null;
 let joinedClock = false;        // join sync adopted the mesh clock → the startup enterPhase must not shift it again
 let joinAbstainAction = -1;     // the action we joined in the middle of (reveal / resolution): not resolved here
+let joinSatOutPlanning = false; // …joined in its planning window and sat it out on purpose: never re-join that window
 // The no-damage zones laid earlier this turn by actions we did not resolve (Swarm-0544 T4.R3) — from the
 // zones_json of the peers already at our action (merge-order.mjs meshZones).
 function adoptMeshZones(why) {
@@ -14669,11 +14670,17 @@ async function syncClockFromMesh() {
   // Only planning is safe to drop into: the handshake phases assume we
   // committed. Joining mid-handshake means we sit this action out (rule 6):
   // no doResolution and no state hash for it (tick → joinAbstainAction).
-  currentPhase = pick.phase === 'planning' ? 'planning' : 'resolution';
+  // Joined in planning: sit that action out too (2026-12-07, swarm-1419 T0.R1, 4 divergences): a joiner's first
+  // seconds are its own startup — the "Test my team" follower stalled 3.7 s right after joining — so its commit and
+  // reveal reached the cohort after they had resolved, while it resolved its own reveal. Sitting out, it is a silent
+  // member like any other (the cohort resolves it from the planning-end snapshots, roundBase); it plays from the next
+  // action. JOIN_PLAY_FIRST=1 restores joining the planning window.
+  const sitOut = pick.phase !== 'planning' || ENV.JOIN_PLAY_FIRST !== '1';
+  currentPhase = sitOut ? 'resolution' : 'planning';
   phaseEndsAt = (typeof pick.phase_ends_at === 'number' && pick.phase_ends_at > Date.now()) ? pick.phase_ends_at : Date.now();
   roundDeadline = currentPhase === 'planning' ? phaseEndsAt : Date.now();
   // Abstaining: wait for the cohort to leave this action (tick), capped like any handshake.
-  if (currentPhase !== 'planning') { joinAbstainAction = hg.action; phaseEndsAt = Date.now() + HANDSHAKE_HARD_CAP_MS; }
+  if (sitOut) { joinAbstainAction = hg.action; joinSatOutPlanning = pick.phase === 'planning'; phaseEndsAt = Date.now() + HANDSHAKE_HARD_CAP_MS; }
   joinedClock = true;
   console.log(`[${PEER_LABEL}] join sync: adopted turn ${hg.turn} round ${hg.round} / ${currentPhase} from ${ref.peer_id} (${others.length} live peers heard after ${Date.now() - t0}ms; cohort ${pick.cohort} at that action)`);
   if (currentPhase === 'planning') adoptMeshZones('joined in planning');
@@ -14722,10 +14729,11 @@ async function tick() {
         // Joined in the middle of this action's handshake (Swarm-0407 T2.R3): we hold neither a commit
         // of our own nor a guaranteed-complete view of what it resolves, so it is not resolved here and
         // we publish no state hash for it (like fxRes.abstain). Let the cohort finish it, then plan the next.
-        const busy = livePeers().some(p => p.peer_id !== PEER_ID_STRING && p.action === hg.action && p.phase !== 'planning' && Date.parse(p.last_seen || 0) > Date.now() - 20_000);
+        // (sat out a planning join: the cohort still planning this action is busy with it too — wait for it to move on)
+        const busy = livePeers().some(p => p.peer_id !== PEER_ID_STRING && p.action === hg.action && (joinSatOutPlanning || p.phase !== 'planning') && Date.parse(p.last_seen || 0) > Date.now() - 20_000);
         // endRound publishes the NEXT action still labelled 'resolution' (and only Gun hears the planning
         // update after it): if the cohort turns out to be planning this action, join its window instead.
-        const planEnd = busy ? null : cohortDeadline(livePeers().filter(p => p.peer_id !== PEER_ID_STRING), hg.action);
+        const planEnd = busy || joinSatOutPlanning ? null : cohortDeadline(livePeers().filter(p => p.peer_id !== PEER_ID_STRING), hg.action);
         if (planEnd !== null && planEnd > Date.now() + 1000) {
           joinAbstainAction = -1; currentPhase = 'planning'; phaseEndsAt = roundDeadline = planEnd;
           console.log(`[${PEER_LABEL}] join sync: the cohort is still planning T${hg.turn}.R${hg.round + 1} — joining its window (${planEnd - Date.now()}ms left)`);
@@ -14736,7 +14744,8 @@ async function tick() {
         }
         if (busy && !expired) return;
         joinAbstainAction = -1;
-        console.log(`[${PEER_LABEL}] join sync: abstained from T${hg.turn}.R${hg.round + 1} (joined mid-handshake) — not resolved here, no state hash`);
+        console.log(`[${PEER_LABEL}] join sync: abstained from T${hg.turn}.R${hg.round + 1} (joined ${joinSatOutPlanning ? 'in its planning' : 'mid-handshake'}) — not resolved here, no state hash`);
+        joinSatOutPlanning = false;
         await endRound();
         checkStandoff();
         catchUpClock();
