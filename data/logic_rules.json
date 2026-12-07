@@ -282,16 +282,18 @@
     {
       "id": "rps_edge",
       "name": "Resolution matrix edge",
-      "description": "Bonus damage an actor's action gains over the defender's: Attack beats Posture, Posture beats Move, Move beats Block, Block beats Attack (1 each); base damage 1 for Attack, 0 otherwise. Empty actions resolve as the enemy prefers (battle_system empty_resolution_rule): Attack treats EP as Posture (A vs EP = 2), Posture treats EP as Empty Move (1), Block treats EM as Move (1); Move/Block vs EP and Attack/Posture vs EM are neutral. Pass actor and defender action codes.",
+      "description": "Bonus damage an actor's action gains over the defender's: Attack beats Posture, Posture beats Move, Move beats Block, Block beats Attack (1 each); base damage 1 for Attack, 0 otherwise. Empty actions are read as the action they lose to (battle_system empty_resolution_rule, 1.1.0 — user 2026-12-07): Attack treats EP and EM as Posture (A vs EP / EM = 2), Posture treats them as Move (1); Move and Block beat neither (Block reads EM as Move, and Move beats Block). Pass actor and defender action codes.",
       "tags": ["resolution", "rule_7", "battle_system"],
       "params": {"actor": {"type": "string"}, "defender": {"type": "string"}},
-      "logic": {"+": [{"if": [{"==": [{"param": "actor"}, "A"]}, 1, 0]}, {"if": [{"and": [{"==": [{"param": "actor"}, "A"]}, {"in": [{"param": "defender"}, ["P", "EP"]]}]}, 1, {"and": [{"==": [{"param": "actor"}, "P"]}, {"in": [{"param": "defender"}, ["M", "EM", "EP"]]}]}, 1, {"and": [{"==": [{"param": "actor"}, "M"]}, {"==": [{"param": "defender"}, "B"]}]}, 1, {"and": [{"==": [{"param": "actor"}, "B"]}, {"in": [{"param": "defender"}, ["A", "EM"]]}]}, 1, 0]}]},
+      "logic": {"+": [{"if": [{"==": [{"param": "actor"}, "A"]}, 1, 0]}, {"if": [{"and": [{"==": [{"param": "actor"}, "A"]}, {"in": [{"param": "defender"}, ["P", "EP", "EM"]]}]}, 1, {"and": [{"==": [{"param": "actor"}, "P"]}, {"in": [{"param": "defender"}, ["M", "EM", "EP"]]}]}, 1, {"and": [{"==": [{"param": "actor"}, "M"]}, {"==": [{"param": "defender"}, "B"]}]}, 1, {"and": [{"==": [{"param": "actor"}, "B"]}, {"==": [{"param": "defender"}, "A"]}]}, 1, 0]}]},
       "examples": [
         {"args": {"actor": "A", "defender": "P"}, "expect": 2},
         {"args": {"actor": "B", "defender": "A"}, "expect": 1},
         {"args": {"actor": "A", "defender": "B"}, "expect": 1},
         {"args": {"actor": "M", "defender": "A"}, "expect": 0},
-        {"args": {"actor": "B", "defender": "EM"}, "expect": 1},
+        {"args": {"actor": "B", "defender": "EM"}, "expect": 0},
+        {"args": {"actor": "A", "defender": "EM"}, "expect": 2},
+        {"args": {"actor": "P", "defender": "EM"}, "expect": 1},
         {"args": {"actor": "M", "defender": "EP"}, "expect": 0}
       ]
     },

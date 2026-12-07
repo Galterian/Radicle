@@ -1619,7 +1619,8 @@ function updateDimOutButton() {
   const left = myDimOutLeft();
   b.hidden = !me || !!me.owner_peer_id || me.creature_id || !(me.life > 0);
   b.classList.toggle('active', left != null);
-  b.textContent = left != null ? `⇱ Out in ${left}` : '⇱ Dimension Out';
+  // the phone's tool column (m-tools, user 2026-12-07 "in the most compact way"): the glyph, and the rounds left
+  b.textContent = IS_MOBILE_UI ? (left != null ? `⇱${left}` : '⇱') : left != null ? `⇱ Out in ${left}` : '⇱ Dimension Out';
 }
 function dimOutDone(m) {
   logUI(`⇱ you left ${m.dimension || 'the dimension'} — back to the menu`, 'phase');
@@ -4824,6 +4825,9 @@ function wireInput() {
     bar.id = 'm-tools';
     bar.innerHTML = `<button type="button" data-t="commit" title="commit">✔</button><button type="button" data-t="centre" title="recentre on my hero">⌖</button><button type="button" data-t="mute" title="sound"></button><button type="button" data-t="log" title="event log">☰</button>`;
     document.body.appendChild(bar);
+    // Dimension Out joins the column, last (user 2026-12-07): the same button (its click handler and hide rules stay)
+    const dob = document.getElementById('dimout-btn');
+    if (dob) { bar.appendChild(dob); updateDimOutButton(); }
     const muteBtn = bar.querySelector('[data-t="mute"]');
     const paintMute = () => { muteBtn.textContent = sounds.muted ? '🔇' : '🔊'; };
     paintMute();

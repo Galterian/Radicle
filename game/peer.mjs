@@ -548,6 +548,8 @@ for (const n of ['battle_system', 'actions', 'characters', 'creatures', 'classes
 }
 // Villagers are played like creatures (their own stats, deck, life): the GameModels NPC units join data.creatures.
 Object.assign(data.creatures, npcCreatureEntries(GAMEMODELS));
+// …and their unit types (a summoned Berserker is a 'Dwarf Berserker' of the dwarves) for the voice
+for (const [id, n] of Object.entries(GAMEMODELS?.npcs || {})) if (n?.resources?.wbc3_name && !UNIT_TYPE[id]) UNIT_TYPE[id] = { unit: String(n.resources.wbc3_name), race: String(n.resources.wbc3_race || '') };
 // Class isolation phase 1: the classes are the bundled definitions (game/classes-data), not data/classes.json.
 // A broken definition would silently drop a class on this peer only: refuse to start instead.
 if (classBundleErrors().length) { console.error(`[classes] invalid class definitions:\n  ${classBundleErrors().join('\n  ')}`); peerExit(1); }
@@ -11203,7 +11205,7 @@ function raidHeroTick(edits, ledger) {
     if (rec.ask === PEER_ID_STRING && !joined && !raidAsked.has(key) && (phase === 'gather' || phase === 'march')) {
       raidAsked.add(key);
       console.log(`[${PEER_LABEL}] raid: ${rec.gate || 'the GateKeeper'} of ${v.team} asks me to join raid #${o.n} on ${raidTargetWords(rec.target, me)}`);
-      broadcastUI(handMsg({ notice: `⚔ ${rec.gate || 'The GateKeeper'} of ${v.team} asks you to join the raid on ${raidTargetWords(rec.target, me)} — talk to him at the gate ("Join the raid …?"). It marches ${phase === 'march' ? 'now' : `in ${Math.max(0, (rec.turn ?? 0) + cfg.wait_turns - hg.turn)} turns`}, with you or without.` }));
+      broadcastUI(handMsg({ notice: `⚔ ${rec.gate || 'The GateKeeper'} of ${v.team} asks you to join the raid on ${raidTargetWords(rec.target, me)} — talk to him at the gate (${compassOf(me, v)}, ${Math.round(_hd(me, v))} hexes from you: "Join the raid …?"). It marches ${phase === 'march' ? 'now' : `in ${Math.max(0, (rec.turn ?? 0) + cfg.wait_turns - hg.turn)} turns`}, with you or without.` }));
     }
     // the den breaks: every guardian fallen and a raider (a party unit, an ally, a hero who joined) on it for one action
     if (phase === 'march' && rec.target.kind === 'den') {
@@ -11231,7 +11233,11 @@ function raidHeroTick(edits, ledger) {
       const alive = all.filter(u => raidAlive(u.label));
       const lead = peersPublic.get(`peer:${rec.lead}`);
       const from = lead && Number.isInteger(lead.tile_q) && (lead.life ?? 0) > 0 ? _tq(lead) : v;
-      line = `⚔ Raid #${o.n} of ${v.team} on ${rec.target.name}: ${phase === 'gather' ? `gathering (${joined ? 'you are in' : 'join at the gate'}; marches in ${Math.max(0, (rec.turn ?? 0) + cfg.wait_turns - hg.turn)} turns)` : 'marching'}`
+      // the way to go FIRST (user 2026-12-07: "put the guidance direction like south-west 22 hexes" — the pill is cut
+      // at 46 characters): to the gate while it gathers and I am not in yet, else to the target
+      const toGate = phase === 'gather' && !joined, goal = toGate ? v : rec.target, far = Math.round(_hd(me, goal));
+      const go = far ? `${toGate ? 'gate' : 'target'} ${compassOf(me, goal)} ${far} hexes` : `at the ${toGate ? 'gate' : 'target'}`;
+      line = `⚔ ${go} · Raid #${o.n} of ${v.team} on ${rec.target.name}: ${phase === 'gather' ? `gathering (${joined ? 'you are in' : 'join at the gate'}; marches in ${Math.max(0, (rec.turn ?? 0) + cfg.wait_turns - hg.turn)} turns)` : 'marching'}`
         + ` · party ${alive.length}/${all.length}: ${alive.map(u => String(u.name || u.label).split(',')[0]).join(', ') || '—'}${o.joiners.size ? ` + ${o.joiners.size} hero${o.joiners.size === 1 ? '' : 'es'}` : ''}`
         + ` · target ${compassOf(me, rec.target)}, ${Math.round(_hd(me, rec.target))} hexes from you${from !== v ? `, ${Math.round(_hd(from, rec.target))} from the leader` : ''}`;
     }
@@ -12619,13 +12625,18 @@ function ttInfo() {
   const classes = [...new Set([entity.classId, ...(NPC_DEF?.unit?.classes || [])].filter(Boolean))];
   const mix = roleMix({ actions, effects, skills, classes, breath: !!NPC_DEF?.unit?.breath, stats: entity.stats });
   const v = VILLAGE_ID ? villageById(MAP_SEED, VILLAGE_ID) : null, key = homeLabel(PEER_LABEL);
-  const b = v ? npcBehaviour(MAP_SEED, v, key) : null;   // null without the catalog's behaviours (it checks)
-  const race = NPC_DEF?.race || v?.race || '';
-  const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !NPC_DEF;
-  const facts = unitFacts({ seed: MAP_SEED, key, race, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[race]?.temper || '', creature, gender: NPC_DEF?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
+  // a summoned / raised village unit type (CREATURE_ID = a GameModels npc id) speaks as that person: its race, role, gender
+  const def = NPC_DEF || (CREATURE_ID ? GAMEMODELS?.npcs?.[CREATURE_ID] || null : null);
   // my unit type (a villager's GameModels unit, else my look, else my character / creature: a Troll) — the voice hears it (user 2026-12-07)
-  const look = NPC_DEF?.resources?.wbc3_name ? { unit: String(NPC_DEF.resources.wbc3_name), race: raceKeyOf(NPC_DEF.resources.wbc3_race) } : unitTypeOf(myLookId(), CHARACTER_ID, CREATURE_ID);
-  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || look.race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look.unit, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
+  const look = def?.resources?.wbc3_name ? { unit: String(def.resources.wbc3_name), race: raceKeyOf(def.resources.wbc3_race) } : unitTypeOf(myLookId(), CHARACTER_ID, CREATURE_ID);
+  const race = def?.race || v?.race || '';
+  // a summoned unit has no village, so no village gives it a personality: it gets one of its race's own, seeded by what it is
+  // and its label (user 2026-12-07: "speak based on his unit type, personality, race and temper", not like the hero)
+  const pr = race || look.race;
+  const b = v ? npcBehaviour(MAP_SEED, v, key) : IS_COMPANION && pr ? npcBehaviour(MAP_SEED, { id: `sum:${CREATURE_ID || CHARACTER_ID}`, race: pr }, key) : null;   // null without the catalog's behaviours (it checks)
+  const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !def;
+  const facts = unitFacts({ seed: MAP_SEED, key, race: pr, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[pr]?.temper || '', creature, gender: def?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
+  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || look.race, role: def?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look.unit, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !def?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
   return ttInfoCache;
 }
 // My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
@@ -12836,7 +12847,10 @@ function ttSnapFields() {
 }
 function ttSnapBuild() {
   if (!IS_HUMAN) { const o = { voice_who_json: JSON.stringify(ttInfo().who) }, t = ttSnap(); if (t) o.tt_json = t; return o; }
-  return IS_COMPANION || SHADOW_OF ? {} : ttHeroSnap();
+  // a human's summoned unit (alliance player → IS_HUMAN) is no hero: it still has its own voice — its unit type, race,
+  // temper and personality (user 2026-12-07), else every listener seeds a plain one from its look
+  if (IS_COMPANION) return { voice_who_json: JSON.stringify(ttInfo().who) };
+  return SHADOW_OF ? {} : ttHeroSnap();
 }
 const ttAskedSelf = new Set(), ttDoneSeen = new Map(), ttRepSeen = new Map(), ttWordsMem = new Map(), ttTries = new Map();
 let ttWriting = false, ttWordsWhy = '';
@@ -12995,7 +13009,7 @@ function unitTypeOf(ref, ...ids) {
   return { unit: '', race: '' };
 }
 function ttsVoiceFor(id, lang = '') {
-  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN ? '' : JSON.stringify(ttInfo().who), name: entity.name, life_max: entity.lifeMax, resources_id: myLookId(), character_id: CHARACTER_ID } : peersPublic.get(id);
+  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN && !IS_COMPANION ? '' : JSON.stringify(ttInfo().who), name: entity.name, life_max: entity.lifeMax, resources_id: myLookId(), character_id: CHARACTER_ID } : peersPublic.get(id);
   let who = null;
   try { who = p?.voice_who_json ? JSON.parse(p.voice_who_json) : null; } catch {}
   const look = unitTypeOf(p?.resources_id, p?.character_id, p?.creature_id);   // a hero publishes no who: its look still says what it is (a Troll)

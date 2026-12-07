@@ -378,6 +378,30 @@ export const shortText = (t, n = 140) => {
 };
 export const prettyId = (id) => String(id || '').replace(/^(class|skill|effect|elem|char|mon)_/, '').replace(/_/g, ' ');
 // Repo-relative asset path (assets/…) → URL the server answers (/assets/…); same as sprites.js assetUrl.
+// The elements as the in-game card shows them (main.js elementById: an icon + its tint), for the deck editor's cost
+// tags (user 2026-12-07: "I don't see the Elements used in the effects" — lone glyphs read as nothing). Loaded once;
+// without /data/elements.json the tag keeps its glyph and name.
+const ELEM_TINT = { 'red-flesh': '#d6565a', 'orange-red': '#ff8847', 'cyan-ice': '#6bd4e3', 'yellow-gold': '#f0c861', 'blue-sea': '#5a9cd6',
+  'green-earth': '#78b56a', 'violet-mind': '#a08eff', 'gray-mist': '#aab2bd', 'white-light': '#eef4ff', 'brown-earth': '#8a6a3a',
+  'silver-time': '#c7d1dc', 'gold-harmony': '#f6d774', 'purple-souls': '#a08eff',
+  // the hints data/elements.json uses today (one colour each, so ten elements read apart)
+  violet: '#b48cff', indigo: '#7f86ff', 'deep-blue': '#4f7fe0', 'sky-blue': '#8fd0ff', aqua: '#4fd6c8', brown: '#b08550', silver: '#c7d1dc', gold: '#f6d774' };
+const ELEMS = new Map();
+let elemsReady = null;
+function loadElems() {
+  return elemsReady ||= fetch('/data/elements.json').then(r => (r.ok ? r.json() : null)).then(j => {
+    for (const e of j?.entries || []) {
+      const v = (e.versions || []).filter(x => x.status !== 'rejected').sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0))[0] || {};
+      const res = e.resources || v.data?.resources || {}, sp = res.sprites || {};
+      ELEMS.set(e.id, { name: e.name || prettyId(e.id), tint: ELEM_TINT[v.data?.color_hint] || '#c9a65a', icon: res.icon?.path || sp.info?.path || sp.effect?.path || null });
+    }
+  }).catch(() => {});
+}
+const elemTag = (e) => {
+  const x = ELEMS.get(e), name = x?.name || prettyId(e), icon = x?.icon ? assetUrl(x.icon) : null;
+  return h('span', { class: `pe-flag pe-elem el-${String(e).replace(/^elem_/, '')}`, title: `${name} element`, style: `--el-tint:${x?.tint || '#c9a65a'}` },
+    icon ? h('img', { src: icon, alt: '' }) : h('span', { class: 'pe-elem-g', text: ELEM_GLYPH[e] || '?' }), h('span', { text: name }));
+};
 export const assetUrl = (p) => p ? `/${String(p).replace(/\\/g, '/').replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')}` : null;
 
 // ---------------------------------------------------------------------------------------------
@@ -1235,6 +1259,7 @@ async function openCharacterEditor(mode, charId) {
   let cat, c;
   try {
     cat = await getCatalog();
+    await loadElems();   // the element icons / names for the cost tags (once)
     if (create) c = (await api('POST', '/api/profile/draft')).character;
     else {
       await reloadProfile();
@@ -1418,7 +1443,7 @@ async function openCharacterEditor(mode, charId) {
       const elems = info?.elements || [];
       const flags = cardFlags(x.kind, info);
       // the element cost as glyph tags ahead of perm / dmg / buy (user 2026-12-05)
-      const elemTags = elems.map(e => h('span', { class: `pe-flag pe-elem el-${String(e).replace(/^elem_/, '')}`, text: ELEM_GLYPH[e] || '?', title: prettyId(e) }));
+      const elemTags = elems.map(elemTag);   // icon + name in the element's colour (2026-12-07)
       // Player-branch effect / skill (chaosD6-Effects / -Skills): source badge; built-in (main) ones show nothing.
       const src = effectSource(x.source ? x : null) || effectSource(info?.source ? info : null) || effectSource(x.id);
       cardsBox.append(h('button', {

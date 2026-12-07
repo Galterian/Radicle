@@ -1017,6 +1017,8 @@ html.mobile #m-tools { position: fixed; left: 6px; top: 24px; display: flex; fle
 html.mobile #m-tools button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #ffffff2a; background: rgba(10, 13, 20, 0.55); color: #e8ecf1; font-size: 15px; line-height: 1; padding: 0; }
 html.mobile #m-tools button[data-t="commit"] { background: rgba(160, 142, 255, 0.35); border-color: #a08eff; }
 html.mobile #m-tools button:active { transform: scale(0.94); }
+/* Dimension Out in the tool column (2026-12-07): round like the others, its purple kept; "⇱7" while channelling */
+html.mobile #m-tools .dimout-btn { margin: 0; min-height: 0; font-size: 13px; font-weight: 700; border-color: #6e4bb0; background: rgba(42, 28, 72, 0.7); }
 #m-toasts { display: none; }
 html.mobile #m-toasts { display: flex; flex-direction: column; align-items: center; gap: 3px; position: fixed; top: 22px; left: calc((100vw - var(--m-panel-w)) / 2); transform: translateX(-50%); z-index: 30; pointer-events: none; }
 html.mobile .m-toast { padding: 2px 10px; border-radius: 999px; background: rgba(10, 13, 20, 0.72); color: #e8ecf1; font-size: 11px; font-weight: 600; white-space: nowrap; text-shadow: 0 1px 1px #000; transition: opacity .5s ease, transform .5s ease; }
@@ -1551,6 +1553,12 @@ html.mobile .join-team-btn { min-height: 34px; font-size: 13px; padding: 4px 12p
 .pe-flag { font-size: 10px; line-height: 1.4; padding: 0 5px; border-radius: 3px; background: #1d2636; color: #a9bad3; border: 1px solid #2a3850; text-transform: uppercase; letter-spacing: .03em; }
 .pe-flag.perm { background: #2b2440; color: #d6b8ff; border-color: #5a3f8f; }
 .pe-flag.pe-elem { text-transform: none; letter-spacing: 0; padding: 0 4px; color: #e8c272; border-color: #5a4a20; background: #1f1a10; }
+/* 2026-12-07: the element as the in-game chip shows it — its round icon (first frame of the sheet) + its name, tinted */
+.pe-flag.pe-elem { --el-tint: #c9a65a; display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px 1px 2px; font-size: 11px; font-weight: 600;
+  color: var(--el-tint); border-color: color-mix(in srgb, var(--el-tint) 55%, transparent); background: color-mix(in srgb, var(--el-tint) 14%, #0b0d12); }
+.pe-flag.pe-elem img { width: 14px; height: 14px; border-radius: 50%; object-fit: cover; object-position: 0 50%; image-rendering: pixelated; box-shadow: 0 0 0 1px var(--el-tint); }
+.pe-flag.pe-elem .pe-elem-g { width: 14px; text-align: center; }
+html.mobile .pe-flag.pe-elem { font-size: 12px; }
 /* A card won from a kill glows until the player taps it (user ruling 2026-11-13). */
 .pe-card.is-new { opacity: 1; border-color: #e8c272; border-left-color: #ffd34d; animation: pe-new-glow 1.6s ease-in-out 3 forwards; }
 .pe-card-new { font-size: 10px; font-weight: 700; color: #1a1406; background: #ffd34d; border-radius: 3px; padding: 0 5px; }

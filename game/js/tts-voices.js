@@ -219,6 +219,7 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, Math.round(x)));
 // The personality must be HEARD (user 2026-12-07 on the phone: "always the standard female and male English voices,
 // no personality"): the tables above are relative; their sum is scaled by these before the seeded jitter.
 const PITCH_GAIN = 1.7, RATE_GAIN = 1.5;
+const SOFT = (x, m) => m * Math.tanh(x / m);   // a soft limit: near ±m it bends instead of cutting off
 // A unit's gender from its name (the generator records none; user 2026-12-07: Hilda spoke as a man): a title first, then
 // the given name (the first word before a comma) — fantasy given names ending -a / -ia / -elle / -wen … read female,
 // a hard consonant male; anything else null (the caller seeds it).
@@ -287,9 +288,9 @@ const ST_RACE = {
 // take all of them into account"): every source votes for styles with a weight; the voice blends the top three
 // (voiceFor: prosody = the weighted mean of their pitch / rate / volume; the leader picks the voice and the way of
 // speaking, the second adds its manner). Weights: a beast / engine body 4 (a Troll stays deep whatever else), the
-// 8B's own choice 3, each persona trait 2.5, the unit type 2, its courage / age 2–3, a sneaky name 1.5, temper and
+// 8B's own choice 3, the unit type 3 (user 2026-12-07: "use more the unit type"), each persona trait 2.5, its courage / age 2–3, a sneaky name 1.5, temper and
 // race 1. Nothing at all → plain.
-const VW = { body: 4, from8B: 3, trait: 2.5, unit: 2, courage: 3, cautious: 1, age: 2, name: 1.5, temper: 1, race: 1, creature: 3 };
+const VW = { body: 4, from8B: 3, trait: 2.5, unit: 3, courage: 3, cautious: 1, age: 2, name: 1.5, temper: 1, race: 1, creature: 3 };
 const TEMPER_ST = { volatile: ['angry', 1], touchy: ['angry', 0.5], calm: ['wise', 1] };
 export function voiceMix(who = {}) {
   const h = who.hint || {}, role = String(who.role || ''), unit = String(who.unit || ''), name = `${who.name || ''} ${unit}`.trim();   // the unit type (a WBC3 look: Troll) counts like the name
@@ -389,19 +390,29 @@ export function voiceFor(who = {}) {
   if (Number.isFinite(h.pitch)) pitch += h.pitch;
   if (Number.isFinite(h.rate)) rate += h.rate;
   // the style leads; race / role / temper / traits shade it (scaled down so two styles never meet in the middle)
-  pitch = B[0] + pitch * 0.8; rate = B[1] + rate * 0.8; volume = B[2] + volume * 0.6;
-  pitch *= PITCH_GAIN; rate *= RATE_GAIN;
+  // (2026-12-07 "now they all sound the same": with every unit styled, style + race + role piled half of them on the
+  // −35 Hz / −35 % floor — the style now weighs 0.7 and a soft limit (tanh) keeps them apart near the ends)
+  pitch = B[0] * 0.7 + pitch * 0.8; rate = B[1] * 0.7 + rate * 0.8; volume = B[2] + volume * 0.6;
+  pitch = SOFT(pitch * PITCH_GAIN, 36); rate = SOFT(rate * RATE_GAIN, 36);
   pitch += roll(key, 'p', 9) - 4; rate += roll(key, 'r', 9) - 4;   // two units with the same personality still differ a little
   // English: the race's accents first. Other languages: the language's own voices (a native accent beats variety —
   // bg / ja then differ by rate and pitch); a multilingual voice only when the language has none of that gender.
   let pool = voicesFor(lang).filter(v => v.gender === gender && (small || h.age === 'young' || !CHILD.has(v.name)));
   if (langBase(lang) === 'en') {
-    // the style's own voices first (a race accent among them when there is one), else the race's accents
+    // The style's own voices are its colour, not the whole palette (user 2026-12-07 "now they all sound the same":
+    // with every unit type styled, 160 units shared 13 voices, a third of them Thomas): a seeded 4 in 10 take the
+    // style's voices (a race accent among them first), 3 in 10 the race's accents, the rest any native English
+    // voice of that gender — the style still rides on the prosody and the way of speaking. A beast keeps to deep ones.
     const own = (gender === 'female' ? S[4] : S[3]).filter(n => (small || h.age === 'young' || !CHILD.has(n)));
     const mine = own.filter(n => race[2].some(l => n.startsWith(`${l}-`)));
     const acc = pool.filter(v => race[2].some(l => v.name.startsWith(`${l}-`)));
-    if (own.length) pool = (mine.length ? mine : own).map(n => ({ name: n, gender }));
-    else if (acc.length) pool = acc;
+    const wide = pool.filter(v => !v.multilingual && /^en-(US|GB|IE|AU|NZ|CA|ZA)-/.test(v.name));
+    const d = roll(key, 'vp', 10), ownP = (mine.length ? mine : own).map(n => ({ name: n, gender }));
+    if (style === 'beast') pool = ownP.length && (d < 6 || !acc.length) ? ownP : acc.length ? acc : pool;
+    else if (ownP.length && d < 4) pool = ownP;
+    else if (acc.length && d < 7) pool = acc;
+    else if (wide.length) pool = wide;
+    else if (ownP.length) pool = ownP;
   } else {
     const exact = pool.filter(v => v.name.startsWith(`${lang}-`)), own = pool.filter(v => !v.multilingual && v.name.startsWith(`${langBase(lang)}-`));
     if (exact.length) pool = exact; else if (own.length) pool = own;   // Spanish (Spain) sounds Spanish, not Colombian

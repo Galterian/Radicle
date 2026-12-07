@@ -90,18 +90,14 @@
     },
     {
       "id": "rps_edge_with_empty",
-      "name": "Resolution matrix edge incl. Block vs Empty Move",
-      "description": "AMENDMENT CANDIDATE for rps_edge: battle_system_core.resolution_matrix lists the edge B → EM (Block treats Empty Move as Move, EM takes 1) which rps_edge does not return (it yields 0). This wrapper adds that edge; rule_6_empty_posture_move inlines the same +1 today. Preferably fold the edge into rps_edge itself.",
+      "name": "Resolution matrix edge incl. empty actions (resolved: = rps_edge)",
+      "description": "RESOLVED 2026-12-07 (user: \"the P and A should beat the EM as well … the Block does not beat the EM\"): battle_system_core 1.1.0 dropped the B → EM edge (the resolver never used it: Block reads EM as Move, and Move beats Block) and added A → EM / P → EM; rps_edge returns all of it, so this candidate is just rps_edge and need not be landed.",
       "tags": ["resolution", "rule_6", "battle_system"],
       "params": { "actor": { "type": "string" }, "defender": { "type": "string" } },
-      "logic": {
-        "+": [
-          { "rule": ["rps_edge", { "actor": { "param": "actor" }, "defender": { "param": "defender" } }] },
-          { "if": [{ "and": [{ "==": [{ "param": "actor" }, "B"] }, { "==": [{ "param": "defender" }, "EM"] }] }, 1, 0] }
-        ]
-      },
+      "logic": { "rule": ["rps_edge", { "actor": { "param": "actor" }, "defender": { "param": "defender" } }] },
       "examples": [
-        { "args": { "actor": "B", "defender": "EM" }, "expect": 1 },
+        { "args": { "actor": "B", "defender": "EM" }, "expect": 0 },
+        { "args": { "actor": "P", "defender": "EM" }, "expect": 1 },
         { "args": { "actor": "A", "defender": "EP" }, "expect": 2 },
         { "args": { "actor": "M", "defender": "EP" }, "expect": 0 }
       ]

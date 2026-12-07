@@ -39,7 +39,7 @@ ok('rate and pitch stay within ±35', [dragon, sprite].every(v => Math.abs(v.rat
 // the unit type (a WBC3 look) counts like the name (user 2026-12-07: "my Troll unit sounds with a beautiful voice")
 const troll = (h) => voiceFor({ key: 'kerstel', lang: 'en-US', race: 'race_orcs', name: 'Kerstel', unit: 'Troll', hint: h });
 ok('a Troll named Kerstel: male beast, even with a female seed or an 8B style', troll({ gender: 'female' }).gender === 'male' && troll({ gender: 'female' }).style === 'beast'
-  && troll({ style: 'sexy' }).style === 'beast' && troll({}).pitch <= -35, JSON.stringify(troll({ gender: 'female' })));
+  && troll({ style: 'sexy' }).style === 'beast' && troll({}).pitch <= -28, JSON.stringify(troll({ gender: 'female' })));
 ok('unit titles: an Ice Maiden is a woman, a Dwarf Lord a man, a Catapult a beast, a Pixie small and high',
   voiceFor({ key: 'm', lang: 'en-US', name: 'Torvald', unit: 'Ice Maiden' }).gender === 'female' && voiceFor({ key: 'l', lang: 'en-US', name: 'Asa', unit: 'Dwarf Lord' }).gender === 'male'
   && voiceFor({ key: 'c', lang: 'en-US', name: 'Old Bess', unit: 'Catapult' }).style === 'beast' && voiceFor({ key: 'p', lang: 'en-US', name: 'Lin', unit: 'Pixie' }).pitch > 0);
@@ -49,7 +49,10 @@ const bare = (unit, race) => voiceFor({ key: 'b', lang: 'en-US', name: 'Kerstel'
 ok('no persona: Barbarian angry, Red Mage wise, Goblin funny, Assassin sneaky, Knight noble, Succubus sexy, Peasant coward',
   bare('Barbarian') === 'angry' && bare('Red Mage') === 'wise' && bare('Goblin') === 'funny' && bare('Assassin') === 'sneaky' && bare('Knight') === 'noble' && bare('Succubus') === 'sexy' && bare('Peasant') === 'coward');
 ok('no persona, no unit type: the race decides (orc angry, dark elf sneaky)', bare('', 'race_orcs') === 'angry' && bare('', 'race_dark_elves') === 'sneaky');
-ok('a persona still beats the unit type', voiceFor({ key: 'b', lang: 'en-US', name: 'Kerstel', unit: 'Barbarian', persona: { traits: ['wise'] } }).style === 'wise');
+const bw = voiceFor({ key: 'b', lang: 'en-US', name: 'Kerstel', unit: 'Barbarian', persona: { traits: ['wise'] } });
+ok('the unit type leads, a persona still shows (Barbarian + wise → angry, then wise)', bw.style === 'angry' && bw.also === 'wise', bw.mix);
+const brs = voiceFor({ key: 'z', lang: 'en-US', name: 'Berserker (P-Agent2\'s)', unit: 'Dwarf Berserker', race: 'race_dwarves', role: 'mercenary' });
+ok('a summoned Dwarf Berserker: angry, male, a dwarven (British / Irish) voice', brs.style === 'angry' && brs.gender === 'male' && /^en-(GB|IE)-/.test(brs.voice), `${brs.mix} ${brs.voice}`);
 // the mix (user 2026-12-07: unit type + 8B personality + race + temper, all of them): every source shows in the blend
 const mixed = voiceFor({ key: 'k', lang: 'en-US', name: 'Kerstel', unit: 'Troll', race: 'race_orcs', persona: { temper: 'volatile', traits: ['cunning'] }, hint: { style: 'sneaky' } });
 ok('Troll + Orc + volatile + 8B sneaky → a blend of sneaky, beast and angry, still deep and male', /sneaky/.test(mixed.mix) && /beast/.test(mixed.mix) && /angry/.test(mixed.mix)
