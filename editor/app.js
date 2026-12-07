@@ -408,12 +408,13 @@ function listItem(cid, e, showColl) {
     el('div', { class: 'item-sub' }, showColl ? el('span', { class: 'item-coll' }, collOf(cid) ? labelOf(collOf(cid)) : prettyId(cid)) : null, el('span', { class: 'mono' }, e.id), sub ? el('span', { class: 'muted' }, sub) : null));
 }
 // Chunked list: 50 items, more as the sentinel scrolls into view (creatures and terrain are large).
-function chunkedList(rows, build) {
+// `focus` = the index of the open entry: the first chunk reaches it, so it can be marked (a link from another page).
+function chunkedList(rows, build, focus = -1) {
   const box = el('div', { class: 'items' });
   let shown = 0;
   const more = el('button', { class: 'btn more' }, 'Show more');
   const step = () => {
-    const next = rows.slice(shown, shown + S.listLimit);
+    const next = rows.slice(shown, Math.max(shown + S.listLimit, focus + 1));
     box.append(...next.map(build)); shown += next.length;
     more.hidden = shown >= rows.length;
     more.textContent = `Show more (${rows.length - shown} left)`;
@@ -424,8 +425,15 @@ function chunkedList(rows, build) {
   io?.observe(more);
   return el('div', null, box, more);
 }
+// The open entry marked in the list (user 2026-12-07: a link followed from the page selects its item too) and scrolled
+// into view when the list is shown beside the page.
 function markActiveItem(id) {
-  for (const a of document.querySelectorAll('#list .item')) a.classList.toggle('active', a.dataset.id === id);
+  let on = null;
+  for (const a of document.querySelectorAll('#list .item:not(.pinned)')) { const is = !!id && a.dataset.id === id; a.classList.toggle('active', is); if (is) on = a; }
+  if (on && on.offsetParent) {
+    const box = $('#list'), r = on.getBoundingClientRect(), b = box.getBoundingClientRect();
+    if (r.top < b.top + 90 || r.bottom > b.bottom) box.scrollTop += r.top - b.top - b.height / 3;
+  }
 }
 async function renderList(coll) {
   const list = $('#list');
@@ -446,12 +454,13 @@ async function renderList(coll) {
   const paint = () => {
     const q = filter.value.trim(); S.filters[coll.id] = q;
     const rows = entries.filter(e => matches(e, q));
-    body.replaceChildren(rows.length ? chunkedList(rows, e => listItem(coll.id, e)) : el('div', { class: 'empty' }, 'No entry matches.'));
-    markActiveItem(currentEntryId());
+    const at = currentEntryId();
+    body.replaceChildren(rows.length ? chunkedList(rows, e => listItem(coll.id, e), rows.findIndex(e => e.id === at)) : el('div', { class: 'empty' }, 'No entry matches.'));
+    markActiveItem(at);
   };
   filter.addEventListener('input', debounce(paint, 120));
-  list.replaceChildren(el('div', { class: 'list-head' },
-    el('div', { class: 'list-title' }, el('h2', null, labelOf(coll)), el('span', { class: 'muted' }, `${entries.length} entries`),
+  list.replaceChildren(el('div', { class: 'list-head' }, crumbsOf({ cid: coll.id }),
+    el('div', { class: 'list-title' }, el('h2', null, el('a', { href: '#/' + routeId(coll), title: 'The ' + labelOf(coll) + ' page' }, labelOf(coll))), el('span', { class: 'muted' }, `${entries.length} entries`),
       OPEN_RULES.has(coll.id) ? openRulesBadge() : null),
     filter), ...(pinned.length ? [el('div', { class: 'items pinned-items' }, pinned)] : []), body);   // replaceChildren(null) would print "null"
   paint();
@@ -487,13 +496,48 @@ async function loadAllForSearch(ev) {
 /* ------------------------------------------------------------------ detail */
 const detail = () => $('#detail');
 function setDetail(...nodes) { detail().replaceChildren(...nodes); detail().scrollTop = 0; }
-function goBack(cid) {
-  const parent = cid ? '#/' + (routeId(collOf(cid)) || cid) : '#/';
-  // Back in history only when we came from the list (or the search results) — a shared deep link goes to the list.
-  if (S.prevHash && (S.prevHash === parent || S.global)) history.back();
-  else location.hash = parent;
+// One level up (user 2026-12-07 "Back should return me one category up"): entry → its collection → the collection or fold
+// it sits in → its section → the rulebook. Only the header's "← Back to chaosD6" leaves for the game.
+// `at` = { cid } for an entry or a collection page ({ cid, entry: true } for an entry), { key } for a menu section page.
+function trailOf(at) {
+  const tree = buildTree();
+  const walk = (ns, path, cid) => {
+    for (const n of ns) {
+      const p = [...path, n];
+      if (at.key ? (!n.c && n.key === at.key) : n.c?.id === cid) return p;
+      const f = walk(n.kids || [], p, cid);
+      if (f) return f;
+    }
+    return null;
+  };
+  // battle_system is no menu item: its entry and its landing page sit in Battle System (actions)
+  const path = walk(tree, [], at.cid) || (LANDED[at.cid] ? walk(tree, [], LANDED[at.cid]) : null) || [];
+  const crumb = (n) => ({ label: n.c ? labelOf(n.c) : n.label, href: n.c ? '#/' + routeId(n.c) : sectionHref(n.key) });
+  const crumbs = [{ label: 'Rules', href: '#/' }, ...path.map(crumb)];
+  // an entry's way up is its own collection; a page's is the step above it
+  if (!at.entry) crumbs.pop();
+  return crumbs;
 }
-function backButton(cid) { return el('button', { class: 'icon-btn back', 'aria-label': 'Back to the list', onclick: () => goBack(cid) }, '←'); }
+function goUp(to) {
+  // history.back() only when the page above is where we came from (keeps the list's scroll); else go there.
+  if (S.prevHash && S.prevHash === to.href) history.back();
+  else location.hash = to.href;
+}
+function backButton(cid, at) {
+  const trail = trailOf(at || (cid ? { cid, entry: true } : { cid: null }));
+  const up = trail[trail.length - 1] || { label: 'Rules', href: '#/' };
+  return el('button', { class: 'btn small back', title: 'Up to ' + up.label, 'aria-label': 'Up to ' + up.label, onclick: () => goUp(up) }, '← ' + up.label);
+}
+// "Rules › Paper rules › Effects" above a page's title, every step a link.
+function crumbsOf(at) {
+  const trail = trailOf(at);
+  return el('nav', { class: 'crumbs', 'aria-label': 'Where this page sits' },
+    trail.flatMap((c, i) => [i ? el('span', { class: 'crumb-sep' }, '›') : null, el('a', { href: c.href }, c.label)]));
+}
+// The head of a summary / landing page: the way up + where it sits (the page's own hero carries its title).
+function pageHead(at) {
+  return el('div', { class: 'detail-head page-head' }, backButton(null, at), crumbsOf(at));
+}
 
 // A collection's purpose without its section's name ("paper rules; since …" → "since …"); the section heads say it.
 const purposeOf = (c) => String(c.purpose || '').replace(/^(paper rules|chaosD6-GameModels)\s*[;:]?\s*/i, '').trim();
@@ -571,7 +615,7 @@ async function renderCollectionOverview(coll) {
     typeof json.notes === 'string' ? [el('h4', { class: 'section-h' }, 'Notes'), prose(json.notes)] : null,
     Object.keys(top).length ? el('details', { class: 'lp-more' }, el('summary', null, 'The file’s own fields'), moreFields(top, new Set(), R_HELP)) : null,
     el('div', { class: 'toolbar' }, el('button', { class: 'btn', onclick: () => download(coll.file, S.texts.get(coll.file) ?? json) }, '⤓ Download JSON')));
-  setDetail(summaryPage({ title: labelOf(coll), kicker: section, purpose: purposeOf(coll) || null, json, cid: coll.id, kids: kidsOf(node),
+  setDetail(pageHead({ cid: coll.id }), summaryPage({ title: labelOf(coll), kicker: section, purpose: purposeOf(coll) || null, json, cid: coll.id, kids: kidsOf(node),
     href: hrefOf, collLabelOfId, badge: OPEN_RULES.has(coll.id) ? openRulesBadge() : null, footer }));
 }
 function renderSection(key) {
@@ -582,7 +626,7 @@ function renderSection(key) {
   if (!S.rendered || !S.onHome) renderHome();
   document.body.classList.add('has-detail');
   const parent = findNode(x => (x.kids || []).includes(n));
-  setDetail(el('div', { class: 'detail-head' }, backButton(null)),
+  setDetail(pageHead({ key }),
     summaryPage({ title: n.label, kicker: parent?.label || 'Rules', json: null, kids: kidsOf(n), href: hrefOf, collLabelOfId }));
   renderNav();
   document.title = n.label + ' — Dimensions rules';
@@ -596,7 +640,7 @@ async function renderBattleLanding(coll, landing, seq, withBack = false) {
   if (seq !== S.seq) return;
   const entry = core?.entries?.[0];
   if (!entry) { await renderCollectionOverview(coll); return; }
-  setDetail(...(withBack ? [el('div', { class: 'detail-head' }, backButton(coll.id))] : []), battleLanding({ core: entry, actions: acts?.entries || [], rules: rules?.entries || [], named: named?.entries || [],
+  setDetail(pageHead({ cid: coll.id }), battleLanding({ core: entry, actions: acts?.entries || [], rules: rules?.entries || [], named: named?.entries || [],
     href: hrefOf, coreHref: `#/${routeId(landing)}/${encodeURIComponent(entry.id)}` }));
 }
 
@@ -628,7 +672,7 @@ async function renderEntry(coll, eid, tab, seq) {
     actions.map(a => el('button', { class: 'btn primary', onclick: () => a.onClick(coll.id, entry) }, a.label)),
     el('button', { class: 'btn', onclick: () => download(`${eid}.json`, entry), title: 'Download this entry as JSON' }, '⤓ Download JSON'));
   const head = el('div', { class: 'detail-head' }, backButton(coll.id),
-    el('div', { class: 'detail-title' }, el('h2', null, entry.name || entry.id),
+    el('div', { class: 'detail-title' }, crumbsOf({ cid: coll.id, entry: true }), el('h2', null, entry.name || entry.id),
       el('div', { class: 'detail-meta' }, el('span', { class: 'mono muted' }, entry.id),
         v ? statusPill(v.status) : null, v?.version ? el('span', { class: 'pill tag mono' }, 'v' + v.version) : null,
         (entry.tags || []).map(t => pillTag(t)))));
@@ -797,6 +841,7 @@ async function route() {
   }
   if (!S.global) renderList(host || coll);   // not awaited: the detail loads the same promise
   const landing = !eid && LANDING[coll.id] ? collOf(LANDING[coll.id]) : null;
+  if (!eid) markActiveItem('');   // a collection page: no item is open
   if (eid) await renderEntry(coll, eid, tab || 'card', seq);
   else if (landing) {
     await renderBattleLanding(coll, landing, seq);   // its landing page (Core battle system as a flow)

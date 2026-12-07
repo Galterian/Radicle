@@ -44,6 +44,18 @@ ok('unit titles: an Ice Maiden is a woman, a Dwarf Lord a man, a Catapult a beas
   voiceFor({ key: 'm', lang: 'en-US', name: 'Torvald', unit: 'Ice Maiden' }).gender === 'female' && voiceFor({ key: 'l', lang: 'en-US', name: 'Asa', unit: 'Dwarf Lord' }).gender === 'male'
   && voiceFor({ key: 'c', lang: 'en-US', name: 'Old Bess', unit: 'Catapult' }).style === 'beast' && voiceFor({ key: 'p', lang: 'en-US', name: 'Lin', unit: 'Pixie' }).pitch > 0);
 ok('a Spider Priestess stays a woman', voiceFor({ key: 's', lang: 'en-US', name: 'Vel', unit: 'Spider Priestess', hint: { gender: 'male' } }).gender === 'female');
+// no personality (a hero, an ally, a default character): the unit type, then the race, picks the style — for every unit
+const bare = (unit, race) => voiceFor({ key: 'b', lang: 'en-US', name: 'Kerstel', unit, race }).style;
+ok('no persona: Barbarian angry, Red Mage wise, Goblin funny, Assassin sneaky, Knight noble, Succubus sexy, Peasant coward',
+  bare('Barbarian') === 'angry' && bare('Red Mage') === 'wise' && bare('Goblin') === 'funny' && bare('Assassin') === 'sneaky' && bare('Knight') === 'noble' && bare('Succubus') === 'sexy' && bare('Peasant') === 'coward');
+ok('no persona, no unit type: the race decides (orc angry, dark elf sneaky)', bare('', 'race_orcs') === 'angry' && bare('', 'race_dark_elves') === 'sneaky');
+ok('a persona still beats the unit type', voiceFor({ key: 'b', lang: 'en-US', name: 'Kerstel', unit: 'Barbarian', persona: { traits: ['wise'] } }).style === 'wise');
+// the mix (user 2026-12-07: unit type + 8B personality + race + temper, all of them): every source shows in the blend
+const mixed = voiceFor({ key: 'k', lang: 'en-US', name: 'Kerstel', unit: 'Troll', race: 'race_orcs', persona: { temper: 'volatile', traits: ['cunning'] }, hint: { style: 'sneaky' } });
+ok('Troll + Orc + volatile + 8B sneaky → a blend of sneaky, beast and angry, still deep and male', /sneaky/.test(mixed.mix) && /beast/.test(mixed.mix) && /angry/.test(mixed.mix)
+  && mixed.gender === 'male' && mixed.pitch <= -30 && mixed.also === 'beast', mixed.mix);
+const lone = voiceFor({ key: 'k', lang: 'en-US', name: 'Kerstel', unit: 'Troll' });
+ok('the 8B sneaky makes the Troll quieter than a plain Troll', mixed.volume < lone.volume, `${mixed.volume} vs ${lone.volume}`);
 ok('WBC3 race folder → race id', raceKeyOf('Dark Elves') === 'race_dark_elves' && raceKeyOf('none') === '' && raceKeyOf('') === '');
 ok('bg voices: own voices first, then the multilingual ones', voicesFor('bg')[0].name.startsWith('bg-BG-') && voicesFor('bg').some(v => v.multilingual));
 

@@ -187,11 +187,11 @@ const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h 
 const roll = (key, salt, n) => fnv(`${key}:${salt}`) % n;
 const FEMALE = /\b(queen|princess|priestess|sorceress|enchantress|witch|huntress|matron|maiden|lady|mistress|siren|banshee|harpy|dryad|nymph|valkyrie|amazon|medusa|gorgon|succubus|nun|abbess|mother|sister|daughter|wife|widow|countess|duchess|empress|goddess|seeress|oracle)\b/i;
 const MALE = /\b(king|prince|lord|priest|monk|wizard|warlock|sorcerer|sorceror|father|brother|son|duke|count|baron|emperor|god|master|chieftain|khan)\b/i;
-const BEAST = /\b(dog|wolf|hound|bear|boar|beast|golem|dragon|dragonliche|drake|wyrm|wyvern|serpent|spider|rat|bat|firebat|troll|ogre|giant|behemoth|basilisk|hydra|cryohydra|pyrohydra|minotaur|gargoyle|elemental|horror|abomination|colossus|titan|grond|elephant|nightmare|salamander|slime|spore|gazer|treant|oakman|ironbark|ghoul|zombie|husk|scarab|scorpion|ant|tyrannosaurus|triceratops|griffon|pterodactyl|gnoll|cyclops|yeti|reaper)\b/i;
+const BEAST = /\b(dog|wolf|hound|bear|boar|beast|golem|dragon|dragonliche|drake|wyrm|wyvern|serpent|spider|rat|bat|firebat|troll|ogre|giant|behemoth|basilisk|hydra|cryohydra|pyrohydra|minotaur|gargoyle|elemental|horror|abomination|colossus|titan|grond|elephant|nightmare|salamander|slime|spore|gazer|treant|oakman|ironbark|ghoul|zombie|husk|scarab|scorpion|ant|tyrannosaurus|triceratops|griffon|pterodactyl|gnoll|cyclops|yeti|reaper|eagle|hawk|pegasus|phoenix|dragonfly|wasp|unicorn|camel|cow|goose|penguin|seal|sheep|turtle|skeleton|wraith|wight)\b/i;
 // engines (a WBC3 siege unit): no voice of their own — the crew's bark
 const SIEGE = /\b(ballista|catapult|battering ram|cannon|hellbore|firebomb|gobshooter)\b/i;
 // sneaky (rogues, assassins, stalkers, spiders) → slower, lower, quieter; user 2026-12-07 "the sneaky rogue intimidating voice"
-const SNEAKY = /(assassin|stalker|shadow|spider|rogue|thief|cutpurse|spy|fence|blackguard|cultist|witch|night|shade)/i;
+const SNEAKY = /\b(assassin|stalker|shadow|spider|rogue|thief|cutpurse|spy|fence|blackguard|cultist|witch|night|shade)\b/i;
 // child voices only for the small / young (en-US Ana, en-GB Maisie are children)
 const CHILD = new Set(['en-US-AnaNeural', 'en-GB-MaisieNeural']);
 const SMALL = /\b(imp|sprite|pixie|faerie|fairy|gnome|goblin|kobold|halfling|child|boy|girl|squire|apprentice|runner|leprechaun|quasit|wisp|spriggan)\b/i;
@@ -262,26 +262,62 @@ const ST_TRAIT = [   // persona traits → style (GameModels' 16 personas), the 
   [/resentful|grim|unforgiving|cold|bitter/, 'angry'], [/formal|exact|honou?rable|loyal|proud|dutiful|protective|traditional|practical/, 'noble'],
   [/idealistic|naive|free-spirited|impulsive|eager/, 'young'],
 ];
-export function voiceStyle(who = {}) {
+// No personality to go by (a hero, a team ally, a default character — user 2026-12-07: "a general fix", every unit
+// type and race heard, not only the Troll): the unit type (its WBC3 unit / title) gives the style, then its race.
+// The first match wins; a persona's traits / temper and the 8B's choice still come first.
+const ST_UNIT = [
+  [/\b(succubus|siren|sylph|ice maiden|dryad|nymph)\b/i, 'sexy'],
+  [/\b(goblin|kobold|imp|quasit|pixie|sprite|leprechaun|spriggan|wisp|gnome|halfling|jester)\b/i, 'funny'],
+  [/\b(chameleon|naga|snakeman|vampire|iriki|dark archer|dark elf|dark rider|kobold sniper)\b/i, 'sneaky'],
+  [/\b(barbarian|berserker|warlord|reaver|thrall|tempest|orc|daemon|balora|kargoth|gornak|doom knight|slayer knight|axe thrower|dark infantry|bane|antharg|scorpionman|lizard rider|melkor|harpy)\b/i, 'angry'],
+  [/(mage|sorcer|mystic|druid|runelord|shaman|priest|summoner|liche|forestmaster|archon|sirian|wizard|sage|oracle|lion throne|ancient|seer)/i, 'wise'],
+  [/\b(squire|apprentice|runner|page|novice)\b/i, 'young'],
+  [/\b(peasant|serf|villager)\b/i, 'coward'],
+  [/\b(banshee|husk|hermit|elder)\b/i, 'old'],
+  [/(knight|champion|guard|lord|king|queen|hero|longbow|swordsman|halberdier|pikeman|archer|rider|warden|khazrimi|inquisitor|engineer|smith|mercenary|empire|infantry|crossbow|lunarion|khalid|hunter)/i, 'noble'],
+];
+// a race's own manner, the last word (GameModels race ids)
+const ST_RACE = {
+  race_orcs: 'angry', race_barbarians: 'angry', race_minotaurs: 'angry', race_daemons: 'angry',
+  race_dark_elves: 'sneaky', race_ssrathi: 'sneaky', race_swarm: 'sneaky',
+  race_high_elves: 'noble', race_knights: 'noble', race_empire: 'noble', race_dwarves: 'noble', race_dark_dwarves: 'angry',
+  race_wood_elves: 'wise', race_fey: 'funny', race_undead: 'old', race_plaguelords: 'old',
+};
+// The style MIX (user 2026-12-07: "a combined one — the unit type Troll, the 8B personality, race Orc, temper angry …
+// take all of them into account"): every source votes for styles with a weight; the voice blends the top three
+// (voiceFor: prosody = the weighted mean of their pitch / rate / volume; the leader picks the voice and the way of
+// speaking, the second adds its manner). Weights: a beast / engine body 4 (a Troll stays deep whatever else), the
+// 8B's own choice 3, each persona trait 2.5, the unit type 2, its courage / age 2–3, a sneaky name 1.5, temper and
+// race 1. Nothing at all → plain.
+const VW = { body: 4, from8B: 3, trait: 2.5, unit: 2, courage: 3, cautious: 1, age: 2, name: 1.5, temper: 1, race: 1, creature: 3 };
+const TEMPER_ST = { volatile: ['angry', 1], touchy: ['angry', 0.5], calm: ['wise', 1] };
+export function voiceMix(who = {}) {
   const h = who.hint || {}, role = String(who.role || ''), unit = String(who.unit || ''), name = `${who.name || ''} ${unit}`.trim();   // the unit type (a WBC3 look: Troll) counts like the name
-  // a beast / an engine sounds like one whatever the 8B chose (user 2026-12-07: a Troll spoke with a beautiful voice)
-  if (role === 'dragon' || role === 'siege' || BEAST.test(name) || SIEGE.test(unit)) return 'beast';
-  if (VOICE_STYLES.includes(h.style)) return h.style;   // the 8B's own choice for this personality
-  const traits = (who.persona?.traits || []).join(' ').toLowerCase();
-  if (/succubus|siren/i.test(unit)) return 'sexy';
-  if (role === 'creature') return SMALL.test(name) ? 'funny' : SNEAKY.test(name) ? 'sneaky' : Number(who.life) >= 7 ? 'beast' : 'angry';   // a monster: hostile by nature
-  if (h.courage === 'cowardly') return 'coward';
-  let st = (ST_TRAIT.find(([re]) => re.test(traits)) || [])[1] || '';
-  if (!st && SNEAKY.test(name)) st = 'sneaky';
-  if (!st && who.persona?.temper === 'volatile') st = 'angry';
-  if (st === 'sexy' && who.gender === 'male') st = 'sneaky';   // the male tempter purrs less, schemes more
-  if (who.gender === 'female' && st === 'young' && /free-spirited|impulsive|passionate|vain/.test(traits) && h.age !== 'young') st = 'sexy';   // the free spirit, grown
-  if (h.age === 'old' && (st === '' || st === 'young' || st === 'noble')) st = 'old';
-  if (h.age === 'young' && (st === '' || st === 'noble')) st = 'young';
-  return st || (h.courage === 'cautious' && h.age !== 'old' ? 'coward' : 'plain');
+  const traits = (who.persona?.traits || []).join(' ').toLowerCase(), m = {};
+  const add = (st, w) => { if (st && w > 0) m[st] = (m[st] || 0) + w; };
+  if (role === 'dragon' || role === 'siege' || BEAST.test(name) || SIEGE.test(unit)) add('beast', VW.body);
+  else if (role === 'creature') add(SMALL.test(name) ? 'funny' : SNEAKY.test(name) ? 'sneaky' : Number(who.life) >= 7 ? 'beast' : 'angry', VW.creature);   // a monster: hostile by nature
+  if (VOICE_STYLES.includes(h.style)) add(h.style, VW.from8B);   // the 8B's own choice for this personality
+  for (const [re, st] of ST_TRAIT) if (re.test(traits)) add(st, VW.trait);
+  add((ST_UNIT.find(([re]) => re.test(name)) || [])[1], VW.unit);
+  if (SNEAKY.test(name)) add('sneaky', VW.name);
+  const tp = TEMPER_ST[who.persona?.temper]; if (tp) add(tp[0], tp[1] * VW.temper);
+  add(ST_RACE[who.race], VW.race);
+  if (h.courage === 'cowardly') add('coward', VW.courage); else if (h.courage === 'cautious') add('coward', VW.cautious);
+  if (h.age === 'old') add('old', VW.age); else if (h.age === 'young') add('young', VW.age);
+  if (who.gender === 'male' && m.sexy) { add('sneaky', m.sexy); delete m.sexy; }   // the male tempter purrs less, schemes more
+  if (who.gender === 'female' && m.young && /free-spirited|impulsive|passionate|vain/.test(traits) && h.age !== 'young') add('sexy', m.young);   // the free spirit, grown
+  const order = VOICE_STYLES;   // ties: the list order (a fixed, device-independent answer)
+  const top = Object.entries(m).sort((a, b) => b[1] - a[1] || order.indexOf(a[0]) - order.indexOf(b[0])).slice(0, 3);
+  if (!top.length) return [{ style: 'plain', w: 1 }];
+  const sum = top.reduce((s, [, w]) => s + w, 0);
+  return top.map(([style, w]) => ({ style, w: Math.round((w / sum) * 100) / 100 }));
 }
-// how the style says a line (speech only — the balloon keeps the text as written)
-export function voiceText(text, style, n = 0) {
+// the leading style of the mix (what the click lines and the old callers want)
+export const voiceStyle = (who = {}) => voiceMix(who)[0].style;
+// how the style says a line (speech only — the balloon keeps the text as written); `also` = the mix's second style,
+// which adds its own touch (a growl, a stammer, a trailing off, a laugh) unless it clashes with the leader's
+export function voiceText(text, style, n = 0, also = '') {
   let t = String(text || '').trim();
   if (!t) return t;
   if (style === 'coward') {   // the trembling one: a stammered first word, breaths between clauses
@@ -294,6 +330,16 @@ export function voiceText(text, style, n = 0) {
   } else if (style === 'wise' || style === 'old') {   // a pause after the first sentence
     t = t.replace(/([.!?])\s+/, '$1 … ');
   } else if (style === 'funny' && n % 3 === 0) t = `Ha! ${t}`;
+  if (also && also !== style) {
+    const barks = style === 'angry' || style === 'beast';
+    if (also === 'beast' && n % 3 === 1 && !/^Hrrr/.test(t)) t = `Hrrr… ${t}`;
+    else if (also === 'angry' && !barks) t = t.replace(/\.$/, '!');
+    else if ((also === 'sneaky' || also === 'sexy') && !barks) t = t.replace(/, /g, '… ');
+    else if ((also === 'sneaky' || also === 'sexy') && barks) t = t.replace(/!$/, '…');   // a growl that ends in a hiss
+    else if (also === 'coward' && style !== 'coward') t = t.replace(/^([A-Za-z])([a-z']*)/, (m, a, b) => `${a}-${a.toLowerCase()}${b}`);
+    else if (also === 'funny' && n % 4 === 2) t = `Heh. ${t}`;
+    else if ((also === 'wise' || also === 'old') && !barks) t = t.replace(/([.!?])\s+/, '$1 … ');
+  }
   return t;
 }
 // what a unit says when clicked (one without talk: a monster, an enemy) — by its style
@@ -328,7 +374,9 @@ export function voiceFor(who = {}) {
   const gender = (h.from8B && (h.gender === 'female' || h.gender === 'male')) ? h.gender
     : beast && !FEMALE.test(name) ? 'male'   // a beast is no beauty, whatever its given name says (Kerstel the Troll)
     : byName || (role === 'siege' || role === 'creature' ? 'male' : h.gender === 'female' || h.gender === 'male' ? h.gender : roll(key, 'g', 2) ? 'female' : 'male');
-  const style = voiceStyle({ ...who, gender }), S = STYLE[style];
+  const mix = voiceMix({ ...who, gender }), style = mix[0].style, S = STYLE[style];
+  // the mix's prosody: the weighted mean of its styles' pitch / rate / volume (the leader alone when it stands alone)
+  const B = [0, 1, 2].map(i => mix.reduce((s, x) => s + STYLE[x.style][i] * x.w, 0));
   let pitch = race[0], rate = race[1], volume = 0;
   const r = ROLE[role]; if (r) { pitch += r[0]; rate += r[1]; volume += r[2] || 0; }
   if (SNEAKY.test(name)) { pitch -= 3; rate -= 6; volume -= 15; }
@@ -341,7 +389,7 @@ export function voiceFor(who = {}) {
   if (Number.isFinite(h.pitch)) pitch += h.pitch;
   if (Number.isFinite(h.rate)) rate += h.rate;
   // the style leads; race / role / temper / traits shade it (scaled down so two styles never meet in the middle)
-  pitch = S[0] + pitch * 0.8; rate = S[1] + rate * 0.8; volume = S[2] + volume * 0.6;
+  pitch = B[0] + pitch * 0.8; rate = B[1] + rate * 0.8; volume = B[2] + volume * 0.6;
   pitch *= PITCH_GAIN; rate *= RATE_GAIN;
   pitch += roll(key, 'p', 9) - 4; rate += roll(key, 'r', 9) - 4;   // two units with the same personality still differ a little
   // English: the race's accents first. Other languages: the language's own voices (a native accent beats variety —
@@ -360,5 +408,6 @@ export function voiceFor(who = {}) {
   }
   if (!pool.length) pool = voicesFor(lang);
   const v = pool[roll(key, `v:${lang}`, pool.length)];
-  return { voice: v.name, rate: clamp(rate, -35, 35), pitch: clamp(pitch, -35, 35), volume: clamp(volume, -25, 10), gender, style };
+  return { voice: v.name, rate: clamp(rate, -35, 35), pitch: clamp(pitch, -35, 35), volume: clamp(volume, -25, 10), gender, style,
+    also: mix[1]?.w >= 0.25 ? mix[1].style : '', mix: mix.map(x => `${x.style}:${x.w}`).join(',') };
 }

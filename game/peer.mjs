@@ -105,7 +105,7 @@ import { relicUses, relicState, whyNot as relicWhyNot, relicSides, relicOutcomes
 import { ROLES, ROLE_NAME, ROLE_ASK, ROLE_DOES, FORMATION_NEAR, SCOUT_SIGHT, SCOUT_MAX, SCOUT_TURNS, SCOUT_SKIP_NEAR, MISSION_TOKEN, MISSION_BONUS_TURNS, MISSION_MAX, MISSION_NEAR, roleMix, mixCsv, mixOf, roleLine, unitFacts, voiceWho, voiceOf, missionPick, missionDone, missionText, bestStat, formationSpot, spikerPrey, scoutDir, scoutGoal, reportText, TT_SYSTEM, ttPrompt, ttSchema, parseTT, ttFallback } from './team-talk.mjs';   // team dialogues (2026-12-07)
 import { ttsCached, ttsPrune, speakable } from './tts.mjs';   // edge-tts for the balloons (2026-12-07)
 import { langBase, voiceText, clickLine, raceKeyOf } from './js/tts-voices.js';
-import { parseWbc3Ref } from './js/wbc3.js';   // a look ref → its unit type (the voice)   // b1: the voices of every language
+import { parseWbc3Ref, wbc3RefRace } from './js/wbc3.js';   // a look ref → its unit type (the voice)   // b1: the voices of every language
 import { EFFECT_BOT } from './effects.mjs';
 import { effectKind } from './monster-deck.mjs';
 import { effectResultsOf, plannedLossResults, naturalResults } from './effect-results.mjs';
@@ -531,6 +531,7 @@ function pickActive(entry) {
 }
 
 const data = {};
+const UNIT_TYPE = {};   // character / creature id → its WBC3 unit type + race (resources.wbc3_name): what the voice hears
 // Split A (2026-11-25): the monster creature cards are the GameModels catalog's `creatures` (monster/2), the copy this
 // peer's villages came from. There is no data/creatures.json any more (2026-11-25, the user: GameModels is the only
 // home of monsters): a catalog without them would drop every monster on this peer only — refuse to start instead.
@@ -540,6 +541,10 @@ for (const n of ['battle_system', 'actions', 'characters', 'creatures', 'classes
   if (cs && !fromCat) { console.error(`[catalog] ${n}: the gamemodels catalog (assets/gamemodels/catalog.json) has no "${cs.key}" — rebuild it (node tools/gamemodels-build.mjs)`); peerExit(1); }
   const f = fromCat || await loadJson(`${n}.json`);
   data[n] = Object.fromEntries(f.entries.map(e => [e.id, pickActive(e)]));
+  if (n === 'characters' || n === 'creatures') for (const e of f.entries) {
+    const r = e.resources || pickActive(e).data?.resources;
+    if (r?.wbc3_name) UNIT_TYPE[e.id] = { unit: String(r.wbc3_name), race: String(r.wbc3_race || '') };
+  }
 }
 // Villagers are played like creatures (their own stats, deck, life): the GameModels NPC units join data.creatures.
 Object.assign(data.creatures, npcCreatureEntries(GAMEMODELS));
@@ -12618,8 +12623,9 @@ function ttInfo() {
   const race = NPC_DEF?.race || v?.race || '';
   const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !NPC_DEF;
   const facts = unitFacts({ seed: MAP_SEED, key, race, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[race]?.temper || '', creature, gender: NPC_DEF?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
-  const look = parseWbc3Ref(myLookId());   // my unit type (a WBC3 look: 'wbc3:Orcs/Troll') — the voice hears it (user 2026-12-07)
-  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || raceKeyOf(look?.race), role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look?.unit || '', persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
+  // my unit type (a villager's GameModels unit, else my look, else my character / creature: a Troll) — the voice hears it (user 2026-12-07)
+  const look = NPC_DEF?.resources?.wbc3_name ? { unit: String(NPC_DEF.resources.wbc3_name), race: raceKeyOf(NPC_DEF.resources.wbc3_race) } : unitTypeOf(myLookId(), CHARACTER_ID, CREATURE_ID);
+  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || look.race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look.unit, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
   return ttInfoCache;
 }
 // My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
@@ -12980,12 +12986,20 @@ if (TT_8B) {
 const TTS_DIR = path.join(profileDir(), 'tts-cache'), TTS_CAP_BYTES = 10 * 1024 * 1024;
 let ttsWarned = false, ttsTranslateMod, ttsClickN = 0;
 // the speaker's voice in that language: its published who (voice_who_json), else one seeded by its id
+// A unit's type for its voice: a WBC3 look ref ('wbc3:Orcs/Troll'), else the character / creature id it plays (the
+// profile look's id, then its base) → { unit: 'Troll', race: 'race_orcs' }; nothing known → empty strings.
+function unitTypeOf(ref, ...ids) {
+  const w = parseWbc3Ref(ref);
+  if (w) return { unit: w.unit, race: raceKeyOf(wbc3RefRace(ref)) };
+  for (const id of [ref, ...ids]) if (id && UNIT_TYPE[id]) return { unit: UNIT_TYPE[id].unit, race: raceKeyOf(UNIT_TYPE[id].race) };
+  return { unit: '', race: '' };
+}
 function ttsVoiceFor(id, lang = '') {
-  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN ? '' : JSON.stringify(ttInfo().who), name: entity.name, life_max: entity.lifeMax, resources_id: myLookId() } : peersPublic.get(id);
+  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN ? '' : JSON.stringify(ttInfo().who), name: entity.name, life_max: entity.lifeMax, resources_id: myLookId(), character_id: CHARACTER_ID } : peersPublic.get(id);
   let who = null;
   try { who = p?.voice_who_json ? JSON.parse(p.voice_who_json) : null; } catch {}
-  const look = parseWbc3Ref(p?.resources_id);   // a hero publishes no who: its look still says what it is (a Troll)
-  return voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: raceKeyOf(look?.race), unit: look?.unit || '' }, lang || undefined);
+  const look = unitTypeOf(p?.resources_id, p?.character_id, p?.creature_id);   // a hero publishes no who: its look still says what it is (a Troll)
+  return voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: look.race, unit: look.unit }, lang || undefined);
 }
 async function ttsServe(req, res) {
   const u = new URL(req.url, 'http://x'), id = String(u.searchParams.get('id') || ''), text = String(u.searchParams.get('text') || '').slice(0, 500), lang = String(u.searchParams.get('lang') || '');
@@ -13002,7 +13016,7 @@ async function ttsServe(req, res) {
     }
     const vo = ttsVoiceFor(id, lang);
     if (click) { say = clickLine(vo.style, ttsClickN++); head['x-tts-text'] = encodeURIComponent(say); head['access-control-expose-headers'] = 'X-Tts-Text'; }
-    const { file, hit } = await ttsCached(TTS_DIR, voiceText(say, vo.style, say.length), vo);   // said in its style (the coward stammers …)
+    const { file, hit } = await ttsCached(TTS_DIR, voiceText(say, vo.style, say.length, vo.also), vo);   // said in its style (the coward stammers …)
     if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
     if (u.searchParams.get('prefetch')) { res.writeHead(204, head); res.end(); return; }
     const data = await fs.readFile(file);
