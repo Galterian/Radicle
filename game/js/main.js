@@ -653,6 +653,12 @@ function ttsSpeak(id, text) {
   if (!ttsWanted(id, text)) return;
   try { ttsAudio?.pause(); ttsAudio = new Audio(ttsUrl(id, text)); ttsAudio.play().catch(() => {}); } catch {}
 }
+let ttsClickAt = 0;
+function ttsClick(e) {
+  if (!e?.peer_id || !ttsOn() || e.peer_id === state.myPeerId || !(e.life > 0) || Date.now() - ttsClickAt < 1500) return;
+  ttsClickAt = Date.now();
+  fetch(`${ttsUrl(e.peer_id, '', true)}&click=1`).then(r => { const t = r.headers.get('X-Tts-Text'); if (t) sayBalloon(e.peer_id, decodeURIComponent(t), SPEECH_MS, { kind: 'banter' }); }).catch(() => {});
+}
 function sayBalloon(id, text, duration = SPEECH_MS, { onShow = null, kind = 'shout' } = {}) {
   if (!id || !text) return;
   if (speechQ.items.length >= SPEECH_QUEUE_MAX) {
@@ -3921,6 +3927,7 @@ function connect() {
       if (m.kind === 'village_traps') villageTrapsIn(m.traps);   // phase D: the village traps my map shows
       if (m.kind === 'talk' && state.ui.talk?.npc === m.npc) {   // a villager's questions / its answer (openTalk)
         const keep = state.ui.talk.answer;
+        if (m.answer?.text && m.answer.text !== '…' && m.answer.text !== keep?.text) ttsSpeak(m.npc, m.answer.text);   // its answer, in its voice
         state.ui.talk = { ...m, answer: m.answer || (keep?.text && keep.text !== '…' ? keep : null) };
         if (state.ui.objectCard?.talk === m.npc) showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
       }
@@ -4922,6 +4929,7 @@ function wireInput() {
     // (units keep their hover/hero cards). Any other click closes it.
     const obj = occupant ? null : objectAt(t.q, t.r);
     if (talkableUnit(occupant)) openTalk(occupant, ev.clientX, ev.clientY);   // a villager / my follower / a friendly hero: talk
+    else if (occupant) { ttsClick(occupant); hideObjectCard(); }   // a monster / an enemy: a word in its voice
     else if (obj) showObjectCard(obj, ev.clientX, ev.clientY); else hideObjectCard();
     // Left-click never stages a movement or journey — that's exclusively a
     // right-click gesture now. All left-click does is:
@@ -5200,6 +5208,7 @@ function wireInput() {
     if (occupant) {
       hideObjectCard();
       playUnitSound(occupant);
+      ttsClick(occupant);   // a monster / an enemy: a word in its voice (2026-12-07)
       state.ui.hoverPeerId = occupant.peer_id; state.ui.hoverTile = t;
       renderHoverCard(ev.clientX, ev.clientY);
       hc?.classList.add('tap');

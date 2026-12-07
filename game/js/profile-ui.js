@@ -681,16 +681,20 @@ export const WEBAPP_URL = 'https://dimensions-4e9ae.web.app';
 // The web app opens over the start screen (user 2026-12-04: "an option to go back to the startup game screen"): a
 // full-screen frame under a "← Back to ChaosD6" bar — the menu stays as it was behind it. The browser's / Android's
 // Back closes it too (one history entry). "Open in a browser ↗" leaves the game for a real tab (desktop).
+// ?from= (user 2026-12-07 "the page should know that I am logged in … the back button should be visible"): the web app's
+// Rules link then opens THIS node's /rules/ in the same tab (signed in), and the editor's ← Back returns here.
+const webAppUrl = () => `${WEBAPP_URL}/?from=${encodeURIComponent(location.origin)}`;
 function openWebApp() {
   if (document.getElementById('pp-webapp')) return;
+  try { sessionStorage.setItem('rules.backTo', location.pathname + location.search); } catch { /* private mode */ }
   const close = () => { if (history.state?.ppWebapp) history.back(); else ov.remove(); };
   const ov = h('div', { id: 'pp-webapp', class: 'pp-webapp' },
     h('div', { class: 'pp-webapp-bar' },
       h('button', { type: 'button', class: 'pp-btn pp-webapp-back', text: '← Back to ChaosD6', title: 'back to the start screen', onclick: close }),
       h('span', { class: 'pp-webapp-url', text: WEBAPP_URL.replace(/^https:\/\//, '') }),
       IS_MENU || IS_MOBILE ? null : h('button', { type: 'button', class: 'pp-btn pp-alt', text: 'Open in a browser ↗', title: 'open the web app in a new browser tab',
-        onclick: () => { if (window.open(WEBAPP_URL, '_blank')) close(); } })),
-    h('iframe', { class: 'pp-webapp-frame', src: WEBAPP_URL, title: 'chaosD6 web app', referrerPolicy: 'no-referrer' }));
+        onclick: () => { if (window.open(webAppUrl(), '_blank')) close(); } })),
+    h('iframe', { class: 'pp-webapp-frame', src: webAppUrl(), title: 'chaosD6 web app', referrerPolicy: 'no-referrer' }));
   document.body.append(ov);
   try { history.pushState({ ppWebapp: 1 }, ''); } catch { /* sandboxed */ }
 }

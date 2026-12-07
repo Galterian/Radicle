@@ -230,8 +230,83 @@ export function genderOfName(name, { creature = false } = {}) {   // creature: o
   if (M_END.test(first)) return 'male';
   return null;
 }
+// ---- the voice's style (user 2026-12-07: "the intimidating angry one, the trembling coward, the sneaky bastard, the
+// wise one, the young one, the old one, female sexy, female funny … all based on the personality of the NPC generated,
+// and its race and unit type"). One style per unit: the 8B profile's voice.style when it gave one, else from its
+// personality (GameModels persona traits / temper), its courage and age (team-talk.mjs unitFacts), its unit type and
+// name. Each style has its own voices (the free Edge voices take no speaking styles, so the voice itself and the
+// prosody carry it) and a way of saying the text (voiceText: the coward stammers, the sneaky one trails off …).
+export const VOICE_STYLES = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'beast', 'plain'];
+// [pitch Hz, rate %, volume %, male voices, female voices] — en-US / en-GB names; another language keeps the prosody
+const STYLE = {
+  angry:  [-14, -4, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural', 'en-GB-ThomasNeural'], ['en-US-MichelleNeural', 'en-GB-SoniaNeural']],
+  coward: [12, 16, -12, ['en-US-EricNeural', 'en-US-SteffanNeural'], ['en-GB-LibbyNeural', 'en-US-JennyNeural']],
+  sneaky: [-6, -12, -22, ['en-GB-RyanNeural', 'en-US-EricNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
+  wise:   [-6, -12, 0, ['en-GB-ThomasNeural', 'en-US-RogerNeural'], ['en-GB-SoniaNeural', 'en-IE-EmilyNeural']],
+  young:  [8, 8, 0, ['en-US-AndrewNeural', 'en-US-BrianNeural'], ['en-US-AvaNeural', 'en-US-EmmaNeural']],
+  old:    [-12, -15, -5, ['en-US-RogerNeural', 'en-GB-ThomasNeural'], ['en-GB-SoniaNeural', 'en-US-MichelleNeural']],
+  sexy:   [-4, -12, -8, ['en-US-AndrewNeural', 'en-US-BrianNeural'], ['en-US-AvaNeural', 'en-US-EmmaNeural', 'en-US-AriaNeural']],
+  funny:  [12, 12, 5, ['en-US-BrianNeural', 'en-AU-WilliamMultilingualNeural'], ['en-US-JennyNeural', 'en-AU-NatashaNeural', 'en-IE-EmilyNeural']],
+  noble:  [-3, -6, 5, ['en-GB-RyanNeural', 'en-GB-ThomasNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
+  beast:  [-35, -20, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural'], ['en-US-MichelleNeural']],
+  plain:  [0, 0, 0, [], []],
+};
+const ST_TRAIT = [   // persona traits → style (GameModels' 16 personas), the first match wins
+  [/ruthless|domineer|sadistic|hot-headed|cruel|menacing|wrath|brutal|fierce/, 'angry'], [/cowardly|timid|fearful|craven/, 'coward'],
+  [/charming|seduct|flirt|alluring|manipulative/, 'sexy'], [/cunning|secretive|shrewd|disloyal|sly|scheming|devious|treacher/, 'sneaky'],
+  [/wise|serene|merciful|perceptive/, 'wise'], [/witty|playful|cheer|jovial|merry|fickle|bubbly/, 'funny'],
+  [/resentful|grim|unforgiving|cold|bitter/, 'angry'], [/formal|exact|honou?rable|loyal|proud|dutiful|protective|traditional|practical/, 'noble'],
+  [/idealistic|naive|free-spirited|impulsive|eager/, 'young'],
+];
+export function voiceStyle(who = {}) {
+  const h = who.hint || {}, name = String(who.name || ''), role = String(who.role || '');
+  if (VOICE_STYLES.includes(h.style)) return h.style;   // the 8B's own choice for this personality
+  const traits = (who.persona?.traits || []).join(' ').toLowerCase();
+  if (role === 'dragon' || role === 'siege' || BEAST.test(name)) return 'beast';
+  if (role === 'creature') return SMALL.test(name) ? 'funny' : SNEAKY.test(name) ? 'sneaky' : Number(who.life) >= 7 ? 'beast' : 'angry';   // a monster: hostile by nature
+  if (h.courage === 'cowardly') return 'coward';
+  let st = (ST_TRAIT.find(([re]) => re.test(traits)) || [])[1] || '';
+  if (!st && SNEAKY.test(name)) st = 'sneaky';
+  if (!st && who.persona?.temper === 'volatile') st = 'angry';
+  if (st === 'sexy' && who.gender === 'male') st = 'sneaky';   // the male tempter purrs less, schemes more
+  if (who.gender === 'female' && st === 'young' && /free-spirited|impulsive|passionate|vain/.test(traits) && h.age !== 'young') st = 'sexy';   // the free spirit, grown
+  if (h.age === 'old' && (st === '' || st === 'young' || st === 'noble')) st = 'old';
+  if (h.age === 'young' && (st === '' || st === 'noble')) st = 'young';
+  return st || (h.courage === 'cautious' && h.age !== 'old' ? 'coward' : 'plain');
+}
+// how the style says a line (speech only — the balloon keeps the text as written)
+export function voiceText(text, style, n = 0) {
+  let t = String(text || '').trim();
+  if (!t) return t;
+  if (style === 'coward') {   // the trembling one: a stammered first word, breaths between clauses
+    t = t.replace(/^([A-Za-z])([a-z']*)/, (m, a, b) => `${a}-${a.toLowerCase()}${b}…`).replace(/, /g, '… ').replace(/…[,…]+/g, '…');
+  } else if (style === 'sneaky' || style === 'sexy') {   // trails off
+    t = t.replace(/, /g, '… ').replace(/\.(\s|$)/g, '…$1');
+  } else if (style === 'angry' || style === 'beast') {   // barked
+    t = t.replace(/\.(\s|$)/g, '!$1');
+    if (style === 'beast' && n % 2 === 0) t = `Hrrr… ${t}`;
+  } else if (style === 'wise' || style === 'old') {   // a pause after the first sentence
+    t = t.replace(/([.!?])\s+/, '$1 … ');
+  } else if (style === 'funny' && n % 3 === 0) t = `Ha! ${t}`;
+  return t;
+}
+// what a unit says when clicked (one without talk: a monster, an enemy) — by its style
+const CLICK = {
+  angry: ['Back off, or bleed.', 'You dare stand before me?', 'One more step and you are dead.', 'What are you staring at?'],
+  coward: ['P-please, I mean no harm!', 'Do not hurt me… please.', 'I was just leaving, I swear.', 'S-stay back!'],
+  sneaky: ['You did not see me here.', 'Looking for something, friend?', 'Quiet now. Someone may be listening.', 'Everything has a price.'],
+  wise: ['Patience. All roads end somewhere.', 'Hm. You walk with a heavy step.', 'Ask, and listen to the answer.', 'The land remembers everything.'],
+  young: ['Hey! Over here!', 'Is it true you have seen the dragons?', 'I can fight, you know!', 'Where are you headed?'],
+  old: ['Eh? Speak up, traveller.', 'In my day, the roads were safe.', 'My bones say a storm is coming.', 'Sit a while. Rest.'],
+  sexy: ['Well, hello there, stranger.', 'Stay a while. I do not bite… much.', 'Such a brave one, aren’t you?', 'Looking for company?'],
+  funny: ['Oh! You startled me. Again.', 'Nice hat. Is it a hat?', 'If you are lost, so am I!', 'Careful, the ground is pointy here.'],
+  noble: ['Well met, traveller.', 'State your purpose, and be welcome.', 'Honour guides my hand.', 'We keep the peace here.'],
+  beast: ['Grrraaah!', 'Hrrr… fresh meat.', 'Rrrrrh… leave, small one.', 'Grrrr… mine!'],
+  plain: ['Hm?', 'Yes?', 'What do you want?', 'Safe travels.'],
+};
+export const clickLine = (style, n = 0) => { const L = CLICK[style] || CLICK.plain; return L[((n % L.length) + L.length) % L.length]; };
 /**
- * who = { key, lang, race, role, name, persona: {temper, traits[]}, life, hint: {gender, age, pitch, rate} }
+ * who = { key, lang, race, role, name, persona: {temper, traits[]}, life, hint: {gender, age, pitch, rate, courage, style} }
  *  key   — stable per unit (dimension seed + home label): the same unit sounds the same on every device
  *  hint  — the unit's saved 8B personality voice (npc-mind profile `voice`), when there is one: its gender / age win
  */
@@ -241,8 +316,10 @@ export function voiceFor(who = {}) {
   const beast = role === 'dragon' || BEAST.test(name), small = SMALL.test(name);
   const byName = genderOfName(name, { creature: role === 'creature' || beast });
   // the name wins over a seeded hint (a unit's name says who it is); the 8B's profile voice (hint.from8B) wins over both
+  // a beast / an engine is no beauty: male and deep whatever a seed said (user 2026-12-07: a dragon spoke as a lady)
   const gender = (h.from8B && (h.gender === 'female' || h.gender === 'male')) ? h.gender
-    : byName || (h.gender === 'female' || h.gender === 'male' ? h.gender : beast ? 'male' : roll(key, 'g', 2) ? 'female' : 'male');
+    : byName || (beast || role === 'siege' || role === 'creature' ? 'male' : h.gender === 'female' || h.gender === 'male' ? h.gender : roll(key, 'g', 2) ? 'female' : 'male');
+  const style = voiceStyle({ ...who, gender }), S = STYLE[style];
   let pitch = race[0], rate = race[1], volume = 0;
   const r = ROLE[role]; if (r) { pitch += r[0]; rate += r[1]; volume += r[2] || 0; }
   if (SNEAKY.test(name)) { pitch -= 3; rate -= 6; volume -= 15; }
@@ -254,19 +331,25 @@ export function voiceFor(who = {}) {
   if (h.age === 'old') { pitch -= 5; rate -= 10; } else if (h.age === 'young') { pitch += 5; rate += 5; }
   if (Number.isFinite(h.pitch)) pitch += h.pitch;
   if (Number.isFinite(h.rate)) rate += h.rate;
+  // the style leads; race / role / temper / traits shade it (scaled down so two styles never meet in the middle)
+  pitch = S[0] + pitch * 0.8; rate = S[1] + rate * 0.8; volume = S[2] + volume * 0.6;
   pitch *= PITCH_GAIN; rate *= RATE_GAIN;
   pitch += roll(key, 'p', 9) - 4; rate += roll(key, 'r', 9) - 4;   // two units with the same personality still differ a little
   // English: the race's accents first. Other languages: the language's own voices (a native accent beats variety —
   // bg / ja then differ by rate and pitch); a multilingual voice only when the language has none of that gender.
   let pool = voicesFor(lang).filter(v => v.gender === gender && (small || h.age === 'young' || !CHILD.has(v.name)));
   if (langBase(lang) === 'en') {
+    // the style's own voices first (a race accent among them when there is one), else the race's accents
+    const own = (gender === 'female' ? S[4] : S[3]).filter(n => (small || h.age === 'young' || !CHILD.has(n)));
+    const mine = own.filter(n => race[2].some(l => n.startsWith(`${l}-`)));
     const acc = pool.filter(v => race[2].some(l => v.name.startsWith(`${l}-`)));
-    if (acc.length) pool = acc;
+    if (own.length) pool = (mine.length ? mine : own).map(n => ({ name: n, gender }));
+    else if (acc.length) pool = acc;
   } else {
     const exact = pool.filter(v => v.name.startsWith(`${lang}-`)), own = pool.filter(v => !v.multilingual && v.name.startsWith(`${langBase(lang)}-`));
     if (exact.length) pool = exact; else if (own.length) pool = own;   // Spanish (Spain) sounds Spanish, not Colombian
   }
   if (!pool.length) pool = voicesFor(lang);
   const v = pool[roll(key, `v:${lang}`, pool.length)];
-  return { voice: v.name, rate: clamp(rate, -35, 35), pitch: clamp(pitch, -35, 35), volume: clamp(volume, -25, 10), gender };
+  return { voice: v.name, rate: clamp(rate, -35, 35), pitch: clamp(pitch, -35, 35), volume: clamp(volume, -25, 10), gender, style };
 }

@@ -104,7 +104,7 @@ import { rollDice, placeStatBonusToken, placeBestStatToken, rule24Order, TILE_TO
 import { relicUses, relicState, whyNot as relicWhyNot, relicSides, relicOutcomes, relicEditId, relicOf, relicVsOk, relicTokenElem, ridersCsv, ridersOf, limitsCsv, limitsOf, useOf as relicUseOf, limitSwap, killerOf as relicKillerOf } from './relics.mjs';   // City-Heart Relics (2026-12-07)
 import { ROLES, ROLE_NAME, ROLE_ASK, ROLE_DOES, FORMATION_NEAR, SCOUT_SIGHT, SCOUT_MAX, SCOUT_TURNS, SCOUT_SKIP_NEAR, MISSION_TOKEN, MISSION_BONUS_TURNS, MISSION_MAX, MISSION_NEAR, roleMix, mixCsv, mixOf, roleLine, unitFacts, voiceWho, voiceOf, missionPick, missionDone, missionText, bestStat, formationSpot, spikerPrey, scoutDir, scoutGoal, reportText, TT_SYSTEM, ttPrompt, ttSchema, parseTT, ttFallback } from './team-talk.mjs';   // team dialogues (2026-12-07)
 import { ttsCached, ttsPrune, speakable } from './tts.mjs';   // edge-tts for the balloons (2026-12-07)
-import { langBase } from './js/tts-voices.js';   // b1: the voices of every language
+import { langBase, voiceText, clickLine } from './js/tts-voices.js';   // b1: the voices of every language
 import { EFFECT_BOT } from './effects.mjs';
 import { effectKind } from './monster-deck.mjs';
 import { effectResultsOf, plannedLossResults, naturalResults } from './effect-results.mjs';
@@ -2830,7 +2830,7 @@ function currentStateSnapshot(slim = false) {
     // Dimension Out (rule_dimension_out): the turn I leave at (-1 = none) — every UI counts it down on my unit.
     dim_out_until_turn: dimOut ? dimOut.until_turn : -1, dim_out_start_turn: dimOut ? dimOut.start_turn : -1,
     ai_role: AI_ROLE,   // AI skirmish: 'builder' lets every resolver raise my Barricades (reveal `build`)
-    ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, ruler_of: myRulerTitles(), watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
+    ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, ...(teamLed?.size ? { team_led_csv: [...teamLed].sort().join(',') } : {}), ruler_of: myRulerTitles(), watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
     ...(myMind ? { mind_n: String(myMind.ver) } : {}),   // 2026-12-07: my mind's version — heroes ask for it when it changed (evt_mind_request); not hashed
     ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO,...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
     ...(HOMEWARD_TO ? { homeward_to: HOMEWARD_TO } : {}),
@@ -3919,7 +3919,7 @@ async function publishPublicState(viaBus = false) {
   // World edits / build orders made outside a resolution (a quest handed in, a builder hired, an order given) ride
   // on no envelope while I stand and talk, and Gun / clock frames carry neither — send the full state now, or the
   // village never learns its builder was hired (2026-11-24: vrec unseen for minutes).
-  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}|${snap.follow_cmd || ''}|${snap.watcher || ''}|${snap.trade_mark_json || ''}|${snap.ruler_of || ''}|${snap.mind_n || ''}|${snap.team_roles_json || ''}|${snap.scout_json || ''}|${snap.tt_json || ''}`;   // + team orders / a unit's team talk (2026-12-07)   // + my ruler titles (2026-12-06)
+  const editsSig = `${snap.world_edits_json}|${snap.build_orders_json}|${snap.follow_cmd || ''}|${snap.team_led_csv || ''}|${snap.watcher || ''}|${snap.trade_mark_json || ''}|${snap.ruler_of || ''}|${snap.mind_n || ''}|${snap.team_roles_json || ''}|${snap.scout_json || ''}|${snap.tt_json || ''}`;   // + team orders / a unit's team talk (2026-12-07)   // + my ruler titles (2026-12-06)
   if (editsSig !== lastEditsSig) {
     if (lastEditsSig && entity.kind === 'character') console.log(`[${PEER_LABEL}] world edits changed (${(entity.worldEdits || []).length}) — full state out`);
     lastEditsSig = editsSig; viaBus = true;
@@ -12431,7 +12431,34 @@ function talkTo(npcPeerId, topic, opts = {}) {
 // ---- Phase C (user 2026-11-29, parley.mjs): commands to the units I lead, and talking with other players' heroes ----
 // Units I lead: hired villagers / mercenaries / engines (owner_peer_id), summons and bound creatures (companion_of /
 // bound_to), team allies that follow me (an unattended character's led_by). One command for all of them.
-const isMyFollower = (p) => !!p && p.peer_id !== PEER_ID_STRING && (p.owner_peer_id === PEER_ID_STRING || p.companion_of === PEER_ID_STRING || p.bound_to === PEER_ID_STRING || (!!p.shadow_of && p.led_by === PEER_ID_STRING));
+// "Test my team" / "Join my team" allies (2026-12-07): my team's bot characters (my team name, not human, my side)
+// count as my followers — team talk and commands. One obeys my commands (follow_cmd, roles, scouting) once I gave it
+// one — my snapshot's team_led_csv — until "Act on your own" (cmd:own); before that it fights on its own as before.
+var teamLed = new Set();
+const isTeamAllySnap = (p) => !!p && !!PROFILE_TEAM && p.team_name === PROFILE_TEAM && !isHumanAlliance(p.alliance) && !!p.character_id && !p.owner_peer_id && !p.shadow_of && !p.npc_id && sideOf(p.alliance) === MY_SIDE;   // ai_role 'team' only with AI_SKIRMISH
+// the team's leader here: the live human hero of my team on my side with the smallest peer id (me too, if I am one)
+function teamLeadId() {
+  if (!PROFILE_TEAM) return '';
+  const ids = livePeers().filter(p => p && p.peer_id !== PEER_ID_STRING && p.team_name === PROFILE_TEAM && isHumanAlliance(p.alliance) && sideOf(p.alliance) === MY_SIDE && p.character_id && !p.owner_peer_id && !p.shadow_of && (p.life ?? 0) > 0).map(p => p.peer_id);
+  if (IS_HUMAN && !IS_COMPANION && entity.kind === 'character' && entity.life > 0) ids.push(PEER_ID_STRING);
+  return ids.sort()[0] || '';
+}
+const TEAM_ALLY = !IS_HUMAN && !!PROFILE_TEAM && !!ENV.CHARACTER_ID && !ENV.CREATURE_ID && !ENV.OWNER_PEER_ID && !SHADOW_OF && !ENV.NPC_ID;
+// the ally's side: my leader's snapshot when it leads me (I am in its team_led_csv), else null
+function teamLedSnap() {
+  if (!TEAM_ALLY) return null;
+  const L = peersPublic.get(teamLeadId());
+  return L && String(L.team_led_csv || '').split(',').includes(PEER_ID_STRING) && (L.life ?? 0) > 0 ? L : null;
+}
+let teamLedNow = false;
+function teamLedAdd(p) {
+  if (!isTeamAllySnap(p) || teamLed.has(p.peer_id)) return;
+  teamLed.add(p.peer_id); console.log(`[${PEER_LABEL}] team ally: I lead ${heroNameOf(p)} now`);
+  ttSnapVer++; publishPublicState().catch(() => {});
+}
+if (TEAM_ALLY) console.log(`[${PEER_LABEL}] team ally of team ${PROFILE_TEAM}: my team's hero may lead me (Test / Join my team)`);
+const isMyFollower = (p) => !!p && p.peer_id !== PEER_ID_STRING && (p.owner_peer_id === PEER_ID_STRING || p.companion_of === PEER_ID_STRING || p.bound_to === PEER_ID_STRING || (!!p.shadow_of && p.led_by === PEER_ID_STRING)
+  || (IS_HUMAN && !IS_COMPANION && isTeamAllySnap(p) && teamLeadId() === PEER_ID_STRING));
 const myFollowers = () => livePeers().filter(p => isMyFollower(p) && (p.life ?? 0) > 0);
 function followCmdTopics() {   // hold · fall back · follow · kill 'em all (last, where "Carry on." stood)
   return ['hold', 'fallback', 'follow', 'kill', 'patrol'].filter(k => FOLLOW_CMDS.includes(k)).map(k => ({ id: `cmd:${k}`, ask: `${FOLLOW_CMD_ASK[k]}${followCmd === k ? ' (now)' : ''}`, ready: followCmd === k }));
@@ -12546,10 +12573,10 @@ function killPlan(owner, byDist, near, plan, slotOf, say, opt = null) {
 // Planning and UI only, apart from the mission token. `var`: the snapshot may read them before this line runs.
 var ttSt = null, ttInfoCache = null, ttDue = null, ttRoleSeen = '', ttSpike = null, ttSeenSet = null, ttHeading = null;
 const TT_FILE = path.join(ORDER_DIR, orderFileName(`tt_${ENV.OWNER_PEER_ID || SHADOW_OF || 'x'}_${UNIT_LABEL}`));
-const ttLeaderId = () => (SHADOW_OF ? ledBy : ownerPeerId) || '';
+const ttLeaderId = () => (SHADOW_OF ? ledBy : ownerPeerId) || (TEAM_ALLY ? teamLeadId() : '');   // a team ally: my team's leader
 const TT_OFF = ENV.TEAM_TALK === '0';   // the whole of it off (A/B tests)
 function ttUnit() {
-  if (TT_OFF || IS_HUMAN || !(IS_COMPANION || SHADOW_OF) || IS_GOLEM || SIEGE || IS_PHANTOM) return false;
+  if (TT_OFF || IS_HUMAN || !(IS_COMPANION || SHADOW_OF || TEAM_ALLY) || IS_GOLEM || SIEGE || IS_PHANTOM) return false;   // a team ally too (2026-12-07)
   const L = peersPublic.get(ttLeaderId());
   return !!L && !!L.character_id && !L.owner_peer_id;
 }
@@ -12590,7 +12617,7 @@ function ttInfo() {
   const race = NPC_DEF?.race || v?.race || '';
   const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !NPC_DEF;
   const facts = unitFacts({ seed: MAP_SEED, key, race, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[race]?.temper || '', creature, gender: NPC_DEF?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
-  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female') }), race, b, v };
+  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race, role: NPC_DEF?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !NPC_DEF?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
   return ttInfoCache;
 }
 // My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
@@ -12842,6 +12869,7 @@ function ttTopics(u) {
 function ttAnswer(u, topic) {
   const tt = ttOf(u.p);
   if (!tt) return null;
+  if (topic.startsWith('role:') || topic === 'tt:scout') teamLedAdd(u.p);   // an order: a team ally follows my lead from now
   const w = ttWordsOf(u.p, tt), me = PEER_ID_STRING, it = u.p.peer_id, name = heroNameOf(u.p);
   if (topic === 'tt:self') {
     ttAskedSelf.add(tt.k);
@@ -12948,7 +12976,7 @@ if (TT_8B) {
 }
 // ---- text to speech (user 2026-12-07, tts.mjs): GET /tts?id=<speaker>&text=…[&lang=][&prefetch=1] → its mp3 ----
 const TTS_DIR = path.join(profileDir(), 'tts-cache'), TTS_CAP_BYTES = 10 * 1024 * 1024;
-let ttsWarned = false, ttsTranslateMod;
+let ttsWarned = false, ttsTranslateMod, ttsClickN = 0;
 // the speaker's voice in that language: its published who (voice_who_json), else one seeded by its id
 function ttsVoiceFor(id, lang = '') {
   const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN ? '' : JSON.stringify(ttInfo().who), name: entity.name } : peersPublic.get(id);
@@ -12959,16 +12987,19 @@ function ttsVoiceFor(id, lang = '') {
 async function ttsServe(req, res) {
   const u = new URL(req.url, 'http://x'), id = String(u.searchParams.get('id') || ''), text = String(u.searchParams.get('text') || '').slice(0, 500), lang = String(u.searchParams.get('lang') || '');
   const head = { 'access-control-allow-origin': '*' };
-  if (ENV.TTS === '0' || !speakable(text)) { res.writeHead(204, head); res.end(); return; }
+  const click = u.searchParams.get('click') === '1';   // a unit clicked: it says a line of its style (clickLine), the text back in X-Tts-Text
+  if (ENV.TTS === '0' || (!click && !speakable(text))) { res.writeHead(204, head); res.end(); return; }
   try {
     // another language (b1's tts-translate.mjs, when present): the line is said translated, and X-Tts-Text tells the browser
     let say = text;
-    if (lang && langBase(lang) !== 'en') {
+    if (lang && langBase(lang) !== 'en' && !click) {
       if (ttsTranslateMod === undefined) ttsTranslateMod = await import('./tts-translate.mjs').catch(() => null);
       const tr = await ttsTranslateMod?.translateLine?.(text, lang)?.catch?.(() => null);
       if (typeof tr === 'string' && tr.trim()) { say = tr.trim().slice(0, 500); head['x-tts-text'] = encodeURIComponent(say); head['access-control-expose-headers'] = 'X-Tts-Text'; }
     }
-    const { file, hit } = await ttsCached(TTS_DIR, say, ttsVoiceFor(id, lang));
+    const vo = ttsVoiceFor(id, lang);
+    if (click) { say = clickLine(vo.style, ttsClickN++); head['x-tts-text'] = encodeURIComponent(say); head['access-control-expose-headers'] = 'X-Tts-Text'; }
+    const { file, hit } = await ttsCached(TTS_DIR, voiceText(say, vo.style, say.length), vo);   // said in its style (the coward stammers …)
     if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
     if (u.searchParams.get('prefetch')) { res.writeHead(204, head); res.end(); return; }
     const data = await fs.readFile(file);
@@ -13045,8 +13076,8 @@ function unitTalkMenu(u, extra = {}) {
   if (u.kind === 'follower') {
     const fl = myFollowers();
     const ttr = ttRoles()[ttOf(u.p)?.k || ''];
-    return { ...base, title: `your follower · command: ${FOLLOW_CMD_ASK[followCmd]}${ttr ? ` · role: ${ROLE_NAME[ttr]}` : ''}`, follow_cmd: followCmd, followers: fl.length,
-      topics: [...ttTopics(u), ...followCmdTopics()], ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
+    return { ...base, title: `${isTeamAllySnap(u.p) ? `your team · ${teamLed.has(u.p.peer_id) ? 'led by you' : 'on its own (an order makes it follow you)'}` : 'your follower'} · command: ${FOLLOW_CMD_ASK[followCmd]}${ttr ? ` · role: ${ROLE_NAME[ttr]}` : ''}`, follow_cmd: followCmd, followers: fl.length,
+      topics: [...ttTopics(u), ...followCmdTopics(), ...(isTeamAllySnap(u.p) && teamLed.has(u.p.peer_id) ? [{ id: 'cmd:own', ask: 'Act on your own.' }] : [])], ...(parleyAnswers.get(u.p.peer_id) ? { answer: parleyAnswers.get(u.p.peer_id) } : {}), ...extra };
   }
   const why = !parleyOk() ? 'only a hero can talk to a hero' : u.dist > TALK_RANGE ? `come within ${TALK_RANGE} hexes to talk` : '';
   return { ...base, title: `hero${u.p.team_name ? ` · team ${u.p.team_name}` : ''} · friendly`,
@@ -13070,6 +13101,10 @@ function unitTalkTo(u, topic, { bot = false } = {}) {
   }
   if (u.kind === 'follower') {
     if (topic === 'bye') return unitTalkMenu(u);
+    if (isTeamAllySnap(u.p)) {   // a team ally: an order makes it mine to lead; "Act on your own" lets it go
+      if (topic === 'cmd:own') { teamLed.delete(u.p.peer_id); parleyAnswers.set(u.p.peer_id, { topic, ask: 'Act on your own.', text: 'As you wish — I fight my own way.' }); broadcastUI({ kind: 'banter', lines: [{ peer_id: PEER_ID_STRING, text: 'Act on your own.' }, { peer_id: u.p.peer_id, text: 'As you wish — I fight my own way.' }] }); ttSnapVer++; publishPublicState().catch(() => {}); return unitTalkMenu(u); }
+      if (topic.startsWith('cmd:')) teamLedAdd(u.p);
+    }
     if (topic.startsWith('tt:') || topic.startsWith('role:')) {   // team dialogues (2026-12-07)
       const t = ttAnswer(u, topic);
       if (t) { broadcastUI({ kind: 'banter', lines: t.lines }); parleyAnswers.set(u.p.peer_id, { topic, ask: t.ask, text: t.text }); }
@@ -13976,7 +14011,7 @@ async function npcPlanPick() {
   if (NPC_DEF?.role === 'wanderer' && wandererCloakPlan()) return;   // 2026-12-06: a hostile wanderer cloaks itself once a hero finds it
   if (AMBUSHER && ambushPlan()) return;     // 2026-12-06: my hired ambusher keeps its veil up and stalks the foe I named
   if (TRAP_SEEKER && trapSeekerPlan()) return;     // phase D: keep a Super Sense up; hired + told: search ahead of my hero
-  const used = AI_ROLE ? llmApply() : false;
+  const used = AI_ROLE && !teamLedNow ? llmApply() : false;   // a led team ally keeps its leader's plan
   const here = { tile_q: entity.tile.q, tile_r: entity.tile.r };
   const calm = !npcEnemies().some(p => hexDistance(here, p) <= 2);
   if (AGENDA) { if (!used) agendaPlan(); return; }   // GameModels agenda (villagers, wanderers, monsters)
@@ -14001,7 +14036,9 @@ async function npcPlanRules() {
   // Summoned / bound: follow the owner — close the gap first, fight only what is in reach.
   // Unattended (rule_unattended_character, follow 'summon'): my master is my owner here — "they will gather next to
   // you even if they are far away" — by walking (the Empty Move / Move below), never a teleport.
-  const ownerSnap = SHADOW_OF ? (ledBy && liveSnap(peersPublic.get(ledBy), Date.now()) ? peersPublic.get(ledBy) : null) : ownerPeerId ? peersPublic.get(ownerPeerId) : null;
+  const teamL = !SHADOW_OF && !ownerPeerId ? teamLedSnap() : null;   // a team ally my leader commands
+  if (!!teamL !== teamLedNow) { teamLedNow = !!teamL; console.log(`[${PEER_LABEL}] team ally: ${teamL ? `${_nameOf(teamL)} leads me now` : 'on my own again'}`); }
+  const ownerSnap = SHADOW_OF ? (ledBy && liveSnap(peersPublic.get(ledBy), Date.now()) ? peersPublic.get(ledBy) : null) : ownerPeerId ? peersPublic.get(ownerPeerId) : teamL;
   const owner = !SHADOW_OF && ownerHint && Date.now() - ownerHint.at < 10_000 ? { ...(ownerSnap || {}), ...ownerHint } : ownerSnap;
   // Unattended with no master: hold my ground — fight what is in contact, cast at what is in reach, never roam.
   if (SHADOW_OF && !(owner && Number.isInteger(owner.tile_q))) {

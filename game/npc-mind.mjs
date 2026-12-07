@@ -175,12 +175,14 @@ export function profilePrompt(b, { npc = 'a villager', role = '', team = '' } = 
     `Its personality (${S.name || ''}): ${S.summary || ''} Traits: ${(S.traits || []).join(', ')}; asks about ${(S.asks || []).join(', ')}.`,
     'Give: a greeting (under 90 characters, in its voice, one emoji), 3 interests, 3 goods it offers, ONE question it asks heroes (under 80 characters),',
     `and its lines (each under 80 characters, in its voice, one emoji) for: ${MIND_LINES.map(k => `${k} = ${LINE_ASKS[k]}`).join('; ')}.`,
-    'and how its voice sounds: gender (male / female) and age (young / adult / old).',   // the text to speech voice (js/tts-voices.js voiceFor hint)
-    `JSON: {"greeting": "...", "interests": ["...","...","..."], "goods": ["...","...","..."], "ask": "...", "lines": {${MIND_LINES.map(k => `"${k}": "..."`).join(', ')}}, "voice": {"gender": "...", "age": "..."}}`].join('\n');
+    `and how its voice sounds: gender (male / female), age (young / adult / old) and the style that fits its personality best (${VOICE_STYLES.join(' / ')}).`,   // the text to speech voice (js/tts-voices.js voiceFor hint)
+    `JSON: {"greeting": "...", "interests": ["...","...","..."], "goods": ["...","...","..."], "ask": "...", "lines": {${MIND_LINES.map(k => `"${k}": "..."`).join(', ')}}, "voice": {"gender": "...", "age": "...", "style": "..."}}`].join('\n');
 }
 export const VOICE_GENDERS = ['male', 'female'], VOICE_AGES = ['young', 'adult', 'old'];
+// the voice's style (js/tts-voices.js VOICE_STYLES, without the unit-type ones beast / plain): the 8B picks it from the personality
+export const VOICE_STYLES = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble'];
 export const profileSchema = () => ({ type: 'object', additionalProperties: false, required: ['greeting', 'interests', 'goods', 'ask', 'lines', 'voice'], properties: {
-  voice: { type: 'object', additionalProperties: false, required: ['gender', 'age'], properties: { gender: { type: 'string', enum: VOICE_GENDERS }, age: { type: 'string', enum: VOICE_AGES } } },
+  voice: { type: 'object', additionalProperties: false, required: ['gender', 'age', 'style'], properties: { gender: { type: 'string', enum: VOICE_GENDERS }, age: { type: 'string', enum: VOICE_AGES }, style: { type: 'string', enum: VOICE_STYLES } } },
   greeting: { type: 'string', maxLength: 110 }, ask: { type: 'string', maxLength: 100 },
   interests: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 50 } }, goods: { type: 'array', minItems: 3, maxItems: 3, items: { type: 'string', maxLength: 50 } },
   lines: { type: 'object', additionalProperties: false, required: MIND_LINES, properties: Object.fromEntries(MIND_LINES.map(k => [k, { type: 'string', maxLength: 100 }])) } } });
@@ -190,8 +192,8 @@ export function parseProfile(o, by = '8B') {
   const L = (x) => (Array.isArray(x) ? x : []).map(s => cleanText(s, 50)).filter(Boolean).slice(0, 3);
   const p = { greeting: cleanText(o?.greeting, 110), ask: cleanText(o?.ask, 100), interests: L(o?.interests), goods: L(o?.goods), lines: parseLines(o?.lines), by: by === 'rules' ? 'rules' : '8B' };
   // optional (2026-12-07): minds saved before the voice hint stay valid; a bad value is dropped, not the profile
-  const vg = VOICE_GENDERS.includes(o?.voice?.gender) ? o.voice.gender : null, va = VOICE_AGES.includes(o?.voice?.age) ? o.voice.age : null;
-  if (vg || va) p.voice = { ...(vg ? { gender: vg } : {}), ...(va ? { age: va } : {}) };
+  const vg = VOICE_GENDERS.includes(o?.voice?.gender) ? o.voice.gender : null, va = VOICE_AGES.includes(o?.voice?.age) ? o.voice.age : null, vs = VOICE_STYLES.includes(o?.voice?.style) ? o.voice.style : null;
+  if (vg || va || vs) p.voice = { ...(vg ? { gender: vg } : {}), ...(va ? { age: va } : {}), ...(vs ? { style: vs } : {}) };
   return p.greeting && p.ask && p.interests.length === 3 && p.goods.length === 3 ? p : null;
 }
 export function profileFallback(b, n = 0) {

@@ -25,7 +25,12 @@ ok('the 8B hint decides the gender', voiceFor({ ...who, lang: 'en-US', hint: { g
 // 2026-12-07 on the phone: Hilda spoke as a man (a seeded hint beat her name)
 ok('the name beats a seeded hint: Hilda is a woman, Khazdun a man', voiceFor({ key: 'h', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Hilda, Wall Crossbow of Deepbarrow', hint: { gender: 'male' } }).gender === 'female'
   && voiceFor({ key: 'k', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Khazdun, Gate Warden of Deepbarrow', hint: { gender: 'female' } }).gender === 'male');
-ok('a nameless creature keeps its seeded hint', voiceFor({ key: 'c', lang: 'en-US', role: 'creature', name: 'Rakewalk Gargantuan', hint: { gender: 'female' } }).gender === 'female');
+// 2026-12-07 (user: "a beauty female voice from a Dragon"): a monster / dragon is male and deep unless its name's title says otherwise
+ok('a nameless creature is male whatever the seed; a titled one keeps its title', voiceFor({ key: 'c', lang: 'en-US', role: 'creature', name: 'Rakewalk Gargantuan', hint: { gender: 'female' } }).gender === 'male'
+  && voiceFor({ key: 'c', lang: 'en-US', role: 'creature', name: 'Harpy Matron', hint: { gender: 'male' } }).gender === 'female' && voiceFor({ key: 'd', lang: 'en-US', role: 'dragon', name: 'Fire Dragon', hint: { gender: 'female' } }).style === 'beast');
+ok('styles: a tyrant barks, a schemer trails off, a coward stammers', voiceFor({ key: 'x', lang: 'en-US', name: 'Borin', persona: { traits: ['ruthless', 'cold'] } }).style === 'angry'
+  && voiceFor({ key: 'x', lang: 'en-US', name: 'Borin', persona: { traits: ['cunning', 'secretive'] } }).style === 'sneaky' && voiceFor({ key: 'x', lang: 'en-US', name: 'Borin', hint: { courage: 'cowardly' } }).style === 'coward'
+  && voiceFor({ key: 'x', lang: 'en-US', name: 'Mirela', persona: { traits: ['charming', 'manipulative'] } }).style === 'sexy' && voiceFor({ key: 'x', lang: 'en-US', name: 'Mirela', hint: { style: 'funny' } }).style === 'funny');
 const dwarfGuard = voiceFor({ key: 'g', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Khazdun', persona: { temper: 'calm' } });
 ok('a dwarf guard is clearly lower and slower (heard, not subtle)', dwarfGuard.pitch <= -15 && dwarfGuard.rate <= -10, `(${dwarfGuard.pitch}Hz ${dwarfGuard.rate}%)`);
 const dragon = voiceFor({ key: 'd', lang: 'en-US', race: 'race_daemons', role: 'dragon', name: 'Fire Dragon' }), sprite = voiceFor({ key: 'd', lang: 'en-US', race: 'race_fey', role: 'villager', name: 'Faerie Sprite' });

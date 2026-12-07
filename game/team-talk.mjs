@@ -118,7 +118,7 @@ const TIMID_RE = /\b(cowardly|timid|cautious|wary|nervous|shy|meek|fearful|anxio
 export function unitFacts({ seed = '', key = '', race = '', persona = null, raceTemper = '', creature = false, gender = '', name = '' }) {
   const h = (tag) => hash32(`${seed}:tt:${tag}:${key}`);
   const byName = name ? genderOfName(name, { creature }) : null;
-  const g = ['male', 'female'].includes(gender) ? gender : byName || (creature && h('cr') % 3 === 0 ? 'none' : h('g') % 2 ? 'female' : 'male');
+  const g = ['male', 'female'].includes(gender) ? gender : byName || (creature ? 'none' : h('g') % 2 ? 'female' : 'male');   // a monster: no man nor woman unless its name says so
   const [lo, hi] = RACE_AGE[race] || [17, 75];
   const age = lo + (h('age') % (hi - lo + 1));
   const band = age < lo + (hi - lo) * 0.25 ? 'young' : age > lo + (hi - lo) * 0.7 ? 'old' : 'grown';
@@ -140,10 +140,10 @@ export const factsLine = (f) => `${f.gender === 'none' ? 'ageless thing' : f.gen
 // voiceWho = what a unit publishes (snapshot voice_who_json) so any device picks the same voice in any language: my
 // facts ride as the hint, so the voice is the gender and the age the unit itself says it is.
 // from8B: the gender came from the unit's 8B profile voice — then it beats the name in voiceFor
-export function voiceWho({ seed = '', key = '', race = '', role = '', name = '', persona = null, life = 0, facts, from8B = false }) {
+export function voiceWho({ seed = '', key = '', race = '', role = '', name = '', persona = null, life = 0, facts, from8B = false, style = '' }) {
   const f = facts || unitFacts({ seed, key, race, persona, name, creature: role === 'creature' });
   return { key: `${seed}:${key}`, race, role, name: String(name || '').slice(0, 60), persona: { temper: f.temper, traits: (persona?.traits || []).slice(0, 6) }, life: Number(life) || 0,
-    hint: { ...(f.gender === 'male' || f.gender === 'female' ? { gender: f.gender, ...(from8B ? { from8B: true } : {}) } : { pitch: -10, rate: -6 }), age: f.age_band } };
+    hint: { ...(f.gender === 'male' || f.gender === 'female' ? { gender: f.gender, ...(from8B ? { from8B: true } : {}) } : { pitch: -10, rate: -6 }), age: f.age_band, courage: f.courage, ...(style ? { style } : {}) } };
 }
 // → { voice, rate (%), pitch (Hz), gender } for a language (default English)
 export const voiceOf = (who, lang = DEFAULT_LANG) => voiceFor({ ...who, lang });

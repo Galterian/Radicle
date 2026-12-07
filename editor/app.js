@@ -4,6 +4,7 @@
 // Every URL is relative: data/index.json, data/<file>, defs/<kind>/<id>.json, api/editor/<path>.
 import { el, activeVersion, diffJson, download, prettyId, debounce } from './util.js';
 import { RENDERERS, genericBody, moreFields, namedRuleBody, prose, pillTag, pillLink, statusPill, pillRow } from './renderers.js';
+import { battleLanding, summaryPage } from './landing.js';
 
 /* ------------------------------------------------------------------ jsonfmt (agent J) with a plain fallback */
 const FALLBACK_JSONFMT = {
@@ -33,8 +34,15 @@ const ID_PREFIX = [[/^elem_/, 'elements'], [/^rule_/, 'rules'], [/^effect_/, 'ef
   [/^mon_/, 'creatures'], [/^char_/, 'characters'], [/^action_/, 'actions'], [/^stat_/, 'stats'], [/^contra_/, 'contradictions'],
   [/^mode_/, 'game_modes'], [/^evt_/, 'hashgraph_events'], [/^sync_/, 'sync_protocol'], [/^governance_/, 'governance'],
   [/^session_/, 'dimension_session'], [/^(item|mine|tower|crystal)_/, 'terrain_items'],
-  [/^race_/, 'gm_races'], [/^bld_/, 'gm_buildings'], [/^npc_/, 'gm_npcs'], [/^vil_/, 'gm_villages'], [/^quest_/, 'gm_quests'], [/^agenda_/, 'gm_lib']];
+  [/^battle_system/, 'battle_system'], [/^race_/, 'gm_races'], [/^bld_/, 'gm_buildings'], [/^npc_/, 'gm_npcs'], [/^vil_/, 'gm_villages'], [/^quest_/, 'gm_quests'], [/^agenda_/, 'gm_lib']];
 const isMobile = () => matchMedia('(max-width: 760px)').matches;
+// The link of any entry id: its collection when known (cid), else a guess by prefix, else #/id/ (findById looks it up).
+const guessColl = (id) => ID_PREFIX.find(([re]) => re.test(id))?.[1] || null;
+function hrefOf(id, cid) {
+  const c = collOf(cid || guessColl(id));
+  return c ? `#/${routeId(c)}/${encodeURIComponent(id)}` : '#/id/' + encodeURIComponent(id);
+}
+const collLabelOfId = (id) => { const c = collOf(guessColl(id)); return c ? labelOf(c) : null; };
 // Menu (user 2026-11-25): a tree. The URL name of a collection may differ from its id (the id is what proposals send).
 const ROUTE_AS = { characters: 'default_characters' };
 const LABEL_AS = { characters: 'Default characters', actions: 'Battle System' };
@@ -340,7 +348,7 @@ function foldsTo(tree, id) {
 const countOf = (c) => { const j = S.loaded.get(c.file); return j ? (j.entries || []).length : c.entries; };
 function navNode(n, depth, active, activeId, items) {
   if (!n.c) {   // a plain fold (Additional)
-    items.push(foldRow(n.key, n.label, { count: n.kids.length, depth }));
+    items.push(foldRow(n.key, n.label, { count: n.kids.length, depth, href: sectionHref(n.key), active: S.section === n.key }));
     if (isOpen(n.key)) for (const k of n.kids) navNode(k, depth + 1, active, activeId, items);
     return;
   }
@@ -374,7 +382,7 @@ function renderNav() {
   }
   const items = [];
   for (const s of tree) {
-    items.push(foldRow(s.key, s.label, { cls: 'nav-section', count: s.count }));
+    items.push(foldRow(s.key, s.label, { cls: 'nav-section', count: s.count, href: sectionHref(s.key), active: S.section === s.key }));
     if (isOpen(s.key)) for (const n of s.kids) navNode(n, 1, active, activeId, items);
   }
   $('#nav-list').replaceChildren(...items);
@@ -430,7 +438,7 @@ async function renderList(coll) {
   catch (e) { list.replaceChildren(el('div', { class: 'empty err' }, String(e.message || e))); S.listFor = null; return; }
   const landing = LANDING[coll.id] ? collOf(LANDING[coll.id]) : null;   // Battle System: its Core battle system page first
   const pinned = landing ? ((await getCollection(landing.file).catch(() => null))?.entries || []).map(e => listItem(landing.id, e)) : [];
-  pinned.forEach(a => a.classList.add('pinned'));
+  pinned.forEach(a => { a.classList.add('pinned'); a.setAttribute('href', '#/' + routeId(landing)); a.title = 'The landing page of ' + labelOf(coll); });   // → the flow page
   if (S.listFor !== coll.id || S.global) return;
   const entries = json.entries || [];
   const body = el('div', { class: 'list-body' });
@@ -445,7 +453,7 @@ async function renderList(coll) {
   list.replaceChildren(el('div', { class: 'list-head' },
     el('div', { class: 'list-title' }, el('h2', null, labelOf(coll)), el('span', { class: 'muted' }, `${entries.length} entries`),
       OPEN_RULES.has(coll.id) ? openRulesBadge() : null),
-    filter), pinned.length ? el('div', { class: 'items pinned-items' }, pinned) : null, body);
+    filter), ...(pinned.length ? [el('div', { class: 'items pinned-items' }, pinned)] : []), body);   // replaceChildren(null) would print "null"
   paint();
 }
 function currentEntryId() { return decodeURIComponent((location.hash.replace(/^#\/?/, '').split('/')[1]) || ''); }
@@ -529,26 +537,67 @@ function renderHome() {
     el('p', { class: 'muted' }, !s ? 'This copy is read-only. Changes are proposed from a node: open the editor from the game’s startup menu.'
       : s.logged_in ? `Signed in as ${s.team?.name}. Use “Propose a change” on an entry, or the header buttons to author a new definition.`
         : 'This node is not signed in, so the editor is read-only. Set your team in the startup menu.'),
-    (S.index.notes || []).length ? el('details', { class: 'notes' }, el('summary', null, 'About the data layer'), el('ul', null, S.index.notes.map(n => el('li', null, n)))) : null));
+    (S.index.notes || []).length ? el('details', { class: 'notes' }, el('summary', null, 'About the data layer'), el('ul', null, S.index.notes.map(n => el('li', null, n)))) : null),
+  summaryPage({ title: 'The rulebook', kicker: 'Overview', json: null, kids: kidsOf({ kids: buildTree() }), href: hrefOf, collLabelOfId }));
 }
 
+// Summary pages (user 2026-12-07: "a beautiful summary page for any page that contains subitems"): a collection, a
+// collection with nested ones (Concept, Stats) and a menu section (#/s/<fold key>) — landing.js summaryPage.
+const sectionHref = (key) => '#/s/' + encodeURIComponent(key);
+function findNode(pred) {
+  const walk = (ns) => { for (const n of ns) { if (pred(n)) return n; const f = walk(n.kids || []); if (f) return f; } return null; };
+  return walk(buildTree());
+}
+// The pages inside a tree node, as summaryPage boxes (a nested collection also lists its own kids as chips).
+function kidsOf(n) {
+  // entries = the entries of every collection below (a fold's count is its number of collections)
+  const kid = (k) => {
+    const kids = (k.kids || []).map(kid), below = kids.reduce((n, x) => n + (x.entries || 0), 0);
+    return k.c ? { label: labelOf(k.c), href: '#/' + routeId(k.c), count: countOf(k.c), entries: (Number(countOf(k.c)) || 0) + below, purpose: purposeOf(k.c), open: OPEN_RULES.has(k.c.id), kids }
+      : { label: k.label, href: sectionHref(k.key), count: k.count ?? kids.length, entries: below, kids };
+  };
+  return (n?.kids || []).map(kid);
+}
 async function renderCollectionOverview(coll) {
   document.body.classList.remove('has-detail');
   setDetail(el('div', { class: 'pane-loading' }, 'Loading…'));
   let json;
   try { json = await getCollection(coll.file); } catch (e) { setDetail(el('div', { class: 'empty err' }, String(e.message || e))); return; }
-  const entries = json.entries || [];
-  const tally = {};
-  for (const e of entries) { const v = activeVersion(e); if (v) tally[v.status] = (tally[v.status] || 0) + 1; }
   const top = Object.fromEntries(Object.entries(json).filter(([k]) => !['entries', 'collection', 'notes'].includes(k)));
-  setDetail(el('div', { class: 'card overview' },
-    el('div', { class: 'detail-title' }, el('h2', null, labelOf(coll)), el('span', { class: 'mono muted' }, coll.file)),
-    pillRow(null, pillTag(entries.length + ' entries'), coll.writes ? pillTag('writes: ' + coll.writes) : null, coll.definitions ? pillTag('definitions: ' + coll.definitions) : null, coll.catalog ? pillTag('GameModels: monsters/<id>.json (' + coll.catalog + ')') : null,
-      ...Object.entries(tally).map(([st, n]) => el('span', { class: 'pill-pair' }, statusPill(st), ' ' + n))),
-    coll.purpose ? prose(coll.purpose) : null,
+  const node = findNode(n => n.c?.id === coll.id);
+  const [, section] = sectionOf(coll);
+  const footer = el('div', { class: 'card overview lp-footer' },
+    pillRow(null, el('span', { class: 'mono muted' }, coll.file), coll.writes ? pillTag('writes: ' + coll.writes) : null, coll.definitions ? pillTag('definitions: ' + coll.definitions) : null, coll.catalog ? pillTag('GameModels: monsters/<id>.json (' + coll.catalog + ')') : null),
     typeof json.notes === 'string' ? [el('h4', { class: 'section-h' }, 'Notes'), prose(json.notes)] : null,
-    Object.keys(top).length ? moreFields(top, new Set(), R_HELP) : null,
-    el('div', { class: 'toolbar' }, el('button', { class: 'btn', onclick: () => download(coll.file, S.texts.get(coll.file) ?? json) }, '⤓ Download JSON'))));
+    Object.keys(top).length ? el('details', { class: 'lp-more' }, el('summary', null, 'The file’s own fields'), moreFields(top, new Set(), R_HELP)) : null,
+    el('div', { class: 'toolbar' }, el('button', { class: 'btn', onclick: () => download(coll.file, S.texts.get(coll.file) ?? json) }, '⤓ Download JSON')));
+  setDetail(summaryPage({ title: labelOf(coll), kicker: section, purpose: purposeOf(coll) || null, json, cid: coll.id, kids: kidsOf(node),
+    href: hrefOf, collLabelOfId, badge: OPEN_RULES.has(coll.id) ? openRulesBadge() : null, footer }));
+}
+function renderSection(key) {
+  const n = findNode(x => x.key === key && !x.c);
+  if (!n) { setDetail(el('div', { class: 'empty err' }, `Unknown menu section “${key}”.`)); return; }
+  if (!isOpen(key)) { navOpen[key] = true; }
+  S.section = key; S.listFor = null;
+  if (!S.rendered || !S.onHome) renderHome();
+  document.body.classList.add('has-detail');
+  const parent = findNode(x => (x.kids || []).includes(n));
+  setDetail(el('div', { class: 'detail-head' }, backButton(null)),
+    summaryPage({ title: n.label, kicker: parent?.label || 'Rules', json: null, kids: kidsOf(n), href: hrefOf, collLabelOfId }));
+  renderNav();
+  document.title = n.label + ' — Dimensions rules';
+}
+// Battle System opens on its landing page: the Core battle system as a flow (landing.js battleLanding).
+async function renderBattleLanding(coll, landing, seq, withBack = false) {
+  document.body.classList.add('has-detail');
+  setDetail(el('div', { class: 'pane-loading' }, 'Loading…'));
+  const [core, acts, rules, named] = await Promise.all([landing, coll, collOf('rules'), collOf('logic_rules')]
+    .map(c => (c ? getCollection(c.file).catch(() => null) : null)));
+  if (seq !== S.seq) return;
+  const entry = core?.entries?.[0];
+  if (!entry) { await renderCollectionOverview(coll); return; }
+  setDetail(...(withBack ? [el('div', { class: 'detail-head' }, backButton(coll.id))] : []), battleLanding({ core: entry, actions: acts?.entries || [], rules: rules?.entries || [], named: named?.entries || [],
+    href: hrefOf, coreHref: `#/${routeId(landing)}/${encodeURIComponent(entry.id)}` }));
 }
 
 const TABS = [['card', 'Card'], ['logic', 'Logic'], ['versions', 'Versions'], ['definition', 'Definition']];
@@ -732,19 +781,25 @@ async function route() {
   }
   const [cid, eid, tab] = hash.replace(/^#\/?/, '').split('/').map(x => { try { return decodeURIComponent(x); } catch { return x; } });
   if (cid === 'id' && eid) return findById(eid);
+  S.section = null;
+  if (cid === 's' && eid && !S.global) return renderSection(eid);   // a menu section's summary page
   if (S.global) renderSearch();
   if (!cid) { if (!S.global) renderHome(); else { document.body.classList.remove('has-detail'); setDetail(); } return; }
   const coll = collOf(cid);
   if (!coll) { setDetail(el('div', { class: 'empty err' }, `Unknown collection “${cid}”.`)); return; }
   if (cid !== routeId(coll)) { location.replace('#/' + [routeId(coll), eid, tab].filter(Boolean).map(encodeURIComponent).join('/')); return; }   // #/characters → #/default_characters
   const host = LANDED[coll.id] ? collOf(LANDED[coll.id]) : null;   // battle_system lives in Battle System (actions)
-  if (host && !eid) { location.replace('#/' + routeId(host)); return; }
+  if (host && !eid) {   // #/battle_system = the landing page itself (the list's pinned row opens it, on the phone too)
+    if (!S.global) renderList(host);
+    await renderBattleLanding(host, coll, seq, true);
+    renderNav(); document.title = labelOf(host) + ' — Dimensions rules';
+    return;
+  }
   if (!S.global) renderList(host || coll);   // not awaited: the detail loads the same promise
   const landing = !eid && LANDING[coll.id] ? collOf(LANDING[coll.id]) : null;
-  const first = landing ? (await getCollection(landing.file).catch(() => null))?.entries?.[0]?.id : null;
   if (eid) await renderEntry(coll, eid, tab || 'card', seq);
-  else if (first) {
-    await renderEntry(landing, first, 'card', seq);   // its landing page (Core battle system)
+  else if (landing) {
+    await renderBattleLanding(coll, landing, seq);   // its landing page (Core battle system as a flow)
     if (isMobile()) document.body.classList.remove('has-detail');   // the phone opens on the list; the page is pinned at its top
   } else await renderCollectionOverview(coll);
   renderNav();   // the menu marks the open entry too (race tree leaves)
@@ -768,10 +823,19 @@ function wireBack() {
   } catch { /* no referrer */ }
   let to = null;
   try { to = sessionStorage.getItem(KEY); } catch { to = null; }
-  // a desktop tab opened by the game (window.opener) leaves the game in its own tab: no button there
-  document.body.classList.toggle('has-back', !!to && !window.opener);
-  $('#back-to-game').onclick = () => { location.href = to || '/'; };
+  // Always shown (user 2026-12-07: "the back button should be visible"), whichever way the page was opened: the game
+  // page that opened it in this tab → it; a tab the game opened (desktop) → close it, back to the game's tab; another
+  // site that linked here (the web app) → that page; else this node's start screen, or the web app on the public copy.
+  let from = null;
+  try { const ref = document.referrer ? new URL(document.referrer) : null; if (ref && !ref.pathname.startsWith('/rules')) from = ref.href; } catch { /* no referrer */ }
+  document.body.classList.add('has-back');
+  $('#back-to-game').onclick = () => {
+    // the game's own tab first (a tab it opened has a copy of its sessionStorage, so `to` alone would open a 2nd game)
+    if (window.opener && !window.opener.closed) { try { window.opener.focus(); } catch { /* other origin */ } window.close(); }
+    setTimeout(() => { location.href = to || from || (S.session ? '/' : WEBAPP_URL); }, window.opener ? 150 : 0);   // still here: close() was refused
+  };
 }
+const WEBAPP_URL = 'https://dimensions-4e9ae.web.app';   // profile-ui.js WEBAPP_URL
 function wireChrome() {
   wireBack();
   // ☰: the drawer when narrow; on a wide screen it hides / shows the left menu (remembered) to leave more room to read

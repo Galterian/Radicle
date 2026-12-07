@@ -562,6 +562,23 @@ document.addEventListener("click", (ev) => {
 });
 window.addEventListener("popstate", route);
 
+// Opened from the game (user 2026-12-07: "the page should know that I am logged in and should allow me to do edits and
+// the back button should be visible"): the game frames this app with ?from=<its own loopback origin>, and the Rules link
+// then opens that node's /rules/ in the same tab (signed in with the team identity, its ← Back returns to the game)
+// instead of the read-only public copy. Loopback origins only; kept for the tab so in-app navigation keeps it.
+{
+  let from = new URLSearchParams(location.search).get("from") || "";
+  try { from = from || sessionStorage.getItem("chaosd6.from") || ""; } catch { /* storage blocked in a frame */ }
+  const a = document.getElementById("rules-link");
+  if (a && /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/.test(from)) {
+    try { sessionStorage.setItem("chaosd6.from", from); } catch { /* storage blocked in a frame */ }
+    a.href = `${from}/rules/`;
+    a.target = "_top";
+    a.removeAttribute("rel");
+    a.title = "the rules editor on your node — signed in with your team";
+  }
+}
+
 // Minimal client-side search — jumps to a peer or dimension by exact match.
 $("#q")?.addEventListener("keydown", (ev) => {
   if (ev.key !== "Enter") return;

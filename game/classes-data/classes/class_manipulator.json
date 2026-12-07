@@ -2,20 +2,20 @@
   "schema": "chaosd6.class/1",
   "id": "class_manipulator",
   "name": "Manipulator",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "source": {
     "collection": "classes",
-    "version": "1.2.0"
+    "version": "1.2.1"
   },
   "data": {
-    "ability_kind": "passive",
+    "ability_kind": "once_per_round",
     "colors": [
       "elem_souls",
       "elem_air",
       "elem_concentration",
       "elem_harmony"
     ],
-    "text": "Passive, once per turn: the first time in a turn an enemy Attack is about to deal you combat damage, this ability is used by itself and becomes inactive until the next turn. A random nearby enemy (within 3 hexes) returns its Action to its hand and must play another Action card from its hand instead — it may hold the same kind, so it can still go badly for you.",
+    "text": "Once per turn, by itself: the first time in a turn an enemy Attack is about to deal you combat damage, this ability is used by itself and becomes inactive until the next turn. A random nearby enemy (within 3 hexes) returns its Action to its hand and must play another Action card from its hand instead — it may hold the same kind, so it can still go badly for you.",
     "passive": true,
     "range": 3,
     "publish_range": 6,

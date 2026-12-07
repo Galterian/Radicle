@@ -21,8 +21,8 @@
     "repo": "chaosD6-Classes",
     "rid": "zBCekM1pp1DM1WcVZFFXWH3FGXsi",
     "commit": "eaf74a5450544087fbc1166edd366bde8ccec0cd",
-    "dirty": false,
+    "dirty": true,
     "files": 39,
-    "tree_sha256": "8b35902fdaeb3549772ebff2e57bfd03308bdbca1b0c3b89951ae925b00eae58"
+    "tree_sha256": "d39bbf578dedf7def81b6c7719659a1770fc44ef231a007fe29ce4066b1d2467"
   }
 }
