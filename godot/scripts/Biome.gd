@@ -38,6 +38,10 @@ const RIDGE_FOOTHILL := 0.70
 const LAKE_WATER := 0.80
 const LAKE_SHORE := 0.77
 const LAKE_ISLE := 0.88
+# ~v5 maps (game/js/biome.js LAKE_V5, 2026-12-08: "I never saw a sea or lakes"): more and larger lakes
+const LAKE_V5_WATER := 0.70
+const LAKE_V5_SHORE := 0.66
+const LAKE_V5_ISLE := 0.93
 const RIDGE_BIOMES := ["snow", "rock", "high_dirt", "high_grass", "grass"]
 const SHORE_OF := {
 	"grass": "grass_coast", "high_grass": "grass_coast", "grass_coast": "grass_coast",
@@ -140,9 +144,10 @@ func biome_at(q: int, r: int) -> String:
 		if base == "snow" and ridge > RIDGE_FOOTHILL: return "rock"
 	# --- lakes inside lowlands: shore ring, water, isle ---
 	if s.elev < HIGHLAND and is_walkable(base) and SHORE_OF.has(base):
-		if lake > LAKE_ISLE: return base
-		if lake > LAKE_WATER: return "water"
-		if lake > LAKE_SHORE: return SHORE_OF[base]
+		var v5 := seed_hex.ends_with("~v5")
+		if lake > (LAKE_V5_ISLE if v5 else LAKE_ISLE): return base
+		if lake > (LAKE_V5_WATER if v5 else LAKE_WATER): return "water"
+		if lake > (LAKE_V5_SHORE if v5 else LAKE_SHORE): return SHORE_OF[base]
 	return base
 
 

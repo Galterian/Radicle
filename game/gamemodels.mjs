@@ -193,6 +193,14 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if (!STATS.includes(b.bank?.stat) || !Number.isInteger(b.bank?.value) || b.bank.value < 1) e(id, 'bank { stat, value ≥ 1 } needed (stat-buy threshold, like the Citadel)');
     if ((b.role === 'city_heart_relic') !== (b.relic !== undefined)) e(id, 'relic: exactly a city_heart_relic has one');
     if (b.relic) relicCheck(id, b, e, known, lib);
+    // 2026-12-08 (user: buildings at WBC3 scale, blocking several hexes): 1 anchor | 3 triangle | 7 radius 1 | 19 radius 2; towers stand in the wall ring
+    if (b.footprint !== undefined && ![1, 3, 7, 19].includes(b.footprint)) e(id, 'footprint must be 1, 3, 7 or 19 hexes');
+    if (b.role === 'tower' && (b.footprint ?? 1) !== 1) e(id, 'a tower has footprint 1 (it stands in the wall ring)');
+    if (b.sprite_px !== undefined && !(Array.isArray(b.sprite_px) && b.sprite_px.length === 2 && b.sprite_px.every(n => Number.isInteger(n) && n > 0 && n < 2000))) e(id, 'sprite_px: [width, height] of the base sprite frame in pixels');
+    // the building without its shadow, [x0, y0, x1, y1] in frame pixels (user 2026-12-08: "don't count the shadow for the
+    // building tile" — the footprint covers the body; a unit may stand on a hex where there is only shadow)
+    if (b.sprite_body !== undefined && !(Array.isArray(b.sprite_body) && b.sprite_body.length === 4 && b.sprite_body.every(n => Number.isInteger(n) && n >= 0)
+      && b.sprite_body[0] < b.sprite_body[2] && b.sprite_body[1] < b.sprite_body[3] && (!b.sprite_px || (b.sprite_body[2] <= b.sprite_px[0] + 1 && b.sprite_body[3] <= b.sprite_px[1] + 1)))) e(id, 'sprite_body: [x0, y0, x1, y1] inside the sprite frame');
     if (b.produces) {
       if (!m.npc[b.produces.npc]) e(id, `produces unknown npc ${b.produces.npc}`);
       if (!Number.isInteger(b.produces.every_turns) || b.produces.every_turns < 5) e(id, 'produces.every_turns must be an integer ≥ 5');
@@ -587,7 +595,7 @@ export function compileCatalog(m) {
     format: 1, hash: sha.digest('hex'),
     races: Object.fromEntries(Object.entries(m.race).map(([id, r]) => [id, pick(r, ['name', 'temper', 'village', 'village_names', 'person_names', 'wbc3_race', 'alignment', 'alignment_pct', 'ruler_title'])])),
     // a relic's JsonLogic with the library's conditions expanded (2026-12-07)
-    buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'produces', 'text']), ...(b.relic ? { relic: { ...b.relic, logic: Object.fromEntries(Object.entries(b.relic.logic || {}).map(([k, l]) => [k, expandConds(l, lib?.conditions || {})])) } } : {}), sprites: b.card.resources.sprites }])),
+    buildings: Object.fromEntries(Object.entries(m.building).map(([id, b]) => [id, { ...pick(b, ['name', 'race', 'role', 'bank', 'blocks', 'footprint', 'sprite_px', 'sprite_body', 'produces', 'text']), ...(b.relic ? { relic: { ...b.relic, logic: Object.fromEntries(Object.entries(b.relic.logic || {}).map(([k, l]) => [k, expandConds(l, lib?.conditions || {})])) } } : {}), sprites: b.card.resources.sprites }])),
     villages: Object.fromEntries(Object.entries(m.village).map(([id, v]) => [id, pick(v, ['race', 'size', 'team', 'radius', 'clear_radius', 'cap', 'layout', 'residents', 'wanderers', 'reputation', 'quests', 'wall', 'raid'])])),
     npcs: Object.fromEntries(Object.entries(m.npc).map(([id, n]) => [id, { ...pick(n, ['name', 'race', 'role', 'roles', 'home', 'persona', 'lines', 'quests', 'unit', 'talk', 'builds', 'build_max', 'siege', 'repairs', 'traps', 'rescued_from', 'charges']), agenda: compileAgenda(n.agenda, lib), resources: n.card.resources }])),
     monsters: Object.fromEntries(Object.entries(m.monster).map(([id, mo]) => [id, { creature: mo.creature ?? id, agenda: compileAgenda(mo.agenda, lib) }])),

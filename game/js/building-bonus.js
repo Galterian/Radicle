@@ -65,7 +65,7 @@ export function setBuildingSkills(ids, names = null) {
   const nameOf = typeof names === 'function' ? names : (id) => names?.[id];
   for (const id of ids) { const n = nameOf(id); if (typeof n === 'string' && n) SKILL_NAME[id] = n; }
   _buildingSkillsSet = true;
-  _memo.clear();
+  _memo.clear(); _fzMemo.clear();
   return BUILDING_SKILLS;
 }
 export const buildingSkillsSet = () => _buildingSkillsSet;
@@ -201,6 +201,7 @@ export function bonusText(b) {
 }
 
 const _memo = new Map();   // `${seed}|q,r` → { source, bonus } | null
+const _fzMemo = new Map();   // `${seed}|q,r` → the fortress on that hex | null (fortressAt), cleared with _memo
 // Bonus for a unit standing on (q, r): the catalogue building there, else a big
 // landmark whose footprint covers it, else a rest-near building next door.
 export function buildingBonusAt(seed, q, r) {
@@ -231,10 +232,30 @@ export function buildingBonusAt(seed, q, r) {
 }
 // A standing fortress on (q, r) (not yet broken — `gone` is the set of broken `bld:q,r` ids).
 export function fortressAt(seed, q, r, gone = null) {
+  // memoised per hex like buildingBonusAt (a pure function of seed + catalogs; `gone` is applied after) — on ~v5 maps
+  // the bots' and the resolver's blocking checks ask it for every step (2026-12-08: 96 µs → a map lookup)
+  const key = `${seed}|${q},${r}`;
+  let fz = _fzMemo.get(key);
+  if (fz === undefined) {
+    fz = fortressBase(seed, q, r);
+    if (_fzMemo.size > 60000) _fzMemo.clear();
+    _fzMemo.set(key, fz);
+  }
+  return fz && gone && gone.has(fz.id) ? null : fz;
+}
+function fortressBase(seed, q, r) {
+  // a multi-hex village building (js/villages.js layout 4): each of its hexes is the one fortress of its anchor
+  const f = featureAt(seed, q, r), part = f?.part;
+  if (part) return fortressBase(seed, part.q, part.r);
   const b = buildingBonusAt(seed, q, r);
   if (b?.kind !== 'building' || b.bonus.power?.kind !== 'fortress') return null;
-  if (gone && gone.has(`bld:${q},${r}`)) return null;
-  return { id: `bld:${q},${r}`, q, r, source: b.source, ...b.bonus.power };
+  const hexes = f?.hexes;
+  return { id: `bld:${q},${r}`, q, r, source: b.source, ...b.bonus.power, ...(hexes ? { hexes } : {}) };
+}
+// How far (q, r) is from a fortress: from its nearest hex (a multi-hex building is next to you along its whole edge).
+export function fortressDistance(fz, q, r) {
+  const d = (a, b) => (Math.abs(a - q) + Math.abs(b - r) + Math.abs(a + b - q - r)) / 2;
+  return fz?.hexes ? Math.min(...fz.hexes.map(([a, b]) => d(a, b))) : d(fz.q, fz.r);
 }
 // ---- Fortress stat buy (user ruling 2026-11-14) ----
 // Defaults mirror data/rules.json rule_building_fortress `data.fortress` (tools/fortress-check.mjs keeps the
@@ -254,7 +275,7 @@ export function configureFortress(cfg) {
   if (cfg.per === 'action' || cfg.per === 'turn') FORTRESS.per = cfg.per;
   if (int(cfg.bonus_divisor, 1) !== null) FORTRESS.bonus_divisor = cfg.bonus_divisor;
   if (cfg.bonus === 'sum' || cfg.bonus === 'max') FORTRESS.bonus = cfg.bonus;
-  _memo.clear();
+  _memo.clear(); _fzMemo.clear();
   return FORTRESS;
 }
 // The value (stat) of the fortress on (q, r): stat_min..stat_max, from the hex hash.
@@ -340,6 +361,6 @@ export function exploreTarget(seed, q, r, turn) {
   return { q: q + dq * d + sq * k, r: r + dr * d + sr * k };
 }
 // The catalogue arrived / changed (browser fetch, node injection): forget lookups made without it.
-export function clearBuildingBonusMemo() { _memo.clear(); }
+export function clearBuildingBonusMemo() { _memo.clear(); _fzMemo.clear(); }
 // Catalogue loads and the placed-building overlay (features.js setPlacedBuildings) change what a hex holds.
 onFeaturesChanged(clearBuildingBonusMemo);

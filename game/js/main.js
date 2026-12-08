@@ -330,6 +330,29 @@ function brokenBuildings() {
   _broken = new Set([...brokenHexes(all)].map(k => `bld:${k}`));   // a village building the mason mended stands again (2026-11-25)
   return _broken;
 }
+// How damaged the buildings are (user 2026-12-08: "damaged buildings should burn depending on the damage"): a Map
+// `bld:q,r` → the largest share of its value any unit has banked against it (fortress_bank_json), `twr:q,r` → a village
+// tower's lost HP / TOWER_HP. The renderer sets it on fire by that share.
+let _dmgKey = null, _dmg = new Map();
+function buildingDamage() {
+  const key = state.entities.map(p => `${p.fortress_bank_json || ''}|${p.world_edits_json || ''}`).join('#');
+  if (key === _dmgKey) return _dmg;
+  _dmgKey = key;
+  const m = new Map(), all = allWorldEdits();
+  for (const p of state.entities) {
+    let bk = null; try { bk = JSON.parse(p.fortress_bank_json || 'null'); } catch {}
+    if (bk?.id && bk.value > 0) m.set(bk.id, Math.max(m.get(bk.id) || 0, Math.min(1, (bk.bank || 0) / bk.value)));
+  }
+  const towers = new Set();
+  for (const e of all) { const t = /^vtwr:(-?\d+),(-?\d+)#/.exec(e?.id || ''); if (t) towers.add(`${t[1]},${t[2]}`); }
+  for (const k of towers) { const [q, r] = k.split(',').map(Number), lost = TOWER_HP - towerHp(all, q, r); if (lost > 0) m.set(`twr:${k}`, Math.min(1, lost / TOWER_HP)); }
+  for (const [k, d] of _dmgTest || []) m.set(k, d);
+  _dmg = m;
+  return m;
+}
+// test hook: window.__chaosDamageTest({ 'bld:q,r': 0.6, 'twr:q,r': 1 }) shows those shares on top (null clears)
+let _dmgTest = null;
+if (typeof window !== 'undefined') window.__chaosDamageTest = (o) => { _dmgTest = o ? Object.entries(o) : null; _dmgKey = null; return _dmgTest?.length || 0; };
 // Every peer's world edits, one per id (the latest `at`) — the den / tower cards (R5 / R8) read them.
 let _allEdKey = null, _allEd = [];
 function allWorldEdits() {
@@ -4844,6 +4867,7 @@ function wireInput() {
     },
     ui: state.ui,
     get brokenBuildings() { return brokenBuildings(); },
+    get buildingDamage() { return buildingDamage(); },
     dungeonIsExplored,
     get tileTokens() {   // read several times a frame: rebuilt only when a peer's tokens or the world features changed
       const world = worldFeatures(), ents = state.entities, m = tileTokensMemo;

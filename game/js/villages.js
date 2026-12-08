@@ -11,6 +11,7 @@
 // a cleared disc (no labyrinth walls / scenery) of `clear_radius` around the centre.
 // Godot's Features.gd does not mirror this yet (the phone map is the WebView build of main.js).
 import { hash32 } from './map.js';
+import { hexToPixel, HEX_SIZE, H_SQUASH } from './hex.js';
 
 export const VILLAGE_CELL = 200, VILLAGE_INSET = 50, MIN_APART = 100;
 export const ORIGIN_MIN = 35, ORIGIN_MAX = 55, VILLAGE_RATE = 0.75, OUTPOST_RATE = 0.4;
@@ -30,14 +31,21 @@ export const LAYOUT_V3_MARK = '~v3';
 // walled villages one hex bigger (wall ring 5, building disc 4, cleared 6, threat 6: villageLayoutOf → 3). Outposts
 // (no wall) as in layout 2. An older dimension keeps its villages.
 export const LAYOUT_V4_MARK = '~v4';
-const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V4_MARK) ? 4 : s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
-// the template version: 1 the catalog's, 2 half size, 3 half size + 1 hex on a walled village
-export const villageLayoutOf = (seed) => { const m = layoutMark(seed); return m >= 4 ? 3 : Math.min(2, m); };
+// Layout 5 (user 2026-12-08: "could them be around 40 not 50 … make some buildings bigger and occupy multiple tiles … the
+// same game experience" as WBC3): NEW dimensions (seed mark ~v5) — every building at its native WBC3 size, covering its
+// GameModels `footprint` (1 | 3 | 7 | 19 hexes, nativeTemplate packs them), villages on a 40-hex grid (≥ 26 apart, ~40 on
+// average). villageLayoutOf → 4. An older dimension keeps its villages.
+export const LAYOUT_V5_MARK = '~v5';
+const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V5_MARK) ? 5 : s.endsWith(LAYOUT_V4_MARK) ? 4 : s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
+// the template version: 1 the catalog's, 2 half size, 3 half size + 1 hex on a walled village, 4 native size (footprints)
+export const villageLayoutOf = (seed) => { const m = layoutMark(seed); return m >= 5 ? 4 : m >= 4 ? 3 : Math.min(2, m); };
 const GEOM = {
   1: { cell: VILLAGE_CELL, inset: VILLAGE_INSET, apart: MIN_APART, oMin: ORIGIN_MIN, oMax: ORIGIN_MAX },
   2: { cell: 100, inset: 25, apart: 50, oMin: 18, oMax: 28 },
   3: { cell: 50, inset: 12, apart: 25, oMin: 18, oMax: 28 },
   4: { cell: 50, inset: 12, apart: 25, oMin: 18, oMax: 28 },
+  // two villages of neighbouring cells ≥ 2·inset = 26 apart; the cleared disc (≤ 13, gamemodels-check) stays in its cell
+  5: { cell: 40, inset: 13, apart: 26, oMin: 24, oMax: 32 },
 };
 export const villageGeometry = (seed) => GEOM[layoutMark(seed)];
 export const TOWER_HP = 4, TOWER_RANGE = 4;   // a wall tower: 4 HP, shoots the nearest enemy of its village within 4 once a turn
@@ -196,6 +204,127 @@ function halfTemplate(id, t, grow = 0) {
   out.cap = t.cap || 0;   // 2026-11-29: "the cap of 20, because the lost units are recreated" — engines inside it
   return out;
 }
+// ---- the layout-4 (native size) template (2026-12-08) ----
+// The hexes a building covers, as offsets from its anchor hex (the hex its `at` names): 1 the anchor, 3 the anchor and
+// the two hexes above it (a triangle), 7 the anchor and its ring, 19 radius 2. The sprite stands on the footprint.
+const DISC = (R) => { const o = []; for (let q = -R; q <= R; q++) for (let r = Math.max(-R, -q - R); r <= Math.min(R, -q + R); r++) o.push([q, r]); return o.sort((a, b) => hexLen(a) - hexLen(b) || a[0] - b[0] || a[1] - b[1]); };
+const FOOT = { 1: [[0, 0]], 3: [[0, 0], [0, -1], [1, -1]], 7: DISC(1), 19: DISC(2) };
+export const footprintOffsets = (fp) => FOOT[fp] || FOOT[1];
+export const footprintOf = (def) => (def?.role === 'tower' ? 1 : FOOT[def?.footprint] ? def.footprint : 1);
+const NATIVE_SPREAD = 2, NATIVE_SEARCH = DISC(16);
+// Packs the catalog template at native size: the centre building stays on (0, 0), the city-heart relic next to it, then
+// the others largest first, each on the free anchor that keeps it closest to the centre (ties: nearest its `at`'s
+// direction, then the search order) — never on another
+// footprint nor the gate's street (the axis from the centre to the gate), never where its picture's lower part (walls,
+// door, base — the lower 55 % of its native sprite_px, standing on the footprint as the renderer draws it) would cover
+// another's (2026-12-08: "some buildings are overlapping"; roofs may reach behind one another), and only where every
+// building placed so far keeps a free hex next to it that the gate reaches (a flood fill), so each can be walked to. The wall ring R = the farthest footprint hex + 2 (ring R − 1 stays free for
+// the wall guards, the patrol and the siege engines), the gate on the same axis at R, towers and engines as in the
+// half-size template; residents keep their posts, the others take the free hex nearest their spread-out spot.
+function nativeTemplate(id, t) {
+  const out = { ...t, layout_version: 4 };
+  const outpost = isOutpostTemplate(t), walled = !outpost && !!t.wall?.radius && Array.isArray(t.wall.gate);
+  const key = (a) => `${a[0]},${a[1]}`, add = (a, b) => [a[0] + b[0], a[1] + b[1]];
+  const gateDir = walled ? t.wall.gate.map(Math.sign) : null;
+  const onStreet = (h) => !!gateDir && h[0] * gateDir[1] === h[1] * gateDir[0] && h[0] * gateDir[0] + h[1] * gateDir[1] > 0;
+  const occ = new Set();   // footprint hexes
+  const fits = (anchor, offs) => offs.every(o => { const h = add(anchor, o); return !occ.has(key(h)) && !onStreet(h); });
+  const HH = 2 * HEX_SIZE * H_SQUASH, rects = [];
+  // the lower part of the picture on screen, a little narrower than the sprite (its edges are shadow and air)
+  // With a body box (sprite_body, 2026-12-08: the shadow does not count) the body stands centred on the footprint and
+  // its lower 55 % is the rect; the shadow may fall over free hexes and other buildings' shadows.
+  const rectOf = (anchor, offs, px, body) => {
+    if (!px && !body) return null;
+    const P = offs.map(o => hexToPixel(anchor[0] + o[0], anchor[1] + o[1]));
+    const cx = (Math.min(...P.map(p => p.x)) + Math.max(...P.map(p => p.x))) / 2, bottom = Math.max(...P.map(p => p.y)) + HH * 0.3;
+    if (body) { const w = body[2] - body[0], h = body[3] - body[1]; return { x0: cx - w * 0.46, x1: cx + w * 0.46, y0: bottom - h * 0.55, y1: bottom }; }
+    return { x0: cx - px[0] * 0.42, x1: cx + px[0] * 0.42, y0: bottom - px[1] * 0.55, y1: bottom };
+  };
+  const clearOf = (r) => !r || rects.every(o => r.x1 <= o.x0 || o.x1 <= r.x0 || r.y1 <= o.y0 || o.y1 <= r.y0);
+  const put = (anchor, offs) => { for (const o of offs) occ.add(key(add(anchor, o))); };
+  const done = [];   // [anchor, offs] placed
+  // every placed building next to a free hex the street reaches, within `lim` of the centre (the wall's inner ring)
+  const reachable = (lim) => {
+    const start = gateDir ? [gateDir[0] * lim, gateDir[1] * lim] : null;
+    const seen = new Set(), st = [];
+    if (start) { seen.add(key(start)); st.push(start); }
+    else for (const h of ringOffsets(lim)) if (!occ.has(key(h))) { seen.add(key(h)); st.push(h); }
+    while (st.length) { const h = st.pop(); for (const d of AXIAL_DIRS) { const n = add(h, d), k = key(n); if (seen.has(k) || occ.has(k) || hexLen(n) > lim) continue; seen.add(k); st.push(n); } }
+    return done.every(([a, offs]) => offs.some(o => AXIAL_DIRS.some(d => seen.has(key(add(add(a, o), d))))));
+  };
+  const entries = (t.layout || []).map((l, i) => ({ l, i, fp: footprintOf(cat?.buildings?.[l.building]), role: cat?.buildings?.[l.building]?.role, px: cat?.buildings?.[l.building]?.sprite_px || null, body: cat?.buildings?.[l.building]?.sprite_body || null }));
+  const first = (e) => (hexLen(e.l.at) === 0 ? 0 : e.role === 'city_heart_relic' ? 1 : 2);
+  const order = [...entries].sort((a, b) => first(a) - first(b) || b.fp - a.fp || a.i - b.i);
+  const placed = new Array(entries.length);
+  let reach = 0;
+  for (const e of order) {
+    const offs = footprintOffsets(e.fp), n = hexLen(e.l.at);
+    const far = (c) => Math.max(...offs.map(o => hexLen(add(c, o))));
+    const want = n ? toDist(e.l.at, n * NATIVE_SPREAD) : [0, 0];
+    let at = [0, 0];   // the centre keeps (0, 0) — the gate's street starts at its edge
+    if (n) {
+      const cands = NATIVE_SEARCH.filter(c => fits(c, offs) && clearOf(rectOf(c, offs, e.px, e.body))).map((c, i) => ({ c, i, sc: far(c) * 4 + hexLen([c[0] - want[0], c[1] - want[1]]) }))
+        .sort((a, b) => a.sc - b.sc || a.i - b.i);
+      at = want;
+      for (const { c } of cands) {
+        put(c, offs); done.push([c, offs]);
+        if (reachable(Math.max(reach, far(c)) + 1)) { at = c; break; }
+        done.pop(); for (const o of offs) occ.delete(key(add(c, o)));
+      }
+      if (at === want) { put(at, offs); done.push([at, offs]); }
+    } else { put(at, offs); done.push([at, offs]); }
+    const rc = rectOf(at, offs, e.px, e.body);
+    if (rc) rects.push(rc);
+    for (const o of offs) reach = Math.max(reach, hexLen(add(at, o)));
+    placed[e.i] = { ...e.l, at, footprint: e.fp };
+  }
+  out.layout = placed;
+  const R = walled ? Math.max(5, reach + 2) : 0, disc = Math.max(2, reach);
+  out.radius = disc;
+  out.clear_radius = R ? R + 1 : disc + 2;
+  if (walled) out.wall = { ...t.wall, radius: R, gate: [gateDir[0] * R, gateDir[1] * R] };
+  // residents: the posts at their rings, the others on the free hex nearest their spread-out spot inside the wall
+  const taken = new Set(occ), inMax = R ? R - 2 : disc + 1;
+  const freeNear = (want) => NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax) || want;
+  const R1 = t.wall?.radius || 0;
+  out.residents = (t.residents || []).map(rs => {
+    const n = hexLen(rs.at);
+    let at;
+    if (R && rs.post === 'gate') at = toDist(rs.at, R + 1);
+    else if (R && rs.post === 'wall') at = toDist(rs.at, R - 1);
+    else if (R && rs.post === 'outside') at = toDist(rs.at, Math.max(R + 1, n - R1 + R));
+    else at = freeNear(n ? toDist(rs.at, Math.min(inMax, n * NATIVE_SPREAD)) : [0, 0]);
+    taken.add(key(at));
+    return { ...rs, at };
+  });
+  if (t.reputation?.threat_radius) out.reputation = { ...t.reputation, threat_radius: (R || disc) + 1 };
+  const towerB = towerBuildingOf(t.race);
+  const towers = [];
+  if (walled) {
+    const gate = out.wall.gate, ring = ringOffsets(R);
+    const gi = ring.findIndex(h => h[0] === gate[0] && h[1] === gate[1]);
+    const cmp = COMPASS.map(([dir, v]) => ({ dir, at: toDist(v, R) })).map(x => ({ ...x, gd: hexLen([x.at[0] - gate[0], x.at[1] - gate[1]]) }));
+    const gateWall = [...cmp].sort((a, b) => a.gd - b.gd)[0].dir;
+    const engines = [];
+    for (const x of cmp) {
+      let at = x.at;
+      if (at[0] === gate[0] && at[1] === gate[1]) at = ring[(gi + 1) % ring.length];
+      towers.push({ dir: x.dir, at, building: towerB });
+      if (x.dir !== gateWall) engines.push({ dir: x.dir, at: toDist(at, R - 1) });
+    }
+    const kinds = ['catapult', 'catapult', 'ballista'];
+    engines.slice(0, 3).forEach((e, i) => { const npc = siegeNpcOf(t.race, kinds[i]); if (npc) out.residents.push({ npc, at: e.at, post: 'siege', dir: e.dir }); });
+  } else if (outpost) {
+    const at = toDist(COMPASS[0][1], disc + 1);
+    towers.push({ dir: 'north', at, building: towerB });
+    taken.add(key(at));
+    const npc = siegeNpcOf(t.race, 'ballista');
+    if (npc) out.residents.push({ npc, at: freeNear(toDist(at, disc)), post: 'siege', dir: 'north' });
+  }
+  out.towers = towers.filter(x => x.building);
+  out.cap = t.cap || 0;
+  return out;
+}
 // The hexes of the ring of radius R around (0, 0) in walking order (offsets), starting at the south-west corner —
 // the order villageWallRing walks.
 function ringOffsets(R) {
@@ -204,12 +333,13 @@ function ringOffsets(R) {
   for (let i = 0; i < 6; i++) for (let j = 0; j < R; j++) { out.push([q, r]); q += RING_DIRS[i][0]; r += RING_DIRS[i][1]; }
   return out;
 }
-// The template a village of a dimension uses: the catalog's (layout 1) or its half-size form (layout 2; 3 = + 1 hex).
+// The template a village of a dimension uses: the catalog's (layout 1), its half-size form (layout 2; 3 = + 1 hex) or
+// its native-size form (layout 4).
 export function templateOf(templateId, layout = 1) {
   const t = cat?.villages?.[templateId];
-  if (!t || !(layout === 2 || layout === 3)) return t || null;
+  if (!t || !(layout === 2 || layout === 3 || layout === 4)) return t || null;
   let h = _tpl.get(`${layout}|${templateId}`);
-  if (!h) { h = halfTemplate(templateId, t, layout - 2); _tpl.set(`${layout}|${templateId}`, h); }
+  if (!h) { h = layout === 4 ? nativeTemplate(templateId, t) : halfTemplate(templateId, t, layout - 2); _tpl.set(`${layout}|${templateId}`, h); }
   return h;
 }
 export const villageTemplate = (v) => templateOf(v?.template, v?.layout || 1);
@@ -267,7 +397,8 @@ export function villageOfCell(seed, cx, cy) {
   const k = `${seed}|${cx},${cy}`;
   if (_cells.has(k)) return _cells.get(k);
   let v = rawVillage(seed, cx, cy);
-  if (v && !(cx === 0 && cy === 0) && Math.abs(cx) <= 1 && Math.abs(cy) <= 1) {
+  const sp = layoutMark(seed) >= 5 ? 2 : 1;   // layout 5: the spawn village (≤ 32 out) can sit in a neighbouring cell
+  if (v && !(cx === 0 && cy === 0) && Math.abs(cx) <= sp && Math.abs(cy) <= sp) {
     const o = rawVillage(seed, 0, 0);
     if (o && dist(o, v) < villageGeometry(seed).apart) v = null;
   }
@@ -303,7 +434,10 @@ function hexesOf(seed, v) {
   const t = villageTemplate(v);
   for (const l of t.layout || []) {
     const def = cat.buildings[l.building];
-    if (def) m.set(`${v.q + l.at[0]},${v.r + l.at[1]}`, { building: l.building, def, at: l.at });
+    if (!def) continue;
+    // layout 4: the footprint's other hexes are parts of the building (anchor = the hex its sprite and bonus belong to)
+    if (l.footprint > 1) for (const o of footprintOffsets(l.footprint)) if (o[0] || o[1]) m.set(`${v.q + l.at[0] + o[0]},${v.r + l.at[1] + o[1]}`, { building: l.building, def, at: l.at, part: true, anchor: { q: v.q + l.at[0], r: v.r + l.at[1] } });
+    m.set(`${v.q + l.at[0]},${v.r + l.at[1]}`, { building: l.building, def, at: l.at, ...(l.footprint > 1 ? { footprint: l.footprint } : {}) });
   }
   const w = t.wall;
   if (v.wall && w) {
@@ -335,7 +469,8 @@ export function villageHexAt(seed, q, r) {
   const b = hexesOf(seed, v).get(`${q},${r}`);
   if (b?.tower) return { village: v, wall: true, tower: true, path: b.path, building: b.building, def: b.def, dir: b.dir };
   if (b?.wall) return { village: v, wall: true, path: b.path };
-  return b ? { village: v, building: b.building, def: b.def, at: b.at } : { village: v, clear: true };
+  if (b?.part) return { village: v, building: b.building, def: b.def, at: b.at, part: true, anchor: b.anchor };
+  return b ? { village: v, building: b.building, def: b.def, at: b.at, ...(b.footprint ? { footprint: b.footprint } : {}) } : { village: v, clear: true };
 }
 export const isVillageWallAt = (seed, q, r) => !!villageHexAt(seed, q, r)?.wall;
 // The wall ring of a village in walking order (6R hexes, the gate included, flagged), and its sprites — the renderer
@@ -395,10 +530,14 @@ export function villageFeatureAt(seed, q, r) {
   if (!h) return null;
   if (h.clear) return { clear: true, village: h.village };
   if (h.wall) return villageWallFeature(seed, q, r, h);
-  const d = h.def;
+  const d = h.def, aq = h.part ? h.anchor.q : q, ar = h.part ? h.anchor.r : r;
+  // layout 4: a multi-hex building — the anchor carries the sprite and `hexes` (its whole footprint); every other hex
+  // of it answers the same building with `part` = the anchor and no sprite (building-bonus.js fortressAt → the anchor's)
+  const fp = h.part ? 0 : h.footprint || 1;
   return {
-    path: d.sprites?.base || '', label: `${h.village.name} ${d.name}`, kind: 'building', biome: '', id: `vbld:${q},${r}`,
-    desc: d.text || '', theme: 'fortress', bank: { ...d.bank }, blocking: false,
+    path: h.part ? '' : d.sprites?.base || '', label: `${h.village.name} ${d.name}`, kind: 'building', biome: '', id: `vbld:${aq},${ar}`,
+    desc: d.text || '', theme: 'fortress', bank: { ...d.bank }, blocking: false, ...(!h.part && h.footprint && d.sprite_body ? { body: d.sprite_body } : {}),
+    ...(h.part ? { part: { q: aq, r: ar } } : fp > 1 ? { footprint: fp, hexes: footprintOffsets(fp).map(([dq, dr]) => [q + dq, r + dr]) } : {}),
     village: { id: h.village.id, name: h.village.name, team: h.village.team, race: h.village.race, race_name: h.village.race_name, building: h.building, role: d.role, produces: d.produces || null },
   };
 }

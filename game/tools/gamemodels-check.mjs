@@ -471,6 +471,50 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   const v4 = villageOfCell('grow0~v4', 0, 0), v3 = villageOfCell('grow0~v3', 0, 0);
   assert.deepEqual([v4.wall?.radius, v4.radius, v4.clear_radius, v4.towers?.length, v3.wall?.radius, v3.radius], [5, 4, 6, 4, 4, 3], 'the ~v4 village is one hex bigger');
   assert.deepEqual([villageWallRing(v4).hexes.length, villageWallRing(v4).hexes.filter(h => h.tower).length, villageWallRing(v3).hexes.length], [30, 4, 24], 'the ~v4 wall ring: 6 × 5 hexes');
+  // layout ~v5 (2026-12-08 "buildings bigger, occupying multiple tiles … villages around 40 apart"): native-size
+  // templates (each building on its GameModels footprint, blocking), a 40-hex grid, ≥ 26 apart, cleared disc ≤ 13
+  {
+    const BB = await import('../js/building-bonus.js');
+    const hl5 = ([q, r]) => Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
+    const DIRS6 = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+    const bad = [];
+    for (const id of Object.keys(cat.villages).sort()) {
+      const t = V.templateOf(id, 4), blk = new Map();
+      for (const l of t.layout) for (const o of V.footprintOffsets(l.footprint)) { const k = `${l.at[0] + o[0]},${l.at[1] + o[1]}`; if (blk.has(k)) bad.push(`${id}: ${l.building} on ${blk.get(k)}`); blk.set(k, l.building); }
+      for (const l of t.layout) if (l.footprint !== V.footprintOf(cat.buildings[l.building])) bad.push(`${id}: ${l.building} footprint ${l.footprint}`);
+      const R = t.wall?.radius || 0, lim = R ? R - 1 : t.radius + 2;
+      for (const tw of t.towers || []) blk.set(`${tw.at}`, 'tower');
+      const start = R ? [t.wall.gate[0] / R * (R - 1), t.wall.gate[1] / R * (R - 1)] : [0, -lim];
+      const seen = new Set([`${start}`]), st = [start];
+      while (st.length) { const h = st.pop(); for (const d of DIRS6) { const n = [h[0] + d[0], h[1] + d[1]], k = `${n}`; if (seen.has(k) || blk.has(k) || hl5(n) > lim) continue; seen.add(k); st.push(n); } }
+      for (const l of t.layout) if (!V.footprintOffsets(l.footprint).some(o => DIRS6.some(d => seen.has(`${l.at[0] + o[0] + d[0]},${l.at[1] + o[1] + d[1]}`)))) bad.push(`${id}: ${l.building} cannot be reached from the gate`);
+      for (const rs of t.residents) if (blk.has(`${rs.at}`)) bad.push(`${id}: ${rs.npc} stands on ${blk.get(`${rs.at}`)}`);
+      if (t.clear_radius > 13) bad.push(`${id}: cleared disc ${t.clear_radius} > 13 (the ~v5 inset)`);
+      if (R && t.layout.some(l => V.footprintOffsets(l.footprint).some(o => hl5([l.at[0] + o[0], l.at[1] + o[1]]) > R - 2))) bad.push(`${id}: a building on the wall's inner ring`);
+    }
+    assert.deepEqual(bad, [], 'every ~v5 template packs its footprints apart, reachable from the gate, inside the wall');
+    let min5 = Infinity, sum5 = 0, n5 = 0;
+    for (let s = 0; s < 40; s++) {
+      const seed = `v5scan${s}~v5`, vs = [];
+      for (let cx = -3; cx <= 3; cx++) for (let cy = -3; cy <= 3; cy++) { const v = villageOfCell(seed, cx, cy); if (v) vs.push(v); }
+      for (const a of vs) { let best = Infinity; for (const b of vs) if (a !== b) best = Math.min(best, hl5([a.q - b.q, a.r - b.r])); min5 = Math.min(min5, best); if (best < Infinity) { sum5 += best; n5++; } }
+    }
+    assert.ok(min5 >= 26, `~v5 villages ≥ 26 apart (got ${min5})`);
+    assert.ok(sum5 / n5 >= 32 && sum5 / n5 <= 46, `~v5 nearest neighbour ~40 on average (got ${(sum5 / n5).toFixed(1)})`);
+    // a footprint's hexes are one fortress: the anchor's id, near along its whole edge, gone with it
+    // (the first village near the origin with a 19-hex building)
+    let v5 = null, big = null;
+    for (let cx = 0; cx <= 4 && !big; cx++) for (let cy = 0; cy <= 4 && !big; cy++) { const v = villageOfCell('grow0~v5', cx, cy); big = v && V.villageTemplate(v)?.layout.find(l => l.footprint === 19); if (big) v5 = v; }
+    assert.ok(big, 'a ~v5 village with a 19-hex building');
+    assert.equal(v5.layout, 4);
+    const aq = v5.q + big.at[0], ar = v5.r + big.at[1], fz = BB.fortressAt('grow0~v5', aq + 2, ar - 1);
+    assert.deepEqual([fz?.id, fz?.hexes?.length, BB.fortressDistance(fz, aq + 3, ar - 1), BB.fortressDistance(fz, aq + 4, ar - 1)], [`bld:${aq},${ar}`, 19, 1, 2], 'a 19-hex building: one fortress, next to it along its edge');
+    assert.equal(BB.fortressAt('grow0~v5', aq + 1, ar, new Set([`bld:${aq},${ar}`])), null, 'broken: every hex of it opens');
+    assert.equal(V.villageHexAt('grow0~v5', aq + 1, ar)?.part?.q ?? V.villageHexAt('grow0~v5', aq + 1, ar)?.anchor?.q, aq);
+    // older layouts are untouched: no footprints there
+    assert.ok(V.templateOf('vil_empire', 3).layout.every(l => l.footprint === undefined) && V.templateOf('vil_empire', 1).layout.every(l => l.footprint === undefined), '~v4 and older keep 1-hex buildings');
+    console.log(`~v5: native footprints packed in all ${Object.keys(cat.villages).length} templates, villages ≥ ${min5} apart (mean ${(sum5 / n5).toFixed(1)}), a footprint = one fortress`);
+  }
   // R5 dens
   const seed = 'raidscan0~v2', v = villageOfCell(seed, 0, 0);
   assert.ok(D.DEN.test('Lair (Goblin)') && D.DEN.test('Harpy nest') && !D.DEN.test('Crypt'), 'den names');

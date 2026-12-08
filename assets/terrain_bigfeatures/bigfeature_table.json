@@ -957,5 +957,248 @@
     "water": [],
     "lava": [],
     "caverns": []
+  },
+  "landmarks": {
+    "_comment": "~v5 maps only (user 2026-12-08: 'bigger terrain beauties like the ruins \u2026 really big compared to the units \u2026 more often \u2026 they occupy multiple tiles'). js/bigfeature.js landmarkAt: one site per `cell`\u00d7`cell` axial cell with probability `rate`, its main piece's anchor `inset`..cell\u2212inset into the cell, then n satellites 3\u20135 hexes out. Every piece is drawn at native WBC3 size and blocks the hexes of its footprint (1 | 3 | 7 | 19, from the sprite's width).",
+    "cell": 14,
+    "inset": 6,
+    "rate": 0.75,
+    "pieces": {
+      "Large ruined temple": {
+        "path": "assets/Sprites/Terrain Features/DesertMisc/Large ruined temple/Large ruined temple - idle [FDM0].png",
+        "footprint": 7,
+        "body": [
+          27,
+          1,
+          246,
+          210
+        ]
+      },
+      "Ruined temple with columns": {
+        "path": "assets/Sprites/Terrain Features/DesertMisc/Ruined temple with columns/Ruined temple with columns - idle [FDM4].png",
+        "footprint": 3,
+        "body": [
+          19,
+          0,
+          154,
+          114
+        ]
+      },
+      "Ruined temple platform": {
+        "path": "assets/Sprites/Terrain Features/DesertMisc/Ruined temple platform/Ruined temple platform - idle [FDM1].png",
+        "footprint": 3,
+        "body": [
+          4,
+          0,
+          150,
+          132
+        ]
+      },
+      "Ruined colonnade": {
+        "path": "assets/Sprites/Terrain Features/DesertMisc/Ruined colonnade/Ruined colonnade - idle [FDM3].png",
+        "footprint": 1,
+        "body": [
+          45,
+          8,
+          128,
+          154
+        ]
+      },
+      "Broken column on plinth": {
+        "path": "assets/Sprites/Terrain Features/DesertMisc/Broken column on plinth/Broken column on plinth - idle [FDM2].png",
+        "footprint": 1,
+        "body": [
+          32,
+          1,
+          125,
+          119
+        ]
+      },
+      "Wooden wreckage ruined hut": {
+        "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage ruined hut/Wooden wreckage ruined hut - idle [FWD2].png",
+        "footprint": 1,
+        "body": [
+          33,
+          1,
+          117,
+          93
+        ]
+      },
+      "Wooden wreckage collapsed hut": {
+        "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage collapsed hut/Wooden wreckage collapsed hut - idle [FWD0].png",
+        "footprint": 3,
+        "body": [
+          2,
+          0,
+          123,
+          95
+        ]
+      },
+      "Wooden wreckage": {
+        "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage/Wooden wreckage - idle [FWD1].png",
+        "footprint": 1,
+        "body": [
+          2,
+          0,
+          87,
+          92
+        ]
+      },
+      "Wooden wreckage log pile": {
+        "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage log pile/Wooden wreckage log pile - idle [FWD3].png",
+        "footprint": 1,
+        "body": [
+          3,
+          0,
+          68,
+          63
+        ]
+      },
+      "Shipwreck (large)": {
+        "path": "assets/Sprites/Terrain Features/OtherMisc/Shipwreck (large)/Shipwreck (large) - idle [FSH0].png",
+        "footprint": 7,
+        "body": [
+          136,
+          1,
+          424,
+          340
+        ]
+      },
+      "Small wreck debris 0": {
+        "path": "assets/Sprites/Terrain Features/OtherMisc/Small wreck debris 0/Small wreck debris 0 - idle [FMD0].png",
+        "footprint": 1,
+        "body": [
+          7,
+          10,
+          58,
+          41
+        ]
+      },
+      "Small wreck debris 1": {
+        "path": "assets/Sprites/Terrain Features/OtherMisc/Small wreck debris 1/Small wreck debris 1 - idle [FMD1].png",
+        "footprint": 1,
+        "body": [
+          4,
+          13,
+          54,
+          48
+        ]
+      }
+    },
+    "sites": [
+      {
+        "id": "ruined_temple",
+        "weight": 3,
+        "biomes": [
+          "grass",
+          "high_grass",
+          "dirt",
+          "high_dirt",
+          "desert",
+          "rock",
+          "marsh",
+          "snow"
+        ],
+        "main": "Large ruined temple",
+        "satellites": [
+          "Ruined colonnade",
+          "Broken column on plinth",
+          "Ruined temple platform",
+          "Ruined temple with columns",
+          "Broken column on plinth"
+        ],
+        "n": [
+          2,
+          4
+        ]
+      },
+      {
+        "id": "ruined_shrine",
+        "weight": 3,
+        "biomes": [
+          "grass",
+          "high_grass",
+          "dirt",
+          "high_dirt",
+          "desert",
+          "rock",
+          "marsh",
+          "snow"
+        ],
+        "main": "Ruined temple with columns",
+        "satellites": [
+          "Ruined colonnade",
+          "Broken column on plinth",
+          "Broken column on plinth"
+        ],
+        "n": [
+          1,
+          3
+        ]
+      },
+      {
+        "id": "ruined_platform",
+        "weight": 2,
+        "biomes": [
+          "grass",
+          "high_grass",
+          "dirt",
+          "high_dirt",
+          "desert",
+          "rock",
+          "marsh",
+          "snow"
+        ],
+        "main": "Ruined temple platform",
+        "satellites": [
+          "Broken column on plinth",
+          "Ruined colonnade"
+        ],
+        "n": [
+          1,
+          2
+        ]
+      },
+      {
+        "id": "ruined_hamlet",
+        "weight": 2,
+        "biomes": [
+          "grass",
+          "high_grass",
+          "dirt",
+          "marsh",
+          "jungle",
+          "grass_coast"
+        ],
+        "main": "Wooden wreckage ruined hut",
+        "satellites": [
+          "Wooden wreckage collapsed hut",
+          "Wooden wreckage",
+          "Wooden wreckage log pile"
+        ],
+        "n": [
+          2,
+          3
+        ]
+      },
+      {
+        "id": "shipwreck",
+        "weight": 4,
+        "biomes": [
+          "grass_coast",
+          "rock_coast",
+          "snow_coast"
+        ],
+        "main": "Shipwreck (large)",
+        "satellites": [
+          "Small wreck debris 0",
+          "Small wreck debris 1"
+        ],
+        "n": [
+          1,
+          2
+        ]
+      }
+    ]
   }
 }

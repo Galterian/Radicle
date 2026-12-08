@@ -1,7 +1,8 @@
 // 2D isometric hex renderer. Flat-top hexes with vertical squash for the iso feel.
+import { bodySpots } from './sprite-clean.js';
 import { hexToPixel, hexCorners, pixelToHex, HEX_SIZE, H_SQUASH, stepToward, hexDistance } from './hex.js';
 import { createUnitAnim, resourcesFor, dirIndexFromVector, loadFrames, loadResources, loadTerrain, terrainTile, terrainMeta, onAssetsChanged, effectStrip, drawEffectFrame, teamSource } from './sprites.js';
-import { villageColour, ALLY_GREEN, villageAround, villageWallRing, raceWallSprites } from './villages.js';
+import { villageColour, ALLY_GREEN, villageAround, villageWallRing, raceWallSprites, villageLayoutOf } from './villages.js';
 import { hash32 } from './map.js';
 import { shotPosAt } from './siege.js';
 import { loadScatter, scatterAt, scatterImage, onScatterChanged } from './scatter.js';
@@ -122,6 +123,51 @@ const TEAM_HP = { A: ['#5fe08a', '#16301f'], B: ['#ff6b6b', '#3a1616'], C: ['#b0
 // Shield life points sit on top of life (user ruling 2026-11-12): Overlord armor gold, Illusionist illusion cyan.
 const HP_ARMOR = '#ffcc33', HP_ILLUSION = '#7fe8ff';
 const DRUID_ORB = 'assets/Sprites/Buildings/Wood Elves/Healing Orb/Healing Orb - base [BPHO].png';
+// A damaged building burns (user 2026-12-08): WBC3 flames and smoke puffs over it — strips, frame counts as in
+// assets/frames.json. The pack's effect names do not match their pictures (its "Fire flames (torchburning)" is grey puffs,
+// "Grey smoke wisps" the word HIC): EZ50 ("Pinkred sparkles") is the burning flame — it flares up, burns, dies down; the
+// fire loops its burning frames 3..8 — and EMX0 ("Smokedust puff animation") a grey puff that grows; each puff rises and fades.
+const FIRE_FX = { path: 'assets/Sprites/Effects/Effects1/Pinkred sparkles/Pinkred sparkles - idle [EZ50].png', cols: 10, loop: [3, 8], ms: 90 };
+const SMOKE_FX = { path: 'assets/Sprites/Effects/Effects1/Smokedust puff animation/Smokedust puff animation - idle [EMX0].png', cols: 8, ms: 160, rise: 1 };
+// flames by the damaged share: any damage smokes, 25 % one flame, 50 % two, 75 % three, 90 % four; a broken one smoulders
+const flamesFor = (d) => (d >= 0.9 ? 4 : d >= 0.75 ? 3 : d >= 0.5 ? 2 : d >= 0.25 ? 1 : 0);
+function drawFx(ctx, fx, i, x, y, scale, now, alpha = 1) {
+  const tex = featureImage(fx.path);
+  if (!tex) return;
+  const fw = (tex.img.naturalWidth || 1) / fx.cols, fh = tex.img.naturalHeight || 1;
+  const [a, b] = fx.loop || [0, fx.cols - 1], n = b - a + 1, t = Math.floor(now / fx.ms) + i * 3;
+  const f = a + (t % n);
+  if (fx.rise) {   // a puff: grows (its frames), drifts up and fades over its life
+    const life = ((t % n) + (now % fx.ms) / fx.ms) / n;
+    y -= life * fh * scale * 1.6; alpha *= 1 - life * 0.85;
+  }
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(tex.img, f * fw, 0, fw, fh, x - fw * scale / 2, y - fh * scale, fw * scale, fh * scale);
+  ctx.globalAlpha = 1;
+}
+// Fire on a building drawn in the rect (x, y, w, h): `d` = its damaged share, `seedKey` keeps the spots still per building.
+// `spots`: bodySpots of the picture (js/sprite-clean.js) — the flames burn on the building itself, never on its shadow.
+// `body` [u0, v0, u1, v1] (0..1 of the frame): the building without its shadow (sprite_body) — the flames stand in its
+// middle (user 2026-12-09: "the fire is still not over the center of the building"): the central half of its width,
+// from a third to three quarters down (a tower's cone roof stays above), on its own opaque pixels there when it has some.
+function drawBurning(ctx, seedKey, d, ruined, x, y, w, h, now, spots = null, body = null) {
+  const n = ruined ? 0 : flamesFor(d), smokes = ruined ? 2 : d > 0 ? (d >= 0.5 ? 2 : 1) : 0;
+  const B = body || [0, 0, 1, 1], bw = (B[2] - B[0]) * w;
+  const sc = Math.max(0.9, Math.min(2.2, bw / 150));
+  const win = [B[0] + (B[2] - B[0]) * 0.25, B[1] + (B[3] - B[1]) * 0.32, B[0] + (B[2] - B[0]) * 0.75, B[1] + (B[3] - B[1]) * 0.72];
+  const inWin = spots?.filter(([u, v]) => u >= win[0] && u <= win[2] && v >= win[1] && v <= win[3]) || [];
+  const at = (h32, fu, fv) => inWin.length >= 3 ? inWin[h32 % inWin.length]
+    : [win[0] + (win[2] - win[0]) * fu * ((h32 & 0xFFFF) / 65536) + (win[2] - win[0]) * (1 - fu) / 2, win[1] + (win[3] - win[1]) * fv * ((h32 >>> 16) / 65536)];
+  for (let i = 0; i < n; i++) {
+    const [u, v] = at(hash32(`${seedKey}:fire:${i}`), 1, 1);
+    drawFx(ctx, FIRE_FX, i, x + w * u, y + h * v + 12 * sc, sc, now);   // the flame's foot a little into the roof
+  }
+  for (let i = 0; i < smokes; i++) {
+    const [su, sv] = at(hash32(`${seedKey}:smoke:${i}`), 0.6, 0.4);
+    const sx = x + w * su, sy = y + h * sv;
+    drawFx(ctx, SMOKE_FX, i, sx, sy, sc * 1.3, now, 0.7);
+  }
+}
 const DRUID_OBELISK = 'assets/terrain_scatter/standing_stone_obelisk_on_round_base_fgm0.png';
 // Effect-placed Earth / Vitality tile tokens (Fossilization's bonus + shield, user ruling 2026-11-18 "map the tile-token
 // permanent to an appropriate building"): a stone guardian statue for Earth (petrified), a Healing Orb for Vitality,
@@ -229,6 +275,9 @@ const ZOOM_MIN = 0.35, ZOOM_MAX = 1.6;
 // left out) and stretched centre to centre, so neighbouring pieces always overlap. Geometry only here
 // ({ kind, x | x0..x1, y | y0..y1, key }); images resolve at draw time.
 const WALL_S = 0.64;   // sprite px → map px: a horizontal piece's body (≈62 px) spans about half a hex step
+// ~v5 maps (village layout ≥ 4, user 2026-12-08 "the same game experience"): walls and watchtowers at native WBC3 size,
+// like the buildings and the units — the 0.64 walls looked thin beside the native buildings
+const wallScaleOf = (seed) => (villageLayoutOf(seed) >= 4 ? 1 : WALL_S);
 const WALL_RANK = { vertical: 0, horizontal: 1, joint: 2, tower: 3 };
 function buildVillageWalls(seed, features) {
   const shown = new Set(), firstOf = new Map(), pieces = [], towerPath = new Map();
@@ -347,22 +396,23 @@ function wallBody(img) {   // the opaque body of a wall sprite (the shadow is al
   return b;
 }
 function drawWallPiece(ctx, p, seed, hexH) {
+  const S = wallScaleOf(seed);
   if (p.kind === 'tower') {   // the village's watchtower (its building sprite, first frame), a little taller than a building
     const tex = featureImage(p.path);
     if (!tex) return;
-    const sx = frameW(tex.img), sy = tex.img.naturalHeight || 1, k = Math.min(1.4, Math.max(0.25, hexH * 1.5 / sy));
+    const sx = frameW(tex.img), sy = tex.img.naturalHeight || 1, k = S === 1 ? 1 : Math.min(1.4, Math.max(0.25, hexH * 1.5 / sy));
     ctx.drawImage(teamSource(tex, villageColour(seed, p.vid)), 0, 0, sx, sy, p.x - sx * k / 2, p.y + hexH * 0.2 - sy * k, sx * k, sy * k);
     return;
   }
   const tex = featureImage(p.sprites[p.kind] || p.sprites.joint);
   if (!tex) return;
   const src = teamSource(tex, villageColour(seed, p.vid)), b = wallBody(tex.img);
-  const base = hexH * 0.18, dw = b.w * WALL_S, dh = b.h * WALL_S;   // the wall's foot sits just below the hex centre
+  const base = hexH * 0.18, dw = b.w * S, dh = b.h * S;   // the wall's foot sits just below the hex centre
   if (p.kind === 'horizontal') {
     const len = p.x1 - p.x0, k = Math.max(1, Math.round(len / dw)), step = len / k;
     for (let i = 0; i < k; i++) ctx.drawImage(src, b.x, b.y, b.w, b.h, p.x0 + i * step - 1, p.y + base - dh, step + 2, dh);
   } else if (p.kind === 'vertical') {
-    const len = p.y1 - p.y0, k = Math.max(1, Math.ceil(len / (32 * WALL_S * 0.75)));
+    const len = p.y1 - p.y0, k = Math.max(1, Math.ceil(len / (32 * S * 0.75)));
     for (let i = 0; i <= k; i++) ctx.drawImage(src, b.x, b.y, b.w, b.h, p.x - dw / 2, p.y0 + i * len / k + base - dh, dw, dh);
   } else ctx.drawImage(src, b.x, b.y, b.w, b.h, p.x - dw / 2, p.y + base + 2 - dh, dw, dh);
 }
@@ -434,13 +484,35 @@ export function createRenderer(canvas, state) {
       tileCache.scatter = [];
       tileCache.bigfeatures = [];
       tileCache.features = [];
+      const anchors = new Set();   // multi-hex buildings already listed (by anchor)
       for (const t of tileCache.tiles) {
         const s = scatterAt(map.seed, t.q, t.r);
         if (s) tileCache.scatter.push({ q: t.q, r: t.r, x: t.x, y: t.y, s });
         const b = bigFeatureAt(map.seed, t.q, t.r);
         if (b) tileCache.bigfeatures.push({ q: t.q, r: t.r, x: t.x, y: t.y, b });
         const f = featureAt(map.seed, t.q, t.r);
-        if (f) tileCache.features.push({ q: t.q, r: t.r, x: t.x, y: t.y, f });
+        // a multi-hex building (js/villages.js layout 4) is listed once, at its anchor — as soon as any hex of it is known
+        const a = f?.part || (f?.hexes ? { q: t.q, r: t.r } : null);
+        if (a) {
+          if (anchors.has(`${a.q},${a.r}`)) continue;
+          anchors.add(`${a.q},${a.r}`);
+          const af = f.part ? featureAt(map.seed, a.q, a.r) : f;
+          if (af && !af.part) tileCache.features.push({ q: a.q, r: a.r, ...hexToPixel(a.q, a.r), f: af });
+        } else if (f) tileCache.features.push({ q: t.q, r: t.r, x: t.x, y: t.y, f });
+      }
+      // Native-size villages (seed ~v5, user 2026-12-08 "the same game experience" as WBC3): a village building is drawn
+      // at its native WBC3 size (units already are) standing on its footprint — `native` = the footprint's centre,
+      // its ground extents and the base line the picture stands on; the list is ordered by that base line.
+      if (villageLayoutOf(map.seed) >= 4) {
+        const hh = 2 * HEX_SIZE * H_SQUASH;
+        for (const it of tileCache.features) {
+          if (!it.f.landmark && (!it.f.village || it.f.village.wall)) continue;   // village buildings and ~v5 landmarks (ruins, wrecks)
+          const P = (it.f.hexes || [[it.q, it.r]]).map(([q, r]) => hexToPixel(q, r));
+          const xs = P.map(p => p.x), ys = P.map(p => p.y);
+          const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+          it.native = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: (x1 - x0) / 2 + HEX_SIZE * 0.8, ry: (y1 - y0) / 2 + hh * 0.38, bottom: y1 + hh * 0.3 };
+        }
+        tileCache.features.sort((a, b) => (a.native?.bottom ?? a.y) - (b.native?.bottom ?? b.y));
       }
       tileCache.walls = buildVillageWalls(map.seed, tileCache.features).concat(buildBarricadeWalls(map.seed, tileCache.features))
         .sort((a, b) => a.key - b.key || WALL_RANK[a.kind] - WALL_RANK[b.kind]);
@@ -773,26 +845,46 @@ export function createRenderer(canvas, state) {
     // Features (buildings / permanents) — z-order 5 in Godot. Larger target
     // size (≈1.1 hex) with a tiny jitter so adjacent features in a long biome
     // strip don't line up into visible rows.
+    const nativeDrawn = [];   // native-size buildings drawn this frame (redrawn over the units behind them, below)
+    const burning = [];   // damaged buildings drawn this frame: flames and smoke go on top of everything (below)
+    const damage = state.buildingDamage || null;
     for (const it of featureItems) {
-      if (!inView(it.x, it.y)) continue;
+      const N = it.native;
+      if (!inView(N ? N.cx : it.x, N ? N.cy : it.y, N ? N.rx + HEX_SIZE * 4 : undefined)) continue;
       if (it.f.village?.wall || (it.f.made_by === 'npc_builder' && it.f.kind === 'wall')) continue;   // drawn as one run (buildVillageWalls / buildBarricadeWalls)
       const tex = featureImage(it.f.path);
       if (!tex) continue;
-      const h32 = hash32(`${state.map.seed}:j:${it.q}:${it.r}`);
-      const jx = ((h32 & 0xFFFF) / 65536 - 0.5) * hexH * 0.18;
-      const jy = (((h32 >> 16) & 0xFFFF) / 65536 - 0.5) * hexH * 0.12;
       const sy = tex.img.naturalHeight || 1;
       const sx = frameW(tex.img);
-      const target = hexH * 1.1;
-      const scale = Math.min(1.2, Math.max(0.25, target / sy));
-      const dw = sx * scale, dh = sy * scale;
+      let dw, dh, bx, by;   // drawn size; the base point the picture stands on (centre of its bottom edge)
+      // the body (sprite_body: the picture without its shadow) stands centred on the footprint, the shadow falls beside it
+      // (user 2026-12-08: "don't count the shadow for the building tile")
+      const B = N && it.f.body;
+      if (N) { dw = sx; dh = sy; bx = B ? N.cx + sx / 2 - (B[0] + B[2]) / 2 : N.cx; by = B ? N.bottom + sy - B[3] : N.bottom; }
+      else {
+        const h32 = hash32(`${state.map.seed}:j:${it.q}:${it.r}`);
+        const jx = ((h32 & 0xFFFF) / 65536 - 0.5) * hexH * 0.18;
+        const jy = (((h32 >> 16) & 0xFFFF) / 65536 - 0.5) * hexH * 0.12;
+        const target = hexH * 1.1;
+        const scale = Math.min(1.2, Math.max(0.25, target / sy));
+        dw = sx * scale; dh = sy * scale; bx = it.x + jx; by = it.y + hexH * 0.12 + jy;
+      }
       // A broken fortress stays as a faded ruin (user ruling 2026-11-12).
       const ruined = state.brokenBuildings?.has(`bld:${it.q},${it.r}`);
+      // the ground shadow of a native building: a soft dark oval over the hexes it covers
+      if (N && !ruined) {
+        ctx.fillStyle = 'rgba(0,0,0,0.24)';
+        ctx.beginPath(); ctx.ellipse(N.cx + HEX_SIZE * 0.25, N.cy + hexH * 0.08, N.rx, N.ry, 0, 0, Math.PI * 2); ctx.fill();
+      }
       if (ruined) ctx.globalAlpha = 0.3;
       // A village's walls and buildings wear its team colour (the WBC3 green ramp, recoloured like a unit's).
       const tint = it.f.village ? villageColour(state.map.seed, it.f.village.id) : null;
-      ctx.drawImage(tint ? teamSource(tex, tint) : tex.img, 0, 0, sx, sy, it.x - dw / 2 + jx, it.y - dh + hexH * 0.12 + jy, dw, dh);
+      const src = tint ? teamSource(tex, tint) : tex.img;
+      ctx.drawImage(src, 0, 0, sx, sy, bx - dw / 2, by - dh, dw, dh);
       ctx.globalAlpha = 1;
+      if (N) nativeDrawn.push({ src, sx, sy, x: bx - dw / 2, y: by - dh, dw, dh, base: by - hexH * 0.3, ruined });
+      const dmg = damage?.get(`bld:${it.q},${it.r}`) || 0;
+      if (dmg > 0 || (ruined && it.f.village)) burning.push({ key: `bld:${it.q},${it.r}`, d: dmg, ruined, x: bx - dw / 2, y: by - dh, w: dw, h: dh, spots: bodySpots(tex.img, sx), body: it.f.body ? [it.f.body[0] / sx, it.f.body[1] / sy, it.f.body[2] / sx, it.f.body[3] / sy] : null });
       // What the building does, as a small glyph on its roof — every building does something.
       const pw = !ruined && it.f.kind !== 'wall' && it.f.kind !== 'bridge' ? buildingBonusAt(state.map.seed, it.q, it.r)?.bonus?.power : null;
       // Dungeons: 🕳 while unexplored (a trap waits), a faded ✓ once explored.
@@ -802,7 +894,7 @@ export function createRenderer(canvas, state) {
       if (glyph && zoom > 0.45) {
         ctx.font = `${Math.round(hexH * 0.32)}px sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        const gx = it.x + dw * 0.32 + jx, gy = it.y - dh + hexH * 0.3 + jy;
+        const gx = bx + dw * 0.32, gy = by - dh + hexH * 0.18;
         ctx.fillStyle = '#0b0d12cc'; ctx.beginPath(); ctx.arc(gx, gy, hexH * 0.2, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#ffe66e'; ctx.fillText(glyph, gx, gy + 1);
       }
@@ -1225,6 +1317,26 @@ export function createRenderer(canvas, state) {
           ctx.beginPath(); ctx.arc(c.x, c.y - 8 - lift, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         }
         ctx.restore();
+      }
+    }
+    // Native-size buildings stand in front of the units behind them: a unit whose foot is above a building's base line
+    // and inside its picture is drawn over again by the building, at 80 % so it still shows through (nobody stands on
+    // a footprint, so a unit overlapping the picture is either in front of the building or behind it).
+    for (const nd of nativeDrawn) {
+      const behind = drawOrder.some(e => { const p = positions.get(e.peerId); return p && p.y < nd.base && p.x > nd.x && p.x < nd.x + nd.dw && p.y > nd.y; });
+      if (!behind) continue;
+      ctx.globalAlpha = nd.ruined ? 0.24 : 0.8;
+      ctx.drawImage(nd.src, 0, 0, nd.sx, nd.sy, nd.x, nd.y, nd.dw, nd.dh);
+      ctx.globalAlpha = 1;
+    }
+    // Burning buildings and towers (2026-12-08): their flames and smoke over everything around them.
+    if (burning.length || damage?.size) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      for (const b of burning) if (inView(b.x + b.w / 2, b.y + b.h / 2, b.w)) drawBurning(ctx, b.key, b.d, b.ruined, b.x, b.y, b.w, b.h, now, b.spots, b.body);
+      for (const [k, d] of damage || []) {
+        if (!k.startsWith('twr:')) continue;
+        const [q, r] = k.slice(4).split(',').map(Number), P = hexToPixel(q, r);
+        if (inView(P.x, P.y)) drawBurning(ctx, k, d, false, P.x - HEX_SIZE * 0.7, P.y - hexH * 1.6, HEX_SIZE * 1.4, hexH * 1.5, now);
       }
     }
     if (balloons.length) drawSpeechBalloons(ctx, balloons);

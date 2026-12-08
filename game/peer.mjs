@@ -124,7 +124,7 @@ if (SKILL_ENGINE !== 'data') installSkillOracle(await import('./skills-data/orac
 import { awakePlan, AWAKE_CONFIG, gatherPlan, GATHER_CONFIG } from './awake.mjs';
 import { mergeLedger, ledgerUnits, ledgerFor } from './js/world-ledger.js';
 const awakeLast = new Map();   // caster → the Awake plan of its last real (non-quiet) resolution (∀ lend)
-import { buildingBonusAt, bonusText, fortressAt, teleportTargets, wallRing, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
+import { buildingBonusAt, bonusText, fortressAt, fortressDistance, teleportTargets, wallRing, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
 import { WALL_HP, WALL_ELEM, WALL_REBUILD_TURNS, wallId, wallDoneId, wallHitId, buildingWalls, wallDone, wallStep, wallFoe } from './js/building-walls.js';   // building walls last until destroyed (2026-12-01)
 // TEST_WALL_REBUILD (private tests and Swarm-* dimensions only): turns after a completed wall ring before standing there rebuilds it (default 50).
 // Mind Blast (2026-12-06): the building on a hex that may switch — the feature, null (nothing there), or false (something
@@ -2580,6 +2580,7 @@ let lastBusAt = 0;                 // last envelope / snapshot that went out on 
 const WORLD_LEAN = ENV.WORLD_LEAN !== '0';
 const directHeardAt = new Map();   // peer id → last libp2p message authored by it (waitingOnBusOnly; up here: the listener runs from boot)
 const BEHIND_CLOSE = ENV.BEHIND_CLOSE !== '0';   // enterPhase: a non-human unit behind the cohort closes its window at once
+const LATE_SELF_FALLBACK = ENV.LATE_SELF_FALLBACK !== '0';   // doReveal: a unit whose reveal is already late plays its fallback
 // Glide instead of jump (user 2026-12-03, option A): the phone hero waited up to BUS_WAIT_MS on the desktop hero (bus
 // only, in its round) every action, fell 2 behind the phone's own far monsters, and catchUpClock jumped +2 — ~7 actions
 // forfeited in 13 min. A lead of 2..CATCHUP_GLIDE actions held only by units outside my strong region is not evidence
@@ -5080,6 +5081,11 @@ function dryPlan(setup) {
 //   c. on a journey / chase → keep walking (Empty Move toward where I am heading);
 //   d. otherwise Empty Posture.
 let myFallback = null;   // { action, reveal, why, applied } — the fallback I published for that action
+// The state my reveal carried (env.state — what every other peer resolves me from): { action, state }. My own resolver
+// reads me from it too, not from my live entity (2026-12-08, swarm-2322 T46.R2: P-Agent4's clock catch-up between its
+// reveal and the resolution changed its own view only, and its move resolved differently from everyone else's).
+let myRevealState = null;
+const SELF_REVEAL_STATE = ENV.SELF_REVEAL_STATE !== '0';
 function fallbackSetup() {
   queuedBonus = []; queuedDestroy = null; queuedClassAbility = false; queuedPhylactery = null; queuedBuild = null; queuedSiege = null;
   queuedExtra = null; queuedAttach = null; queuedSkills = [];
@@ -5134,7 +5140,14 @@ function fallbackSetup() {
       return why + (queuedSkills.length ? ` + ${queuedSkills.map(i => hand[i].name).join(', ')}` : '') + ` vs ${foes[0].name || foes[0].peer_id.slice(0, 14)}`;
     }
   }
-  const h = headingTile();
+  let h = headingTile();
+  // 2026-12-08 (swarm-1759): on ~v5 maps the heading often runs into a ruin or a multi-hex building — the resolver's
+  // straight walk then vetoes the fallback while the real plan steps round it, and a peer that missed the real reveal
+  // diverges. A blocked first step: aim at the detour step the real plan takes (npcStepToward) instead.
+  if (h && !IS_HUMAN) {
+    const s1 = hexStepToward({ q: entity.tile.q, r: entity.tile.r }, h);
+    if (isLabyrinthWallAt(MAP_SEED, s1.q, s1.r) || fortressAt(MAP_SEED, s1.q, s1.r, liveWorldEdits())) { const d = npcStepToward(h); if (d) h = d; }
+  }
   if (h) { queued = ['EMPTY']; target = { q: h.q, r: h.r }; return `keep walking toward (${h.q},${h.r})`; }
   queued = ['EMPTY']; target = null;
   return 'Empty Posture';
@@ -5151,8 +5164,9 @@ function buildFallback() {
   let built;
   try { built = dryPlan(fallbackSetupLegal); } catch (e) { console.warn(`[${PEER_LABEL}] fallback not built: ${e.message}`); return; }
   const fb = { ...built.reveal, fallback: true, ...(built.why === 'hold' ? { holdCast: true } : {}) };
-  myFallback = { action: hg.action, reveal: fb, why: built.why, applied: false };
-  emitEnvelope({ type: 'evt_fallback', payload: revealWire(fb), viaBus: true }).catch(() => {});
+  const fbState = leanWorld(currentStateSnapshot(true));   // a late reveal of this fallback carries the same state (doReveal)
+  myFallback = { action: hg.action, reveal: fb, why: built.why, applied: false, state: fbState };
+  emitEnvelope({ type: 'evt_fallback', payload: revealWire(fb), viaBus: true, state: fbState }).catch(() => {});
   console.log(`[${PEER_LABEL}] fallback for T${hg.turn}.R${hg.round + 1}: ${built.why === 'hold' ? 'Empty Posture, the cast holds (its last element needs me)' : built.why} → ${fb.code}${fb.effectId ? ` + ${fb.effectId} ${fb.effectStep}/${fb.effectOf}` : ''}`);
 }
 async function doReveal() {
@@ -5161,7 +5175,24 @@ async function doReveal() {
   if (CLOCK_SCHEDULE && clockEpoch !== null && myFallback?.action === hg.action && Date.now() > scheduleEnds(hg.action).resolution - REVEAL_LATE_MS) {
     console.log(`[${PEER_LABEL}] my reveal for T${hg.turn}.R${hg.round + 1} is late (${Date.now() - (scheduleEnds(hg.action).resolution - REVEAL_LATE_MS)}ms past the window) — I play my fallback like everyone else: ${myFallback.why}`);
     myLastReveal = { ...myFallback.reveal }; myFallback.applied = true;
-    return;
+    // …and still reveal it (2026-12-08, swarm-2341): a peer that did not count me in its round (I just joined) applies a
+    // reveal from anyone but no fallback — silent, I would be resolved by some peers and not by others
+  }
+  // 2026-12-08 (swarm-2247, ~v5 village wanderer): a unit a phase behind reveals after a strong member of this action
+  // already left its reveal window (that peer is resolving it, or is on a later action) — that peer plays my published
+  // fallback; resolving my real card I would be the only one. I reveal the fallback card itself, so a peer still
+  // waiting (or one that does not count me in its round) resolves the same card as those already past it.
+  // Any unit plays its fallback then, like the scheduled late reveal above (a human too: its card would land on its own
+  // screen only — swarm-2306 P-Agent2 T18.R1). 0: off (A/B).
+  if (LATE_SELF_FALLBACK && myFallback?.action === hg.action && !myFallback.applied) {
+    const strong = new Set(expectedMembers());
+    const gone = clockPeers().filter(p => p.peer_id !== PEER_ID_STRING && strong.has(p.peer_id) && typeof p.action === 'number'
+      && (p.action > hg.action || (p.action === hg.action && p.phase === 'resolution')));
+    if (gone.length) {
+      const n = (doReveal.lateSelf = (doReveal.lateSelf || 0) + 1);
+      if (n <= 5 || n % 20 === 0) console.log(`[${PEER_LABEL}] my reveal for T${hg.turn}.R${hg.round + 1} is late — ${gone.length} member(s) already past its reveal (${gone[0].peer_id}) — I play my fallback like everyone else: ${myFallback.why} (#${n})`);
+      myLastReveal = { ...myFallback.reveal }; myFallback.applied = true;   // revealed below, as the fallback card
+    }
   }
   const targetObj = wrapTarget(myLastReveal.target);
   // E4: foreign effects committed this action that I cannot run (not fetched / refused) — every peer then
@@ -5178,8 +5209,11 @@ async function doReveal() {
   const clMissing = clPeer.active ? await clPeer.missingForReveal(hg.tape, hg.turn, hg.round, [...peersPublic.values()].filter(p => p?.cl_ref_json && p.peer_id !== PEER_ID_STRING).map(p => ({ id: p.peer_id, ref: p.cl_ref_json }))) : [];
   if (!myLastReveal) return;
   myLastReveal.clMissing = clMissing;
+  // a late reveal of my fallback card carries the state its evt_fallback carried — the peers past it resolve me from that
+  const revealState = myFallback?.applied && myFallback.action === hg.action && myFallback.state ? myFallback.state : leanWorld(currentStateSnapshot(true));
+  myRevealState = { action: hg.action, state: revealState };
   await emitEnvelope({
-    type: 'evt_action_reveal',
+    type: 'evt_action_reveal', state: revealState,
     payload: {
       ...(fxMissing.length ? { fx_missing: fxMissing } : {}),
       ...(skMissing.length ? { sk_missing: skMissing } : {}), ...(myLastReveal.skillRefs?.length ? { sk_ref: myLastReveal.skillRefs } : {}),   // S4: a foreign skill resolves from sk_ref only
@@ -5236,8 +5270,15 @@ async function doResolution() {
       view.set(env.actor_peer_id, { ...(view.get(env.actor_peer_id) || {}), ...s });
     }
   }
-  // Our own entity is authoritative for ourselves.
-  view.set(PEER_ID_STRING, { ...(view.get(PEER_ID_STRING) || {}), ...currentStateSnapshot() });
+  // Our own entity is authoritative for ourselves — as my reveal carried it, when I sent one this action (myRevealState).
+  {
+    const live = currentStateSnapshot(), rs = SELF_REVEAL_STATE && myRevealState?.action === hg.action ? myRevealState.state : null;
+    if (rs) {
+      const moved = ['tile_q', 'tile_r', 'life', 'permanents_csv', 'afflictions_json', 'perm_copies_json', 'lock_csv', 'shield_elems_csv'].filter(k => k in rs && String(rs[k]) !== String(live[k]));
+      if (moved.length) console.log(`[${PEER_LABEL}] self state T${hg.turn}.R${hg.round + 1}: changed since my reveal (${moved.join(', ')}) — I resolve myself as my reveal showed me, like everyone else`);
+    }
+    view.set(PEER_ID_STRING, { ...(view.get(PEER_ID_STRING) || {}), ...live, ...(rs || {}) });
+  }
   // Released companions (Swarm-1536 T16.R2 Possess; 2026-11-18 every companion: Summoning, Golems, phantom …): a
   // unit marked companion_of X that X (in the view) no longer lists in summoned_csv is gone — judged from X's state,
   // not from whether the companion's own life-0 snapshot reached me (possess.mjs releasedCompanions). Bound: untouched.
@@ -6486,8 +6527,8 @@ async function doResolution() {
   const fortressStatBuy = (r, stat) => {
     const [bq, br] = String(r.destroy.building).split(',').map(Number);
     const fz = fortressAt(MAP_SEED, bq, br, worldEditsNow);
-    const av = view.get(r.actor);
-    if (!fz || fz.stat !== stat || hexDistance({ tile_q: av.tile_q, tile_r: av.tile_r }, { tile_q: bq, tile_r: br }) > FORTRESS.near) { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] fortress: no standing ${stat} fortress within ${FORTRESS.near} of me at (${bq},${br})`); return; }
+    const av = view.get(r.actor);   // near: from the fortress's nearest hex (a multi-hex building, 2026-12-08)
+    if (!fz || fz.stat !== stat || fortressDistance(fz, av.tile_q, av.tile_r) > FORTRESS.near) { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] fortress: no standing ${stat} fortress within ${FORTRESS.near} of me at (${bq},${br})`); return; }
     const mine = statOf(r.actor, stat);
     const step = fortressBankStep(fortressBankIn(r.actor), fz, mine, hg.turn, hg.action);
     if (!step.ok) { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] fortress ${fz.id}: ${step.why}`); return; }
@@ -7172,7 +7213,7 @@ async function doResolution() {
       const n = ok ? (prev && prev.q === to.q && prev.r === to.r && prev.at === hg.action - 1 ? (prev.n | 0) : 0) + 1 : 0;
       const broke = ok && n >= (sg.rounds || 3);
       const what = fz ? fz.source || 'fortress' : isVillageWallAt(MAP_SEED, to.q, to.r) ? 'village wall' : 'wall';
-      classAbilityOut.siegeRams.push({ by: me, owner: vme.owner_peer_id || '', q: to.q, r: to.r, n, broke, kind: fz ? 'fortress' : 'wall',
+      classAbilityOut.siegeRams.push({ by: me, owner: vme.owner_peer_id || '', q: to.q, r: to.r, n, broke, kind: fz ? 'fortress' : 'wall', ...(fz ? { fid: fz.id } : {}),
         village: broke && wall && isVillageWallAt(MAP_SEED, to.q, to.r) ? villageAround(MAP_SEED, to.q, to.r)?.id || null : null });
       log(`[${PEER_LABEL}] siege ${who} (${sg.class}): ${!ok ? `no wall next to it at (${to.q},${to.r}) — the blows start again` : broke ? `the ${what} at (${to.q},${to.r}) breaks (${n} blows in a row)` : `strikes the ${what} at (${to.q},${to.r}) — ${n}/${sg.rounds || 3} in a row`}`);
       continue;
@@ -8079,7 +8120,7 @@ async function doResolution() {
     if (x.by === PEER_ID_STRING) {
       entity.ram = x.n > 0 && !x.broke ? { q: x.q, r: x.r, n: x.n, at: hg.action } : null;
       if (x.broke) {
-        const id = x.kind === 'fortress' ? `bld:${x.q},${x.r}` : `moved:${x.q},${x.r}`;
+        const id = x.kind === 'fortress' ? x.fid || `bld:${x.q},${x.r}` : `moved:${x.q},${x.r}`;   // fid: a multi-hex building's anchor
         entity.worldEdits = entity.worldEdits.filter(e => e.id !== id);
         entity.worldEdits.push(x.kind === 'fortress' ? { id, gone: true, at: hg.action } : { id, q: x.q, r: x.r, vacated: true, at: hg.action });
         console.log(`[${PEER_LABEL}] siege: I broke the ${x.kind} at (${x.q},${x.r})`);
@@ -14694,12 +14735,13 @@ function ptowersForUI(radius = 14) {
 }
 // Hand-message hint (UI + bots): standing fortresses within `radius` of me, nearest first, with my bank.
 function fortressesNearForUI(radius = 12) {
-  const out = [], q0 = entity.tile.q, r0 = entity.tile.r, gone = liveWorldEdits();
+  const out = [], q0 = entity.tile.q, r0 = entity.tile.r, gone = liveWorldEdits(), seen = new Set();
   if (!Number.isInteger(q0)) return out;
   for (let dq = -radius; dq <= radius; dq++) for (let dr = Math.max(-radius, -dq - radius); dr <= Math.min(radius, -dq + radius); dr++) {
     const fz = fortressAt(MAP_SEED, q0 + dq, r0 + dr, gone);
-    if (!fz) continue;
-    const dist = hexDistance({ tile_q: q0, tile_r: r0 }, { tile_q: fz.q, tile_r: fz.r });
+    if (!fz || seen.has(fz.id)) continue;   // a multi-hex building answers on each of its hexes: once
+    seen.add(fz.id);
+    const dist = fortressDistance(fz, q0, r0);
     const tw = gone.get(`made:${fz.q},${fz.r}`)?.made?.bonus?.tower;   // 2026-11-30: a player tower — its element, whose
     out.push({ building: `${fz.q},${fz.r}`, q: fz.q, r: fz.r, stat: fz.stat, value: fz.value, dist, near: dist <= FORTRESS.near, bank: entity.fortressBank?.id === fz.id ? entity.fortressBank.bank : 0,
       ...(tw ? { tower: 1, elem: tw.elem, mine: tw.owner === PEER_ID_STRING ? 1 : 0, owner_name: tw.owner_name || '' } : {}) });

@@ -6,7 +6,7 @@ import { FORTRESS, configureFortress, fortressValue, fortressBonusDice, fortress
 import { animatorConfig, priestConfig, seekerConfig } from '../classes-data/oracle/class-configs.mjs';
 import { nearestBuilding, buildSite, copyMade, shrineMade, hexDist, discAround } from '../world-prims.mjs';   // class isolation phase 6 (were class-*.mjs)
 import { placedBuildingsFrom, setPlacedBuildings, featureAt, setFeatureCatalog, isBuildingFeature } from '../js/features.js';
-import { buildingBonusAt, fortressAt, dungeonAt, dungeonExplored } from '../js/building-bonus.js';
+import { buildingBonusAt, fortressAt, fortressDistance, dungeonAt, dungeonExplored } from '../js/building-bonus.js';
 import { setBuildingSkills } from '../js/building-bonus.js';
 import { BUILDING_SKILLS } from '../skills.mjs';
 setBuildingSkills(BUILDING_SKILLS);   // skill isolation: the building skill list comes from the skill definitions (flags.buildingSkill)
@@ -219,7 +219,7 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
   const quiet = { log() {}, warn() {} };
   const notices = [];
   const build = new Function('deps', `
-    const { MAP_SEED, view, worldEditsNow, FORTRESS, PEER_ID_STRING, PEER_LABEL, hg, entity, destroyOutcomes, hexDistance, buildingBonusAt, fortressAt,
+    const { MAP_SEED, view, worldEditsNow, FORTRESS, PEER_ID_STRING, PEER_LABEL, hg, entity, destroyOutcomes, hexDistance, buildingBonusAt, fortressAt, fortressDistance,
       fortressBankStep, rollDice, sha256Hex, fortressBonusDice, fortressBonusOf, fortressTokenElem, ELEM_TO_STAT, placeStatBonusToken,
       FORTRESS_TOKEN_EFFECT, liveWorldEdits, rule24Order, permStats, permPowerOf, console, broadcastUI, handMsg } = deps;
     const _autosave = null, log = () => {}, stat = deps.stat;
@@ -238,7 +238,7 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
     ${candSrc}
     return { statOf, fortressStatBuy, applyFortressOutcomes, worldGone, candidatesOf };`);
   const peerAt = (destroyOutcomes, stat = S) => build({
-    MAP_SEED: SEED, view, worldEditsNow: gone(), FORTRESS, PEER_ID_STRING: ME, PEER_LABEL: 'me', hg, entity, destroyOutcomes, hexDistance, buildingBonusAt, fortressAt,
+    MAP_SEED: SEED, view, worldEditsNow: gone(), FORTRESS, PEER_ID_STRING: ME, PEER_LABEL: 'me', hg, entity, destroyOutcomes, hexDistance, buildingBonusAt, fortressAt, fortressDistance,
     fortressBankStep, rollDice, sha256Hex: sha, fortressBonusDice, fortressBonusOf, fortressTokenElem, ELEM_TO_STAT, placeStatBonusToken, FORTRESS_TOKEN_EFFECT,
     liveWorldEdits: gone, rule24Order, permStats: (pid) => pid === 'effect_test' ? [S] : [], permPowerOf: (id) => JSON.parse(view.get(id)?.perm_power_json || '{}'), console: quiet, stat,
     broadcastUI: (m) => notices.push(m.notice), handMsg: (x) => x,

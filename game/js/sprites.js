@@ -9,6 +9,7 @@
 // Everything here is best-effort: until a sheet is loaded (or if an entity has
 // no resources at all) callers fall back to the old disc marker.
 
+import { cleanSprite } from './sprite-clean.js';
 import { WBC3_CATALOG_URL, isWbc3Ref, wbc3Known, wbc3Resources, wbc3Grids, wbc3Unit } from './wbc3.js';
 
 // Row order of every WBC3 8-direction unit sheet, verified visually on the
@@ -133,12 +134,15 @@ export function assetUrl(path) {
 
 const effectStrips = new Map();   // path -> {img, ready, cols, fps}
 
+// Smeared shadows (2026-12-08): js/sprite-clean.js drops the shadow of a sheet whose shadow runs were stretched into bars.
+
 export function effectStrip(path) {
   if (!path) return null;
   let s = effectStrips.get(path);
   if (!s) {
     s = { img: new Image(), ready: false, cols: 1, fps: 10 };
     s.img.onload = () => {
+      s.img = cleanSprite(s.img);
       const g = frames ? frames[path] : null;
       s.cols = g?.cols || Math.max(1, Math.round(s.img.width / s.img.height));
       s.fps = g?.fps || 10;
@@ -211,7 +215,7 @@ export function getSheet(path, opts = {}) {
   if (s) return s;
   s = { path, img: new Image(), ready: false, failed: false, cols: 1, rows: 1, cw: 0, ch: 0,
         kind: opts.kind || 'unit-8dir', unitLike: opts.unitLike !== false, fps: opts.fps || 12, loop: opts.loop !== false, method: 'frames' };
-  s.img.onload = () => { applyGrid(s); notify(); };
+  s.img.onload = () => { s.img = cleanSprite(s.img); applyGrid(s); notify(); };
   s.img.onerror = () => { s.failed = true; notify(); };
   s.img.src = assetUrl(path);
   sheets.set(path, s);
@@ -250,7 +254,9 @@ export function teamSource(sheet, team) {
     const d = id.data;
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i], g = d[i + 1], b = d[i + 2];
-      if (g > 38 && r < 0.08 * g + 5 && b < 0.08 * g + 5) {   // saturated green = team ramp
+      // saturated green = team ramp; only opaque pixels — the baked shadow (alpha ≈ 112) is greenish at a sprite's
+      // edges and turned into red / orange fringes under a building (2026-12-08)
+      if (d[i + 3] > 180 && g > 38 && r < 0.08 * g + 5 && b < 0.08 * g + 5) {
         const k = g / 255;
         d[i] = rgb[0] * k; d[i + 1] = rgb[1] * k; d[i + 2] = rgb[2] * k;
       }
@@ -284,7 +290,116 @@ const FOOT_OFFSET = 0.22;
 
 const ONE_SHOT = new Set(['attack', 'cast', 'special', 'death', 'fidget']);
 
+// The WBC3 Wisp and Ancient Wisp sheets are broken past repair (2026-12-09, user: "the Ancient Wisp is still
+// flickering"): the extraction wrote the smeared shadow runs OVER the orb, so every frame — the info portrait too —
+// misses a different part of it. They are drawn here instead, as the WBC3 portrait shows them (user's picture
+// 2026-12-09): a dark see-through glass sphere full of swirling white smoke, a marbled glowing core inside, a glossy
+// rim — the smoke turns slowly, the core pulses, the whole floats; a flash on attack, a fade on death. Nothing to flicker.
+const WISP_LOOK = {
+  'Ancient Wisp': { r: 22, hover: 30, core: ['#f6a27a', '#c8523a', '#6e1c14'], vein: 'rgba(80,18,10,0.45)', glow: 'rgba(255,120,70,' },
+  Wisp: { r: 14, hover: 21, core: ['#fff0b8', '#e2a640', '#7a4410'], vein: 'rgba(100,55,10,0.45)', glow: 'rgba(255,200,90,' },
+};
+function wispOf(resources) {
+  for (const sp of Object.values(resources?.sprites || {})) {
+    const m = /\/(Ancient Wisp|Wisp)\//.exec(String(sp?.path || ''));
+    if (m) return WISP_LOOK[m[1]];
+  }
+  return null;
+}
+// Soft textures, drawn once per look (seeded, the same on every screen): the swirling smoke and the marbled core.
+function wispRand(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const _wispTex = new Map();
+function wispTextures(look) {
+  let tx = _wispTex.get(look);
+  if (tx || typeof document === 'undefined') return tx || null;
+  const N = 160, c = N / 2, mk = () => { const cv = document.createElement('canvas'); cv.width = cv.height = N; return cv; };
+  // smoke: many faint white strands swirling round the centre, a few soft puffs; two layers turn against each other
+  const smoke = (seed, n) => {
+    const cv = mk(), g = cv.getContext('2d'), rnd = wispRand(seed);
+    g.filter = 'blur(1.6px)'; g.lineCap = 'round';
+    for (let i = 0; i < 14; i++) {   // puffs
+      const a = rnd() * Math.PI * 2, d = c * (0.35 + 0.55 * rnd()), x = c + Math.cos(a) * d, y = c + Math.sin(a) * d, r = c * (0.15 + 0.25 * rnd());
+      const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(235,238,245,${0.16 + 0.18 * rnd()})`); gr.addColorStop(1, 'rgba(235,238,245,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    for (let i = 0; i < n; i++) {   // strands: a curve that winds round the centre and drifts in or out
+      const a = rnd() * Math.PI * 2, d0 = c * (0.3 + 0.65 * rnd()), sweep = (0.6 + 1.6 * rnd()) * (rnd() < 0.5 ? -1 : 1), drift = (rnd() - 0.5) * c * 0.5;
+      g.strokeStyle = `rgba(242,244,250,${0.25 + 0.45 * rnd()})`; g.lineWidth = 1.2 + 4.5 * rnd() * rnd();
+      g.beginPath();
+      for (let k = 0; k <= 16; k++) { const f = k / 16, aa = a + sweep * f, dd = d0 + drift * f + Math.sin(f * 6 + i) * 2.5; const X = c + Math.cos(aa) * dd, Y = c + Math.sin(aa) * dd * 0.9; if (k) g.lineTo(X, Y); else g.moveTo(X, Y); }
+      g.stroke();
+    }
+    return cv;
+  };
+  // the core: its colour from the light side to the dark, then light and dark veins winding through it
+  const core = (() => {
+    const cv = mk(), g = cv.getContext('2d'), rnd = wispRand(look.r * 7919);
+    const gr = g.createRadialGradient(c * 0.7, c * 0.65, c * 0.05, c, c, c);
+    gr.addColorStop(0, look.core[0]); gr.addColorStop(0.5, look.core[1]); gr.addColorStop(1, look.core[2]);
+    g.fillStyle = gr; g.beginPath(); g.arc(c, c, c, 0, Math.PI * 2); g.fill();
+    g.save(); g.beginPath(); g.arc(c, c, c, 0, Math.PI * 2); g.clip(); g.filter = 'blur(2.2px)'; g.lineCap = 'round';
+    for (let i = 0; i < 22; i++) {
+      const light = rnd() < 0.45, y0 = c * 2 * rnd(), amp = c * (0.05 + 0.2 * rnd()), ph = rnd() * 6;
+      g.strokeStyle = light ? `rgba(255,220,180,${0.15 + 0.25 * rnd()})` : look.vein; g.lineWidth = 1 + 4 * rnd() * rnd();
+      g.beginPath();
+      for (let k = 0; k <= 20; k++) { const X = (k / 20) * N, Y = y0 + Math.sin(k / 20 * 5 + ph) * amp + (k / 20 - 0.5) * c * 0.4; if (k) g.lineTo(X, Y); else g.moveTo(X, Y); }
+      g.stroke();
+    }
+    g.restore();
+    const sh = g.createRadialGradient(c * 0.75, c * 0.7, c * 0.3, c, c, c);   // round it: darker towards the edge
+    sh.addColorStop(0, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(20,0,0,0.55)');
+    g.fillStyle = sh; g.beginPath(); g.arc(c, c, c, 0, Math.PI * 2); g.fill();
+    return cv;
+  })();
+  tx = { smokeA: smoke(look.r * 31 + 1, 34), smokeB: smoke(look.r * 31 + 2, 26), core };
+  _wispTex.set(look, tx);
+  return tx;
+}
+function createWispAnim(look, size = 1) {
+  const st = { name: 'idle', flashAt: -1e9, deadAt: null, t0: performance.now() };
+  const r0 = look.r * size, hover = look.hover * size;
+  const spin = (ctx, img, cx, cy, R, ang, al) => { ctx.save(); ctx.globalAlpha *= al; ctx.translate(cx, cy); ctx.rotate(ang); ctx.drawImage(img, -R, -R, R * 2, R * 2); ctx.restore(); };
+  return {
+    tick(now, { moving, dead }) {
+      if (dead) { if (st.deadAt === null) st.deadAt = now; st.name = 'death'; return; }
+      st.deadAt = null; st.name = moving ? 'walk' : 'idle';
+    },
+    trigger(name) { if (name === 'attack' || name === 'cast') st.flashAt = performance.now(); },
+    draw(ctx, x, y, now, alpha = 1) {
+      const tx = wispTextures(look);
+      if (!tx) return false;
+      const t = (now - st.t0) / 1000, dead = st.deadAt !== null, k = dead ? Math.max(0, 1 - (now - st.deadAt) / 900) : 1;
+      const flash = Math.max(0, 1 - (now - st.flashAt) / 450);
+      const bob = (st.name === 'walk' ? 4 : 3) * Math.sin(t * (st.name === 'walk' ? 3.2 : 1.6)) * k;
+      const R = r0 * (0.4 + 0.6 * k), cx = x, cy = y - hover * (0.4 + 0.6 * k) + bob;
+      const a0 = ctx.globalAlpha; ctx.save(); ctx.globalAlpha = a0 * alpha * (dead ? 0.3 + 0.7 * k : 1);
+      ctx.fillStyle = `${look.glow}${0.14 * k + 0.2 * flash})`; ctx.beginPath(); ctx.ellipse(x, y + 2, R * 1.05, R * 0.38, 0, 0, Math.PI * 2); ctx.fill();   // its light on the ground
+      // the glass: nearly black and see-through, greyer towards the rim
+      const glass = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R);
+      glass.addColorStop(0, 'rgba(6,6,10,0.78)'); glass.addColorStop(0.82, 'rgba(10,10,16,0.86)'); glass.addColorStop(0.95, 'rgba(110,110,125,0.78)'); glass.addColorStop(1, 'rgba(200,200,210,0.8)');
+      ctx.fillStyle = glass; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R * 0.97, 0, Math.PI * 2); ctx.clip();
+      spin(ctx, tx.smokeB, cx, cy, R, -t * 0.16, 0.9);   // the smoke behind the core
+      const rc = R * (0.58 + 0.025 * Math.sin(t * 2.1)) * (1 + 0.1 * flash);
+      spin(ctx, tx.core, cx + R * 0.02, cy + R * 0.05, rc, t * 0.12, 1);   // the marbled core, turning slowly
+      if (flash > 0) { ctx.fillStyle = `${look.glow}${0.45 * flash})`; ctx.beginPath(); ctx.arc(cx, cy, rc * 1.2, 0, Math.PI * 2); ctx.fill(); }
+      spin(ctx, tx.smokeA, cx, cy, R, t * 0.22, 0.95);   // the smoke in front
+      ctx.restore();
+      // the gloss: a bright crescent at the upper left, a faint one lower right
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = Math.max(1, R * 0.06); ctx.beginPath(); ctx.arc(cx, cy, R * 0.86, Math.PI * 1.1, Math.PI * 1.4); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.beginPath(); ctx.arc(cx, cy, R * 0.88, Math.PI * 0.1, Math.PI * 0.35); ctx.stroke();
+      ctx.restore(); ctx.globalAlpha = a0;
+      return true;
+    },
+    height() { return hover + r0 * 2; },
+    get name() { return st.name; },
+  };
+}
+
 export function createUnitAnim(resources, opts = {}) {
+  const wisp = wispOf(resources);
+  if (wisp) return createWispAnim(wisp, Number(opts.size) > 0 ? Number(opts.size) : 1);
   const team = opts.team || null;   // CSS hex colour for the player-colour ramp
   const size = Number(opts.size) > 0 ? Number(opts.size) : 1;   // × UNIT_TARGET_H (a dragon stands twice as tall, 2026-11-28)
   const sprites = resources?.sprites || {};

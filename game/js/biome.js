@@ -29,6 +29,8 @@ export const RIDGE_FOOTHILL = 0.70;    // ridge in [FOOTHILL, MOUNTAIN) inside s
 export const LAKE_WATER = 0.80;        // lake above this -> water
 export const LAKE_SHORE = 0.77;        // lake in [SHORE, WATER) -> coast variant of the land biome
 export const LAKE_ISLE = 0.88;         // lake above this (inside a lake) -> the land biome again
+// ~v5 maps (user 2026-12-08: "I never saw a sea or lakes"): lakes start lower on the lake channel — many more of them
+export const LAKE_V5 = { water: 0.70, shore: 0.66, isle: 0.93 };
 
 // Base biomes that can grow mountains. grass is deliberately included: the
 // archive's best-covered mountain transition set is grass<->mountains (18
@@ -119,6 +121,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 export function createBiome(seedHex) {
   const heatBias = ((hash32(seedHex + ':heat') % 1000) / 1000 - 0.5) * 0.8;
   const wetBias  = ((hash32(seedHex + ':wet')  % 1000) / 1000 - 0.5) * 0.6;
+  const LK = String(seedHex ?? '').endsWith('~v5') ? LAKE_V5 : { water: LAKE_WATER, shore: LAKE_SHORE, isle: LAKE_ISLE };
 
   function sample(q, r) {
     const qf = q, rf = r;
@@ -157,9 +160,9 @@ export function createBiome(seedHex) {
     }
     // --- lakes inside lowlands: shore ring, water, isle ---
     if (s.elev < HIGHLAND && isWalkable(base) && SHORE_OF[base]) {
-      if (lake > LAKE_ISLE) return base;
-      if (lake > LAKE_WATER) return 'water';
-      if (lake > LAKE_SHORE) return SHORE_OF[base];
+      if (lake > LK.isle) return base;
+      if (lake > LK.water) return 'water';
+      if (lake > LK.shore) return SHORE_OF[base];
     }
     return base;
   }

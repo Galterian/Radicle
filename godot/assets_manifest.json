@@ -1,7 +1,7 @@
 {
-  "generated": "2026-12-08T09:47:04.894Z",
-  "total_bytes": 633274950,
-  "count": 4179,
+  "generated": "2026-12-08T22:36:08.068Z",
+  "total_bytes": 633489811,
+  "count": 4191,
   "missing": 0,
   "entries": [
     {
@@ -11325,8 +11325,68 @@
       "src": "resources"
     },
     {
+      "path": "assets/Sprites/Terrain Features/DesertMisc/Broken column on plinth/Broken column on plinth - idle [FDM2].png",
+      "size": 7584,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DesertMisc/Large ruined temple/Large ruined temple - idle [FDM0].png",
+      "size": 29914,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DesertMisc/Ruined colonnade/Ruined colonnade - idle [FDM3].png",
+      "size": 28126,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DesertMisc/Ruined temple platform/Ruined temple platform - idle [FDM1].png",
+      "size": 13686,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DesertMisc/Ruined temple with columns/Ruined temple with columns - idle [FDM4].png",
+      "size": 13067,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage collapsed hut/Wooden wreckage collapsed hut - idle [FWD0].png",
+      "size": 8021,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage log pile/Wooden wreckage log pile - idle [FWD3].png",
+      "size": 6852,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage ruined hut/Wooden wreckage ruined hut - idle [FWD2].png",
+      "size": 7566,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/DirtMisc/Wooden wreckage/Wooden wreckage - idle [FWD1].png",
+      "size": 7249,
+      "src": "resources"
+    },
+    {
       "path": "assets/Sprites/Terrain Features/GrassMisc/Standing stone obelisk on round base/Standing stone obelisk on round base - idle [FGM0].png",
       "size": 6526,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/OtherMisc/Shipwreck (large)/Shipwreck (large) - idle [FSH0].png",
+      "size": 70533,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/OtherMisc/Small wreck debris 0/Small wreck debris 0 - idle [FMD0].png",
+      "size": 1891,
+      "src": "resources"
+    },
+    {
+      "path": "assets/Sprites/Terrain Features/OtherMisc/Small wreck debris 1/Small wreck debris 1 - idle [FMD1].png",
+      "size": 1847,
       "src": "resources"
     },
     {
@@ -16561,7 +16621,7 @@
     },
     {
       "path": "assets/gamemodels/catalog.json",
-      "size": 2220688,
+      "size": 2233945,
       "src": "code"
     },
     {
@@ -20126,7 +20186,7 @@
     },
     {
       "path": "assets/terrain_bigfeatures/bigfeature_table.json",
-      "size": 24150,
+      "size": 29418,
       "src": "code"
     },
     {

@@ -16,9 +16,11 @@
 // The catalog comes from /assets/features/feature_table.json (loaded over
 // fetch, cached once). Until the fetch resolves `featureAt` returns null and
 // listeners are notified when the catalog arrives so the renderer can repaint.
+import { cleanSprite } from './sprite-clean.js';
 import { hash32 } from './map.js';
 import { biomeFor } from './biome.js';
 import { villageHexAt, villageFeatureAt, villageWallFeature, onVillagesChanged } from './villages.js';
+import { landmarkAt, onBigFeaturesChanged } from './bigfeature.js';
 
 // ---------------------------------------------------------------------------
 // Labyrinth walls (user ruling 2026-10-30; long connected runs 2026-11-12).
@@ -114,6 +116,8 @@ export function labyrinthWallAt(seed, q, r, biomeAt = null) {
   if (moved) return moved.kind === 'wall' ? moved : null;
   const vh = villageHexAt(seed, q, r);   // a village clears its disc, but for its own wall ring (js/villages.js)
   if (vh) return vh.wall ? villageWallFeature(seed, q, r, vh) : null;
+  const lm = landmarkFeatureAt(seed, q, r);   // ~v5 landmarks (js/bigfeature.js): impassable like a wall, on every hex of them
+  if (lm) return lm;
   const bAt = biomeAt || biomeFor(seed).biomeAt;
   // Anchors whose run can reach (q, r) lie within LAB_MAX_LEN + 3 < LAB_CHUNK
   // hexes, so the 3×3 chunks around (q, r)'s own chunk hold all of them.
@@ -137,6 +141,16 @@ function _labWallFeature(seed, sq, sr, k, biomeType) {
   };
 }
 
+// A ~v5 landmark piece as a feature (2026-12-08): kind 'wall' + blocking, so every blocking rule (the resolver's
+// labyrinthBlocks, the bots, join-plan, the browser's pathfinder) walks around it; the anchor carries the sprite and
+// `hexes` (its footprint), every other hex `part` = the anchor and no sprite (the renderer draws it once, native size).
+export function landmarkFeatureAt(seed, q, r) {
+  const lm = landmarkAt(seed, q, r);
+  if (!lm) return null;
+  return { path: lm.part ? '' : lm.path, label: lm.label, kind: 'wall', biome: '', blocking: true, landmark: true, id: `landmark:${lm.anchor.q},${lm.anchor.r}`,
+    desc: 'Old ruins — impassable; walk around them.', ...(lm.body && !lm.part ? { body: lm.body } : {}), ...(lm.part ? { part: { ...lm.anchor } } : { hexes: lm.hexes }) };
+}
+
 // Boolean predicate variant for pathfinding call sites that only need yes/no.
 export function isLabyrinthWallAt(seed, q, r, biomeAt = null) {
   return !!labyrinthWallAt(seed, q, r, biomeAt);
@@ -148,6 +162,7 @@ const listeners = new Set();
 export function onFeaturesChanged(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function notify() { for (const fn of listeners) { try { fn(); } catch { /* ignore */ } } }
 onVillagesChanged(() => notify());   // the village catalog arrived: repaint, drop the building-bonus memo
+onBigFeaturesChanged(() => notify());   // the landmarks (~v5) live in the big-feature catalog
 
 // Client-local "stepped on, picked up" bookkeeping. featureAt early-returns
 // null for a hex marked consumed so the renderer stops drawing the sprite and
@@ -406,7 +421,7 @@ export function featureImage(path) {
     // and build a second Image, orphaning the one that actually loaded.
     _imgs.set(path, t);
     const url = '/' + String(path).replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
-    t.img.onload = () => { t.ready = true; notify(); };
+    t.img.onload = () => { t.img = cleanSprite(t.img, { fringe: true }); t.ready = true; notify(); };   // js/sprite-clean.js: the red shadow fringe
     t.img.onerror = () => { t.failed = true; console.warn('[features] image failed to load:', url); };
     t.img.src = url;
   }
