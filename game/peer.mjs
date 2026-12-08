@@ -90,9 +90,9 @@ import { denAt, denGuardians, denState, denCardText, densNear } from './js/dens.
 import { raidCfg, raidsOf, openRaid, raidOfUnit, raidSlotFree, villageFull, pickRaidTarget, raidParty, allyVillage, raidPhase, nextRaidNo } from './village-raid.mjs';   // the GateKeeper's raids (R6 / R7)
 import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
-import { agendaGoal, questMet } from './agenda.mjs';
+import { agendaGoal, questMet, voiceShade } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
-import { npcBehaviour } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
+import { npcBehaviour, raceModel } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
 import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, askJson, seeded, parseMind, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, MIND_REACTIONS_MAX, INFO_SYSTEM, infoPrompt, infoSchema, parseInfo, REACT_SYSTEM, reactPrompt, reactSchema, parseReactions, quizId, slotsFree } from './npc-mind.mjs';   // NPC minds (2026-12-06)
 import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
 import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile, heroTrapId, heroTrapsLaid, HIRED_WIZARD, trapKindFor } from './js/village-traps.js';
@@ -12635,7 +12635,10 @@ function ttInfo() {
   const b = v ? npcBehaviour(MAP_SEED, v, key) : IS_COMPANION && pr ? npcBehaviour(MAP_SEED, { id: `sum:${CREATURE_ID || CHARACTER_ID}`, race: pr }, key) : null;   // null without the catalog's behaviours (it checks)
   const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !def;
   const facts = unitFacts({ seed: MAP_SEED, key, race: pr, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[pr]?.temper || '', creature, gender: def?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
-  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || look.race, role: def?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look.unit, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !def?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '' }), race, b, v };
+  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || look.race, role: def?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look.unit, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !def?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '',
+    // how I sound by the GameModels voice behaviour (2026-12-08: race model + personality + temper, JsonLogic) — evaluated
+    // here once and published in voice_who_json, so a listener on another GameModels pin still hears the same voice
+    shade: voiceShade(GAMEMODELS?.behaviours?.voice, { race: b?.race || raceModel(pr), persona: b?.persona || null, temper: facts.temper }) }), race, b, v };
   return ttInfoCache;
 }
 // My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
@@ -13012,7 +13015,8 @@ function ttsVoiceFor(id, lang = '') {
   let who = null;
   try { who = p?.voice_who_json ? JSON.parse(p.voice_who_json) : null; } catch {}
   const look = unitTypeOf(p?.resources_id, p?.character_id, p?.creature_id);   // a hero publishes no who: its look still says what it is (a Troll)
-  const vo = voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: look.race, unit: look.unit }, lang || undefined);
+  const vo = voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: look.race, unit: look.unit,
+    shade: voiceShade(GAMEMODELS?.behaviours?.voice, { race: raceModel(look.race) }) }, lang || undefined);   // its race model's voice (GameModels), no temper of its own
   // my own hero speaks too (user 2026-12-07: "my character also has a race and unit type"), louder than the others
   return id === PEER_ID_STRING && IS_HUMAN && !IS_COMPANION ? { ...vo, volume: Math.min(40, (vo.volume || 0) + 25) } : vo;
 }
@@ -13035,7 +13039,9 @@ async function ttsServe(req, res) {
     if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
     if (u.searchParams.get('prefetch')) { res.writeHead(204, head); res.end(); return; }
     const data = await fs.readFile(file);
-    res.writeHead(200, { ...head, 'content-type': 'audio/mpeg', 'cache-control': 'max-age=86400' }); res.end(data);
+    // no-cache (2026-12-08 "no change, the sounds are still the default ones"): the phone's WebView kept every line's mp3
+    // for a day under the same URL, so a new voice was never heard on a line said before — tts.mjs's disk cache is enough
+    res.writeHead(200, { ...head, 'content-type': 'audio/mpeg', 'cache-control': 'no-cache' }); res.end(data);
   } catch (e) {
     if (!ttsWarned) { ttsWarned = true; console.warn(`[${PEER_LABEL}] tts: ${e.message} — the balloons stay silent`); }
     res.writeHead(204, head); res.end();

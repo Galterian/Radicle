@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { compileAgenda, expandConds, varsOf, CONTEXT_ROOTS, GOALS, questMet } from './agenda.mjs';
+import { compileAgenda, expandConds, varsOf, CONTEXT_ROOTS, GOALS, questMet, voiceShade } from './agenda.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Default checkout locations relative to the Code repo root: a true sibling, or /home/galt/repo_radicle_clone2/chaosD6
@@ -449,18 +449,43 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
         if (!unit(b.honesty) || !unit(b.gullibility) || !unit(b.curiosity)) e(id, 'honesty, gullibility, curiosity: 0..1');
         if (!['calm', 'touchy', 'volatile'].includes(b.temper)) e(id, 'temper: calm|touchy|volatile');
         if (!str(b.speech?.style, 200) || !strs(b.speech?.emoji, 8)) e(id, 'speech: style, emoji');
-      } else e(id, 'kind: race|pattern|personality');
+      } else if (b.kind === 'voice') {   // 2026-12-08: how a unit sounds — the JsonLogic over its race model, personality and temper
+        if (!str(b.summary, 600)) e(id, 'summary');
+        for (const t of ['calm', 'touchy', 'volatile']) {
+          const T = b.temper?.[t];
+          if (!T || !Number.isFinite(T.pitch) || !Number.isFinite(T.rate) || !VOICE_STYLE_IDS.includes(T.style) || !(T.weight > 0)) e(id, `temper.${t}: pitch, rate, style (${VOICE_STYLE_IDS.join('|')}), weight > 0`);
+        }
+        if (!b.logic?.shade || !b.logic?.votes || !b.logic?.accents) e(id, 'logic: shade, votes, accents');
+      } else e(id, 'kind: race|pattern|personality|voice');
+      if (b.voice !== undefined) voiceBlockCheck(id, b, e);
     }
     for (const r of Object.keys(m.race)) {
       if (B.filter(b => b.kind === 'race' && b.race === r).length !== 1) err.push(`behaviours: ${r} needs exactly one race model`);
       if (B.filter(b => b.kind === 'pattern' && b.race === r).length !== 4) err.push(`behaviours: ${r} needs 4 patterns`);
     }
     const P = B.filter(b => b.kind === 'personality').sort((a, b) => a.step - b.step);
+    // the voice rule must give a usable voice for every race × personality × temper (2026-12-08)
+    const V = B.filter(b => b.kind === 'voice');
+    if (V.length > 1) err.push(`behaviours: at most one voice behaviour, found ${V.length}`);
+    if (V.length === 1) for (const r of B.filter(b => b.kind === 'race')) for (const p of P) for (const t of ['calm', 'touchy', 'volatile']) {
+      const sh = voiceShade(V[0], { race: r, persona: p, temper: t });
+      if (!sh || Math.abs(sh.pitch) > 40 || Math.abs(sh.rate) > 40 || !sh.votes.length || sh.votes.some(([st]) => !VOICE_STYLE_IDS.includes(st))) { err.push(`${V[0].id}: ${r.race} × ${p.id} × ${t} gives no usable voice (${JSON.stringify(sh)})`); break; }
+    }
     const anchors = Object.values(m.race).map(r => r.alignment_pct).sort((a, b) => a - b);
     if (P.length !== 16 || P.some((b, i) => b.step !== i + 1)) err.push('behaviours: 16 personalities, steps 1..16 once each');
     else if (anchors.length === 16 && P.some((b, i) => b.alignment_pct !== anchors[i])) err.push(`behaviours: personality alignment_pct must be the race alignments in order (${anchors.join(',')})`);
   }
   return err;
+}
+
+// a race model's / personality's `voice` block (2026-12-08): race { style, pitch, rate, volume, accents[] },
+// personality { styles[], pitch, rate, volume } — the numbers are Hz / % added to the voice (beh_voice_std sums them)
+const VOICE_STYLE_IDS = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'beast', 'plain'];
+function voiceBlockCheck(id, b, e) {
+  const v = b.voice, n = (x) => Number.isFinite(x) && Math.abs(x) <= 30;
+  if (!v || typeof v !== 'object' || !n(v.pitch) || !n(v.rate) || !n(v.volume)) return e(id, 'voice: pitch, rate, volume (numbers within ±30)');
+  if (b.kind === 'race' && (!VOICE_STYLE_IDS.includes(v.style) || !Array.isArray(v.accents) || v.accents.some(a => !/^[a-z]{2}-[A-Z]{2}$/.test(a)))) e(id, 'voice: style, accents [locale]');
+  if (b.kind === 'personality' && (!Array.isArray(v.styles) || v.styles.some(st => !VOICE_STYLE_IDS.includes(st)))) e(id, `voice.styles: of ${VOICE_STYLE_IDS.join('|')}`);
 }
 
 // A City-Heart Relic's `relic` block (2026-12-07) — every problem through e(id, msg).
@@ -557,7 +582,9 @@ export function compileCatalog(m) {
       const B = Object.values(m.behaviour || {}).sort((a, b) => (a.id < b.id ? -1 : 1)), strip = ({ schema, version, kind, ...x }) => x;
       return { races: Object.fromEntries(B.filter(b => b.kind === 'race').map(b => [b.race, strip(b)])),
         patterns: Object.fromEntries(Object.keys(m.race).sort().map(r => [r, B.filter(b => b.kind === 'pattern' && b.race === r).map(strip)])),
-        personas: B.filter(b => b.kind === 'personality').sort((a, b) => a.step - b.step).map(strip) };
+        personas: B.filter(b => b.kind === 'personality').sort((a, b) => a.step - b.step).map(strip),
+        // how a unit sounds (2026-12-08, agenda.mjs voiceShade): the one voice behaviour, its JsonLogic as written
+        ...(B.some(b => b.kind === 'voice') ? { voice: strip(B.find(b => b.kind === 'voice')) } : {}) };
     })(),
   };
 }

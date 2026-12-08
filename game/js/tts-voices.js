@@ -198,10 +198,12 @@ const SMALL = /\b(imp|sprite|pixie|faerie|fairy|gnome|goblin|kobold|halfling|chi
 // a WBC3 race folder ('Dark Elves') → the GameModels race id ('race_dark_elves'); '' for the no-race groups
 export const raceKeyOf = (r) => (r && r !== 'none' ? `race_${String(r).toLowerCase().replace(/[^a-z]+/g, '_')}` : '');
 // race → [pitch Hz, rate %, the English accents it prefers]
+// (2026-12-08 "they all use the same voice": the deep races were −10..−16 Hz on top of a deep style, so a whole daemon
+// village sat at −18..−32 — halved; only the beast body and old age still pull a unit really deep)
 const RACE = {
-  race_barbarians: [-8, 4, ['en-AU', 'en-NZ', 'en-GB']], race_dwarves: [-10, -2, ['en-GB', 'en-IE']], race_dark_dwarves: [-12, -4, ['en-GB', 'en-IE']],
-  race_minotaurs: [-16, -8, ['en-US', 'en-ZA']], race_orcs: [-12, 2, ['en-ZA', 'en-AU']], race_daemons: [-14, -10, ['en-GB']],
-  race_undead: [-12, -14, ['en-GB']], race_plaguelords: [-10, -12, ['en-GB', 'en-IE']], race_ssrathi: [-4, -10, ['en-IN', 'en-GB']],
+  race_barbarians: [-3, 4, ['en-AU', 'en-NZ', 'en-GB']], race_dwarves: [-5, -4, ['en-GB', 'en-IE']], race_dark_dwarves: [-6, -4, ['en-GB', 'en-IE']],
+  race_minotaurs: [-8, -6, ['en-US', 'en-ZA']], race_orcs: [-5, 2, ['en-ZA', 'en-AU']], race_daemons: [-5, -4, ['en-GB']],
+  race_undead: [-6, -10, ['en-GB']], race_plaguelords: [-5, -8, ['en-GB', 'en-IE']], race_ssrathi: [-2, -8, ['en-IN', 'en-GB']],
   race_swarm: [10, 12, ['en-US']], race_fey: [12, 8, ['en-IE', 'en-GB']], race_wood_elves: [5, -4, ['en-IE', 'en-GB']],
   race_high_elves: [4, -6, ['en-GB']], race_dark_elves: [0, -4, ['en-GB']], race_empire: [0, 0, ['en-GB', 'en-US']], race_knights: [-2, -2, ['en-GB']],
 };
@@ -211,7 +213,9 @@ const ROLE = {
   storyteller: [0, -8], wizard: [-1, -8], healer: [2, -6], quest_giver: [0, -4], smith: [-4, -2], builder: [-3, 2], engineer: [-1, 4],
   dragon: [-25, -15], siege: [-10, -10], villager: [0, 0],
 };
-const TEMPER = { calm: [-1, -6], volatile: [2, 10], touchy: [3, 4] };   // GameModels personas[].temper
+// GameModels personas[].temper — heard in the pace (2026-12-08: was −6..+10 %, lost under the style; now the volatile
+// one rushes and rises, the touchy one is clipped and higher, the calm one slow and low)
+const TEMPER = { calm: [-4, -12], volatile: [6, 16], touchy: [8, 6] };
 // [re, pitch Hz, rate %, volume %]
 const TRAIT = [[/cold|grim|stern|dour|menacing|ruthless|sadistic|cruel/, -4, -6, -5], [/cheer|jovial|playful|merry|witty|bubbly/, 4, 5, 0], [/patient|wise|serene|gentle/, 0, -4, 0],
   [/nervous|anxious|eager|restless|greedy/, 2, 6, 0], [/proud|boastful|domineer|arrogant/, -2, -2, 5], [/cunning|sly|sneak|shrewd|scheming|devious|secretive|treacher|disloyal/, -3, -6, -15]];
@@ -244,15 +248,15 @@ export function genderOfName(name, { creature = false } = {}) {   // creature: o
 export const VOICE_STYLES = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'beast', 'plain'];
 // [pitch Hz, rate %, volume %, male voices, female voices] — en-US / en-GB names; another language keeps the prosody
 const STYLE = {
-  angry:  [-14, -4, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural', 'en-GB-ThomasNeural'], ['en-US-MichelleNeural', 'en-GB-SoniaNeural']],
+  angry:  [-4, 8, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural', 'en-GB-ThomasNeural'], ['en-US-MichelleNeural', 'en-GB-SoniaNeural']],
   coward: [12, 16, -12, ['en-US-EricNeural', 'en-US-SteffanNeural'], ['en-GB-LibbyNeural', 'en-US-JennyNeural']],
-  sneaky: [-6, -12, -22, ['en-GB-RyanNeural', 'en-US-EricNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
-  wise:   [-6, -12, 0, ['en-GB-ThomasNeural', 'en-US-RogerNeural'], ['en-GB-SoniaNeural', 'en-IE-EmilyNeural']],
+  sneaky: [-4, -12, -22, ['en-GB-RyanNeural', 'en-US-EricNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
+  wise:   [-2, -10, 0, ['en-GB-ThomasNeural', 'en-US-RogerNeural'], ['en-GB-SoniaNeural', 'en-IE-EmilyNeural']],
   young:  [8, 8, 0, ['en-US-AndrewNeural', 'en-US-BrianNeural'], ['en-US-AvaNeural', 'en-US-EmmaNeural']],
   old:    [-12, -15, -5, ['en-US-RogerNeural', 'en-GB-ThomasNeural'], ['en-GB-SoniaNeural', 'en-US-MichelleNeural']],
-  sexy:   [-4, -12, -8, ['en-US-AndrewNeural', 'en-US-BrianNeural'], ['en-US-AvaNeural', 'en-US-EmmaNeural', 'en-US-AriaNeural']],
+  sexy:   [-2, -10, -8, ['en-US-AndrewNeural', 'en-US-BrianNeural'], ['en-US-AvaNeural', 'en-US-EmmaNeural', 'en-US-AriaNeural']],
   funny:  [12, 12, 5, ['en-US-BrianNeural', 'en-AU-WilliamMultilingualNeural'], ['en-US-JennyNeural', 'en-AU-NatashaNeural', 'en-IE-EmilyNeural']],
-  noble:  [-3, -6, 5, ['en-GB-RyanNeural', 'en-GB-ThomasNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
+  noble:  [0, -3, 5, ['en-GB-RyanNeural', 'en-GB-ThomasNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
   beast:  [-28, -16, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural', 'en-US-RogerNeural', 'en-IE-ConnorNeural', 'en-ZA-LukeNeural'], ['en-US-MichelleNeural']],
   plain:  [0, 0, 0, [], []],
 };
@@ -299,11 +303,15 @@ export function voiceMix(who = {}) {
   if (role === 'dragon' || role === 'siege' || BEAST.test(name) || SIEGE.test(unit)) add('beast', VW.body);
   else if (role === 'creature') add(SMALL.test(name) ? 'funny' : SNEAKY.test(name) ? 'sneaky' : Number(who.life) >= 7 ? 'beast' : 'angry', VW.creature);   // a monster: hostile by nature
   if (VOICE_STYLES.includes(h.style)) add(h.style, VW.from8B);   // the 8B's own choice for this personality
-  for (const [re, st] of ST_TRAIT) if (re.test(traits)) add(st, VW.trait);
+  // who.shade (2026-12-08): the GameModels voice behaviour's votes — the personality's styles, the race's, the temper's —
+  // stand in for the three tables below (kept only for a unit published without one: an older peer, no catalog)
+  const sh = who.shade && Array.isArray(who.shade.votes) ? who.shade : null;
+  if (sh) for (const [st, w] of sh.votes) add(VOICE_STYLES.includes(st) ? st : '', Number(w) || 0);
+  if (!sh) for (const [re, st] of ST_TRAIT) if (re.test(traits)) add(st, VW.trait);
   add((ST_UNIT.find(([re]) => re.test(name)) || [])[1], VW.unit);
   if (SNEAKY.test(name)) add('sneaky', VW.name);
-  const tp = TEMPER_ST[who.persona?.temper]; if (tp) add(tp[0], tp[1] * VW.temper);
-  add(ST_RACE[who.race], VW.race);
+  const tp = !sh && TEMPER_ST[who.persona?.temper]; if (tp) add(tp[0], tp[1] * VW.temper);
+  if (!sh) add(ST_RACE[who.race], VW.race);
   if (h.courage === 'cowardly') add('coward', VW.courage); else if (h.courage === 'cautious') add('coward', VW.cautious);
   if (h.age === 'old') add('old', VW.age); else if (h.age === 'young') add('young', VW.age);
   if (who.gender === 'male' && m.sexy) { add('sneaky', m.sexy); delete m.sexy; }   // the male tempter purrs less, schemes more
@@ -378,13 +386,15 @@ export function voiceFor(who = {}) {
   const mix = voiceMix({ ...who, gender }), style = mix[0].style, S = STYLE[style];
   // the mix's prosody: the weighted mean of its styles' pitch / rate / volume (the leader alone when it stands alone)
   const B = [0, 1, 2].map(i => mix.reduce((s, x) => s + STYLE[x.style][i] * x.w, 0));
-  let pitch = race[0], rate = race[1], volume = 0;
+  const sh = who.shade && Number.isFinite(who.shade.pitch) ? who.shade : null;   // the GameModels voice behaviour (race + personality + temper)
+  const accents = sh && Array.isArray(sh.accents) && sh.accents.length ? sh.accents : race[2];
+  let pitch = sh ? sh.pitch : race[0], rate = sh ? sh.rate : race[1], volume = sh ? Number(sh.volume) || 0 : 0;
   const r = ROLE[role]; if (r) { pitch += r[0]; rate += r[1]; volume += r[2] || 0; }
   if (SNEAKY.test(name)) { pitch -= 3; rate -= 6; volume -= 15; }
-  const t = TEMPER[who.persona?.temper]; if (t) { pitch += t[0]; rate += t[1]; }
+  const t = !sh && TEMPER[who.persona?.temper]; if (t) { pitch += t[0]; rate += t[1]; }
   const traits = (who.persona?.traits || []).join(' ').toLowerCase();
-  for (const [re, p, q, vol] of TRAIT) if (re.test(traits)) { pitch += p; rate += q; volume += vol; }
-  if (beast || Number(who.life) >= 10) { pitch -= 8; rate -= 6; }
+  if (!sh) for (const [re, p, q, vol] of TRAIT) if (re.test(traits)) { pitch += p; rate += q; volume += vol; }
+  if (beast) { pitch -= 12; rate -= 6; }   // (2026-12-08: the beast body alone, no longer every unit of life ≥ 10 — a hero is no Troll)
   if (small) { pitch += 10; rate += 6; }
   if (h.age === 'old') { pitch -= 5; rate -= 10; } else if (h.age === 'young') { pitch += 5; rate += 5; }
   if (Number.isFinite(h.pitch)) pitch += h.pitch;
@@ -392,15 +402,21 @@ export function voiceFor(who = {}) {
   // the style leads; race / role / temper / traits shade it (scaled down so two styles never meet in the middle)
   // (2026-12-07 "now they all sound the same": with every unit styled, style + race + role piled half of them on the
   // −35 Hz / −35 % floor — the style now weighs 0.7 and a soft limit (tanh) keeps them apart near the ends)
-  pitch = B[0] * 0.7 + pitch * 0.8; rate = B[1] * 0.7 + rate * 0.8; volume = B[2] + volume * 0.6;
+  // (2026-12-08 "confirm they differ by unit type, personality, race and temper": a Troll, a Goblin and an Archer of
+  // one daemon all came out −24..−26 Hz — the style weighs 0.6 now and the unit's own shading (race, role, temper,
+  // traits, age) counts in full, so changing any one of them is heard)
+  pitch = B[0] * 0.6 + pitch; rate = B[1] * 0.6 + rate; volume = B[2] + volume * 0.6;
   // (2026-12-07 on the phone, an undead village + monsters: "everyone is using the default voice" — still a third of
   // the units bent onto −33..−35 Hz, where Guy / Christopher / Thomas / Ryan sound alike: the limit is 28 and the
   // seeded spread ±7, so a deep unit lands anywhere from −21 to −35 and its neighbour elsewhere)
   pitch = SOFT(pitch * PITCH_GAIN, 28); rate = SOFT(rate * RATE_GAIN, 28);
-  pitch += roll(key, 'p', 15) - 7; rate += roll(key, 'r', 13) - 6;   // two units with the same personality still differ
+  pitch += roll(key, 'p', 13) - 6; rate += roll(key, 'r', 11) - 5;   // two units with the same personality still differ (±6 / ±5: the personality stays louder than the dice)
   rate += 10;   // everyone a little quicker (user 2026-12-07: a village of old / undead / beasts dragged at −13..−32 %)
   // English: the race's accents first. Other languages: the language's own voices (a native accent beats variety —
   // bg / ja then differ by rate and pitch); a multilingual voice only when the language has none of that gender.
+  // which voice: seeded by the unit AND what it is (2026-12-08: the voice was the unit's key alone, so another unit
+  // type, temper or personality kept the same speaker — now changing any of them may pick another one)
+  const ck = `${key}|${unit}|${who.race || ''}|${who.persona?.temper || ''}|${traits}|${style}`;
   let pool = voicesFor(lang).filter(v => v.gender === gender && (small || h.age === 'young' || !CHILD.has(v.name)));
   if (langBase(lang) === 'en') {
     // The style's own voices are its colour, not the whole palette (user 2026-12-07 "now they all sound the same":
@@ -408,10 +424,10 @@ export function voiceFor(who = {}) {
     // style's voices (a race accent among them first), 3 in 10 the race's accents, the rest any native English
     // voice of that gender — the style still rides on the prosody and the way of speaking. A beast keeps to deep ones.
     const own = (gender === 'female' ? S[4] : S[3]).filter(n => (small || h.age === 'young' || !CHILD.has(n)));
-    const mine = own.filter(n => race[2].some(l => n.startsWith(`${l}-`)));
-    const acc = pool.filter(v => race[2].some(l => v.name.startsWith(`${l}-`)));
+    const mine = own.filter(n => accents.some(l => n.startsWith(`${l}-`)));
+    const acc = pool.filter(v => accents.some(l => v.name.startsWith(`${l}-`)));
     const wide = pool.filter(v => !v.multilingual && /^en-(US|GB|IE|AU|NZ|CA|ZA)-/.test(v.name));
-    const d = roll(key, 'vp', 10), ownP = (mine.length ? mine : own).map(n => ({ name: n, gender }));
+    const d = roll(ck, 'vp', 10), ownP = (mine.length ? mine : own).map(n => ({ name: n, gender }));
     // (2026-12-07 phone: 4 voices still covered 3 in 4 of the units — a beast now takes any native male 6 in 10, the
     // style's voices are 3 in 10 for everyone, the race's accents 4 in 10)
     if (style === 'beast') pool = d < 4 && ownP.length ? ownP : d < 6 && acc.length ? acc : wide.length ? wide : ownP.length ? ownP : pool;
@@ -424,7 +440,7 @@ export function voiceFor(who = {}) {
     if (exact.length) pool = exact; else if (own.length) pool = own;   // Spanish (Spain) sounds Spanish, not Colombian
   }
   if (!pool.length) pool = voicesFor(lang);
-  const v = pool[roll(key, `v:${lang}`, pool.length)];
+  const v = pool[roll(ck, `v:${lang}`, pool.length)];
   return { voice: v.name, rate: clamp(rate, -35, 35), pitch: clamp(pitch, -35, 35), volume: clamp(volume, -25, 10), gender, style,
     also: mix[1]?.w >= 0.25 ? mix[1].style : '', mix: mix.map(x => `${x.style}:${x.w}`).join(',') };
 }

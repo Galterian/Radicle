@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createTranslator, trKey, parseTrRecord, needsTranslation } from '../tts-translate.mjs';
 import { voiceFor, voicesFor, ttsLanguages, normLang, raceKeyOf } from '../js/tts-voices.js';
 import { parseProfile } from '../npc-mind.mjs';
+import { voiceShade } from '../agenda.mjs';
 
 let fails = 0;
 const ok = (label, cond, extra = '') => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${label}${extra ? ` ${extra}` : ''}`); if (!cond) fails++; };
@@ -40,7 +41,7 @@ ok('rate and pitch stay within ±35', [dragon, sprite].every(v => Math.abs(v.rat
 // the unit type (a WBC3 look) counts like the name (user 2026-12-07: "my Troll unit sounds with a beautiful voice")
 const troll = (h) => voiceFor({ key: 'kerstel', lang: 'en-US', race: 'race_orcs', name: 'Kerstel', unit: 'Troll', hint: h });
 ok('a Troll named Kerstel: male beast, even with a female seed or an 8B style', troll({ gender: 'female' }).gender === 'male' && troll({ gender: 'female' }).style === 'beast'
-  && troll({ style: 'sexy' }).style === 'beast' && troll({}).pitch <= -28, JSON.stringify(troll({ gender: 'female' })));
+  && troll({ style: 'sexy' }).style === 'beast' && troll({}).pitch <= -22, JSON.stringify(troll({ gender: 'female' })));
 ok('unit titles: an Ice Maiden is a woman, a Dwarf Lord a man, a Catapult a beast, a Pixie small and high',
   voiceFor({ key: 'm', lang: 'en-US', name: 'Torvald', unit: 'Ice Maiden' }).gender === 'female' && voiceFor({ key: 'l', lang: 'en-US', name: 'Asa', unit: 'Dwarf Lord' }).gender === 'male'
   && voiceFor({ key: 'c', lang: 'en-US', name: 'Old Bess', unit: 'Catapult' }).style === 'beast' && voiceFor({ key: 'p', lang: 'en-US', name: 'Lin', unit: 'Pixie' }).pitch > 0);
@@ -64,6 +65,41 @@ ok('the 8B sneaky makes the Troll quieter than a plain Troll', mixed.volume < lo
 const deep = Array.from({ length: 60 }, (_, i) => voiceFor({ key: `s:m${i}`, lang: 'en-US', role: 'creature', name: 'Ruinous Minotaur', unit: 'Minotaur', race: 'race_minotaurs' }));
 const vn = new Set(deep.map(v => v.voice)), floor = deep.filter(v => v.pitch <= -33).length;
 ok('60 Minotaurs: ≥ 8 voices, at most 1 in 5 on the −33..−35 Hz floor, pitch spread ≥ 10 Hz', vn.size >= 8 && floor <= 12 && Math.max(...deep.map(v => v.pitch)) - Math.min(...deep.map(v => v.pitch)) >= 10, `${vn.size} voices, ${floor} on the floor`);
+// 2026-12-08 "confirm the voices differ by unit type, personality, race and temper": one daemon, one factor changed at a
+// time — each change is heard (another voice, or pitch / rate moved by ≥ 5)
+const valac = { key: 'vil_0_0_r2', lang: 'en-US', name: 'Valac, Archfiend of Brimstonehold', unit: 'Daemon Hero', race: 'race_daemons', role: 'quest_giver',
+  persona: { temper: 'calm', traits: ['ruthless', 'patient', 'domineering', 'cold'] }, hint: { gender: 'male', age: 'grown', courage: 'steady' } };
+const heard = (a, b) => a.voice !== b.voice || Math.abs(a.pitch - b.pitch) >= 5 || Math.abs(a.rate - b.rate) >= 5;
+const v0 = voiceFor(valac), alt = {
+  unit: ['Troll', 'Goblin', 'Ice Maiden'].map(unit => voiceFor({ ...valac, unit })),
+  race: ['race_wood_elves', 'race_dwarves', 'race_fey'].map(race => voiceFor({ ...valac, race })),
+  temper: ['volatile', 'touchy'].map(temper => voiceFor({ ...valac, persona: { ...valac.persona, temper } })),
+  personality: [['cowardly', 'nervous'], ['cheerful', 'playful'], ['charming']].map(traits => voiceFor({ ...valac, persona: { ...valac.persona, traits } })),
+};
+for (const [k, vs] of Object.entries(alt)) ok(`another ${k} is heard (Valac the daemon)`, vs.every(v => heard(v0, v)), vs.map(v => `${v.voice} ${v.pitch}/${v.rate}`).join(' · '));
+// 2026-12-08 (user: "use the JsonLogic from the GameModels behaviour"): the voice shading comes from the GameModels voice
+// behaviour (assets/gamemodels/catalog.json behaviours.voice, agenda.mjs voiceShade) — the same voice as the old tables,
+// and a change in the data is heard
+{
+  const catFile = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'assets', 'gamemodels', 'catalog.json');
+  const cat = fs.existsSync(catFile) ? JSON.parse(fs.readFileSync(catFile, 'utf8')) : null, VB = cat?.behaviours;
+  if (!VB?.voice) ok('the GameModels catalog has the voice behaviour', false, catFile);
+  else {
+    let same = 0, all = 0, bad = '';
+    for (const [race, rm] of Object.entries(VB.races)) for (const p of VB.personas) for (const temper of ['calm', 'touchy', 'volatile']) {
+      const w = { key: `k:${race}:${p.id}`, lang: 'en-US', name: 'Brannoc', unit: 'Swordsman', race, role: 'guard', persona: { temper, traits: p.traits } };
+      const a = voiceFor(w), b = voiceFor({ ...w, shade: voiceShade(VB.voice, { race: rm, persona: p, temper }) });
+      all++; if (JSON.stringify(a) === JSON.stringify(b)) same++; else if (!bad) bad = `${race} × ${p.id} × ${temper}: ${a.voice} ${a.pitch}/${a.rate} vs ${b.voice} ${b.pitch}/${b.rate}`;
+    }
+    ok(`GameModels voice behaviour = the built-in tables (${same}/${all} race × personality × temper)`, same === all, bad);
+    const dm = VB.races.race_daemons, w = { key: 'k:d', lang: 'en-US', name: 'Valac', unit: 'Daemon', race: 'race_daemons', persona: { temper: 'calm', traits: [] } };
+    const base = voiceFor({ ...w, shade: voiceShade(VB.voice, { race: dm, temper: 'calm' }) });
+    const moved = voiceFor({ ...w, shade: voiceShade(VB.voice, { race: { ...dm, voice: { ...dm.voice, pitch: dm.voice.pitch + 12, accents: ['en-IE'] } }, temper: 'calm' }) });
+    ok('a change in the GameModels data is heard (daemon race +12 Hz, Irish)', moved.pitch > base.pitch && /^en-IE-/.test(moved.voice), `${base.voice} ${base.pitch} → ${moved.voice} ${moved.pitch}`);
+    const hot = voiceFor({ ...w, shade: voiceShade(VB.voice, { race: dm, temper: 'volatile' }) });
+    ok('the temper comes from the voice behaviour\'s JsonLogic (calm → volatile: faster, higher)', hot.rate > base.rate && hot.pitch > base.pitch, `${base.pitch}/${base.rate} → ${hot.pitch}/${hot.rate}`);
+  }
+}
 ok('WBC3 race folder → race id', raceKeyOf('Dark Elves') === 'race_dark_elves' && raceKeyOf('none') === '' && raceKeyOf('') === '');
 ok('bg voices: own voices first, then the multilingual ones', voicesFor('bg')[0].name.startsWith('bg-BG-') && voicesFor('bg').some(v => v.multilingual));
 

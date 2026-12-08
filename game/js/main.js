@@ -641,7 +641,9 @@ const speechQ = { busyUntil: 0, items: [], timer: 0 };
 // caches the mp3 (tts.mjs). Fetched when the line is queued, played when it pops up; a failure stays silent.
 // localStorage chaosd6.tts '1' | '0' (default on; the start screen and the 🔊 on the 💬 strip), chaosd6.ttsLang (en-US).
 const ttsOn = () => localStorage.getItem('chaosd6.tts') !== '0';
-const ttsUrl = (id, text, pre = false) => `${PEER_URL.replace(/^ws/, 'http').replace(/\/+$/, '')}/tts?id=${encodeURIComponent(id)}&text=${encodeURIComponent(text)}&lang=${encodeURIComponent(localStorage.getItem('chaosd6.ttsLang') || 'en-US')}${pre ? '&prefetch=1' : ''}`;
+// vr= (2026-12-08): the WebView kept the old voices' mp3s for a day under the plain URL (max-age=86400, now no-cache) —
+// a new URL so a phone updated from such a build never replays them
+const ttsUrl = (id, text, pre = false) => `${PEER_URL.replace(/^ws/, 'http').replace(/\/+$/, '')}/tts?vr=2&id=${encodeURIComponent(id)}&text=${encodeURIComponent(text)}&lang=${encodeURIComponent(localStorage.getItem('chaosd6.ttsLang') || 'en-US')}${pre ? '&prefetch=1' : ''}`;
 let ttsAudio = null;
 const ttsWanted = (id, text) => ttsOn() && !!id && /[A-Za-z0-9]/.test(String(text || ''));
 // another language: the peer answers the translated line in X-Tts-Text — the balloon shows it if it has not popped up yet

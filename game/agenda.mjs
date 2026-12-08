@@ -78,3 +78,18 @@ export function varsOf(logic, out = new Set()) {
 export function questMet(quest, player) {
   try { return !!jsonLogic.apply(quest?.need, { player: { archive: [], ...(player || {}) } }); } catch { return false; }
 }
+
+// ---- voices (2026-12-08, user: "before hardcoding temperament use the JsonLogic from the GameModels behaviour") ----
+// The GameModels voice behaviour (beh_voice_std, kind voice): its `logic` over { race: <race model>, persona: <personality>,
+// temper, std: itself } → { pitch, rate, volume, votes: [[style, weight] …], accents: [locale …] } — js/tts-voices.js
+// voiceFor takes it as who.shade. null when there is no voice behaviour (the voice code then keeps its own tables).
+export function voiceShade(std, { race = null, persona = null, temper = '' } = {}) {
+  if (!std?.logic) return null;
+  const ctx = { race: race || {}, persona: persona || {}, temper: String(temper || ''), std };
+  const run = (l, d) => { try { const x = jsonLogic.apply(l, ctx); return x == null ? d : x; } catch { return d; } };
+  const sh = run(std.logic.shade, []), n = (x) => (Number.isFinite(Number(x)) ? Math.round(Number(x)) : 0);
+  const votes = (Array.isArray(run(std.logic.votes, [])) ? run(std.logic.votes, []) : [])
+    .filter(v => Array.isArray(v) && typeof v[0] === 'string' && v[0] && Number(v[1]) > 0).map(([s, w]) => [s, Number(w)]);
+  const accents = (Array.isArray(run(std.logic.accents, [])) ? run(std.logic.accents, []) : []).filter(a => /^[a-z]{2}-[A-Z]{2}$/.test(a));
+  return { pitch: n(sh[0]), rate: n(sh[1]), volume: n(sh[2]), votes, accents };
+}
