@@ -1291,10 +1291,11 @@ const COMPANION_SEMI_MB = Number(ENV.COMPANION_SEMI_MB ?? 2), COMPANION_OLD_MB =
 const COMPANION_NODE_ARGS = [...(COMPANION_SEMI_MB > 0 ? [`--max-semi-space-size=${COMPANION_SEMI_MB}`] : []), ...(COMPANION_OLD_MB > 0 ? [`--max-old-space-size=${COMPANION_OLD_MB}`] : [])];
 const COMPANION_LIMITS = { ...(COMPANION_SEMI_MB > 0 ? { maxYoungGenerationSizeMb: COMPANION_SEMI_MB * 3 } : {}), ...(COMPANION_OLD_MB > 0 ? { maxOldGenerationSizeMb: COMPANION_OLD_MB } : {}) };
 // T2 team hosts (team-hosts.mjs, user 2026-12-02): every unit I start joins its team's host — one isolate per team
-// (a worker on the phone, a unit-host.mjs process on the desktop) instead of one per unit. On by default on the phone,
-// TEAM_HOSTS=1 on the desktop (0 turns it off anywhere). A host holds up to UNITS_PER_HOST units; its heap gets the
-// companion ceiling plus 96 MB per further unit, and twice the companion young generation (all its units allocate there).
-const TEAM_HOSTS = ENV.TEAM_HOSTS ? ENV.TEAM_HOSTS === '1' : IS_MOBILE;
+// (a worker on the phone, a unit-host.mjs process on the desktop) instead of one per unit. On by default everywhere
+// since 2026-12-09 (user; ~v5 swarms: half the load, 0 divergences), TEAM_HOSTS=0 turns it off. A host holds up to
+// UNITS_PER_HOST units; its heap gets the companion ceiling plus 96 MB per further unit, and twice the companion young
+// generation (all its units allocate there).
+const TEAM_HOSTS = ENV.TEAM_HOSTS ? ENV.TEAM_HOSTS === '1' : true;
 const UNITS_PER_HOST = Math.max(1, Number(ENV.UNITS_PER_HOST || UNITS_PER_HOST_DEFAULT));
 const HOST_SEMI_MB = COMPANION_SEMI_MB > 0 ? COMPANION_SEMI_MB * 2 : 0, HOST_OLD_MB = COMPANION_OLD_MB > 0 ? COMPANION_OLD_MB + 96 * (UNITS_PER_HOST - 1) : 0;
 // A worker's "UI socket on ws://…" / "peer listening on" line would match the phone plugin's node_ready regex and
