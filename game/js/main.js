@@ -651,9 +651,56 @@ function ttsPrefetch(id, text, item = null) {
   if (!ttsWanted(id, text)) return;
   fetch(ttsUrl(id, text, true)).then(r => { const t = r.headers.get('X-Tts-Text'); if (t && item && speechQ.items.includes(item)) item.text = decodeURIComponent(t); }).catch(() => {});
 }
+// A unit's sound effects (user 2026-12-08: "make some voices flickering …"): the peer sends them in X-Tts-Fx (js/
+// tts-voices.js voiceFxOf: trem [Hz, depth] a flicker, vib [Hz, cents] a quaver, drive a growl, muffle Hz a low-pass,
+// echo [s, feedback]) and they play through Web Audio here. Until the audio context runs (it needs a first tap) a line
+// plays plain, never silent.
+let ttsCtx = null, ttsStop = null, ttsSeq = 0;
+const ttsCtxGet = () => { try { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null; ttsCtx ||= new AC(); if (ttsCtx.state !== 'running') ttsCtx.resume?.().catch(() => {}); return ttsCtx; } catch { return null; } };
+addEventListener('pointerdown', () => { if (ttsOn()) ttsCtxGet(); }, { once: true, capture: true });
+function ttsFxChain(audio, fx) {
+  const c = ttsCtxGet();
+  if (!c || c.state !== 'running') return null;
+  const src = c.createMediaElementSource(audio), oscs = [], out = c.createGain();
+  let node = src;
+  const lfo = (hz, amount, param) => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = hz; g.gain.value = amount; o.connect(g); g.connect(param); o.start(); oscs.push(o); };
+  if (fx.vib) {   // a quaver: a delay line swung by a slow oscillator bends the pitch up and down
+    const d = c.createDelay(0.1); d.delayTime.value = 0.015;
+    lfo(fx.vib[0], Math.min(0.012, (Math.pow(2, fx.vib[1] / 1200) - 1) / (2 * Math.PI * fx.vib[0])), d.delayTime);
+    node.connect(d); node = d;
+  }
+  if (fx.drive) {   // a growl: soft clipping
+    const ws = c.createWaveShaper(), k = fx.drive * 60, n = 1024, cv = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const x = (i * 2) / n - 1; cv[i] = ((1 + k) * x) / (1 + k * Math.abs(x)); }
+    ws.curve = cv; ws.oversample = '2x';
+    const g = c.createGain(); g.gain.value = 0.5 / (((1 + k) * 0.5) / (1 + k * 0.5));   // a voice peak (0.5) stays where it was: the colour changes, not the loudness
+    node.connect(ws); ws.connect(g); node = g;
+  }
+  if (fx.muffle) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = fx.muffle; node.connect(f); node = f; }
+  if (fx.trem) { const g = c.createGain(); g.gain.value = 1 - fx.trem[1] / 2; lfo(fx.trem[0], fx.trem[1] / 2, g.gain); node.connect(g); node = g; }   // a flicker
+  node.connect(out);
+  if (fx.echo) { const d = c.createDelay(1), fb = c.createGain(); d.delayTime.value = fx.echo[0]; fb.gain.value = fx.echo[1]; node.connect(d); d.connect(fb); fb.connect(d); d.connect(out); out.gain.value = 1 - fx.echo[1] * 0.6; }   // the repeats add up: a little quieter
+  out.connect(c.destination);
+  return () => { for (const o of oscs) { try { o.stop(); } catch {} } try { src.disconnect(); out.disconnect(); } catch {} };
+}
 function ttsSpeak(id, text) {
   if (!ttsWanted(id, text)) return;
-  try { ttsAudio?.pause(); ttsAudio = new Audio(ttsUrl(id, text)); ttsAudio.play().catch(() => {}); } catch {}
+  const my = ++ttsSeq;
+  try { ttsAudio?.pause(); ttsStop?.(); ttsStop = null; } catch {}
+  fetch(ttsUrl(id, text)).then(async (r) => {
+    if (my !== ttsSeq || r.status !== 200) return;
+    let fx = {};
+    try { fx = JSON.parse(decodeURIComponent(r.headers.get('X-Tts-Fx') || '') || '{}') || {}; } catch {}
+    const url = URL.createObjectURL(await r.blob());
+    if (my !== ttsSeq) { URL.revokeObjectURL(url); return; }
+    const a = new Audio(url);
+    ttsAudio = a;
+    let stop = null;
+    if (Object.keys(fx).length) { try { stop = ttsFxChain(a, fx); } catch { stop = null; } }
+    ttsStop = stop;
+    a.onended = () => setTimeout(() => { URL.revokeObjectURL(url); stop?.(); if (ttsStop === stop) ttsStop = null; }, fx.echo ? 900 : 0);   // let the echo ring out
+    a.play().catch(() => {});
+  }).catch(() => {});
 }
 let ttsClickAt = 0;
 function ttsClick(e) {

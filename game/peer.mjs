@@ -92,8 +92,8 @@ import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet, voiceShade } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
-import { npcBehaviour, raceModel } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
-import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, askJson, seeded, parseMind, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, MIND_REACTIONS_MAX, INFO_SYSTEM, infoPrompt, infoSchema, parseInfo, REACT_SYSTEM, reactPrompt, reactSchema, parseReactions, quizId, slotsFree } from './npc-mind.mjs';   // NPC minds (2026-12-06)
+import { npcBehaviour, raceModel, personaCandidates } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
+import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, SOUL_SYSTEM, soulPrompt, soulSchema, parseSoul, askJson, seeded, parseMind, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, MIND_REACTIONS_MAX, INFO_SYSTEM, infoPrompt, infoSchema, parseInfo, REACT_SYSTEM, reactPrompt, reactSchema, parseReactions, quizId, slotsFree } from './npc-mind.mjs';   // NPC minds (2026-12-06)
 import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
 import { trapSites, trapCfg, nextTrap, trapsLeft, armedVillageTraps, isVillageTrapId, villageTrapId, banishTile, heroTrapId, heroTrapsLaid, HIRED_WIZARD, trapKindFor } from './js/village-traps.js';
 import { emptyCharges, parseCharges, chargesJson, chargeBan, usedItem, itemIn, isChasing, parseMoveFrom, hexDist as chHexDist, katanaCrit, stealSlot, stealTarget, stealLands, bannedCodes, legalPick, riskyCodes, safePick, RISK_RANGE, forcedPass, declaredPass, smithStock, monsterLoadout, MONSTER_DEN_ITEMS, MONSTER_WILD_ITEMS, behindHex, pushHex, hopHex, inFrontOf, applyCharges, buyCharge, lootRoll, lootCharge, STEAL_N, CHARGE_SLOT_OF, CHARGE_CATEGORIES, reachBonus, defendStop, parryHeal, giveEpic, epicExtra, EPIC_WORDS, EXTRA_WORDS, stealN, sprintSteps, firstHitBonus } from './charges.mjs';   // phase E: Smith charges (2026-11-29)   // phase D: the wizard's village traps (2026-11-29)
@@ -103,8 +103,8 @@ import { tileInRing, hexWalkableAt } from './join-plan.mjs';
 import { rollDice, placeStatBonusToken, placeBestStatToken, rule24Order, TILE_TOKEN_CHOICE, tokenRetryOwed } from './effects.mjs';
 import { relicUses, relicState, whyNot as relicWhyNot, relicSides, relicOutcomes, relicEditId, relicOf, relicVsOk, relicTokenElem, ridersCsv, ridersOf, limitsCsv, limitsOf, useOf as relicUseOf, limitSwap, killerOf as relicKillerOf } from './relics.mjs';   // City-Heart Relics (2026-12-07)
 import { ROLES, ROLE_NAME, ROLE_ASK, ROLE_DOES, FORMATION_NEAR, SCOUT_SIGHT, SCOUT_MAX, SCOUT_TURNS, SCOUT_SKIP_NEAR, MISSION_TOKEN, MISSION_BONUS_TURNS, MISSION_MAX, MISSION_NEAR, roleMix, mixCsv, mixOf, roleLine, unitFacts, voiceWho, voiceOf, missionPick, missionDone, missionText, bestStat, formationSpot, spikerPrey, scoutDir, scoutGoal, reportText, TT_SYSTEM, ttPrompt, ttSchema, parseTT, ttFallback } from './team-talk.mjs';   // team dialogues (2026-12-07)
-import { ttsCached, ttsPrune, speakable } from './tts.mjs';   // edge-tts for the balloons (2026-12-07)
-import { langBase, voiceText, clickLine, raceKeyOf } from './js/tts-voices.js';
+import { ttsCached, ttsCachedArc, ttsPrune, speakable } from './tts.mjs';   // edge-tts for the balloons (2026-12-07)
+import { langBase, voiceText, clickLine, raceKeyOf, voiceFxFor } from './js/tts-voices.js';
 import { parseWbc3Ref, wbc3RefRace } from './js/wbc3.js';   // a look ref → its unit type (the voice)   // b1: the voices of every language
 import { EFFECT_BOT } from './effects.mjs';
 import { effectKind } from './monster-deck.mjs';
@@ -511,7 +511,9 @@ for (const [rel, set] of [['features/feature_table.json', setFeatureCatalog], ['
 // chaosD6-GameModels (2026-11-24): races, village buildings, NPCs, monster agendas, quests — one compiled catalog
 // (tools/gamemodels-build.mjs). Villages change featureAt(): a peer without it diverges from peers that have it.
 const GAMEMODELS = (() => {
-  const tries = gameModelsCatalogTries([path.resolve(__dirname, '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(__dirname, 'assets', 'gamemodels', 'catalog.json'), ...(ENV.CHAOSD6_ASSETS_DIR ? [path.resolve(ENV.CHAOSD6_ASSETS_DIR, 'gamemodels', 'catalog.json')] : [])], ENV);
+  // the catalog shipped next to this code first (2026-12-08: on the phone ../assets is the OCI download, which lags the APK
+  // until the user publishes — the voice behaviour never arrived); on a desktop checkout game/assets/gamemodels does not exist
+  const tries = gameModelsCatalogTries([path.resolve(__dirname, 'assets', 'gamemodels', 'catalog.json'), path.resolve(__dirname, '..', 'assets', 'gamemodels', 'catalog.json'), ...(ENV.CHAOSD6_ASSETS_DIR ? [path.resolve(ENV.CHAOSD6_ASSETS_DIR, 'gamemodels', 'catalog.json')] : [])], ENV);
   const hit = tries.find(f => fsSync.existsSync(f));
   if (!hit) { console.warn(`[catalog] gamemodels/catalog.json NOT FOUND (${tries.join(' | ')}) — no villages on this peer; it will diverge from peers that have them`); return null; }
   const j = testCatalogOverrides(sharedJson(hit), ENV);   // hosted: one frozen parse of the 2 MB catalog per host
@@ -3026,6 +3028,7 @@ function mergePeerState(p, via = 'wire') {
   if (p.shadow_of === PEER_ID_STRING && p.peer_id !== replacesNow && !SHADOW_OF) heroShadowSeen(p);
   if (p.standin_of === PEER_ID_STRING && p.peer_id !== replacesNow && !SHADOW_OF && !STANDIN_OF) standinSeen(p);
   const merged = { ...prev, ...p };
+  if (p.voice_who_json && p.voice_who_json !== prev?.voice_who_json) soulHeard(p.voice_who_json);   // a unit's 8B personality (2026-12-08)
   notePrior(snapPrior, prev, merged);   // Swarm-0559: the statement from before its owner resolved its newest action
   peersPublic.set(p.peer_id, merged);
   if (merged.world_sig) worldSigCheck(p, merged);   // world edits off the envelopes: is my copy the newest?
@@ -11983,6 +11986,73 @@ if (MIND_ON) {
   const next = (ok) => setTimeout(() => mindTick().then(next, () => next(false)), ok ? 5_000 : 60_000 + Math.floor(Math.random() * 30_000)).unref?.();   // a job done → the next soon; else a minute
   setTimeout(() => mindTick().then(next, () => next(false)), 8000 + (stagger ? hash32(`${MAP_SEED}:mindat:${PEER_LABEL}`) % stagger : 0)).unref?.();
 }
+// ---- my own personality (user 2026-12-08: "it needs to know my unit type (a Troll) and its 8B-generated personality",
+// "all the units that may be part of the conversation, except monsters"): a hero, an ally, a summoned unit, a wanderer,
+// a rival party member — anyone with no village mind — asks the 8B ONCE for one of the GameModels personalities, its
+// temper and its voice (npc-mind.mjs soulPrompt). My voice then comes from my unit type, my people and that personality
+// (beh_voice_std), and my voice_who_json carries it, so every device hears the same voice; player devices keep a copy
+// (unit-souls/<dim>/heard) and a unit restarted on another device adopts it instead of asking again.
+// Monsters, siege engines and village NPCs (MIND_ON: they have their 8B profile) do not ask. UNIT_SOUL_8B=0 / =1 forces.
+const SOUL_ON = !MIND_ON && !IS_MONSTER && NPC_DEF?.role !== 'siege' && !SHADOW_OF && ENV.PARLEY_LLM !== '0'
+  && (ENV.UNIT_SOUL_8B === '1' || (ENV.UNIT_SOUL_8B !== '0' && !/^Swarm-/.test(DIM_NAME)));
+const SOUL_HEARD_DIR = path.join(profileDir(), 'unit-souls', mindSafe(DIM_NAME), 'heard');
+const soulFile = () => IS_HUMAN && !IS_COMPANION
+  ? path.join(profileDir(), 'unit-souls', 'heroes', `${mindSafe(`${CHARACTER_ID || 'hero'}_${myLookId() || ''}`)}.json`)   // my hero keeps it from game to game
+  : path.join(profileDir(), 'unit-souls', mindSafe(DIM_NAME), `${mindSafe(MIND_LABEL)}.json`);
+var mySoul = null;   // npc-mind.mjs parseSoul → { persona, temper, voice: { gender, age, style }, about, by } — var: ttInfo reads it early
+let soulWriting = false;
+function soulLoad() {
+  if (!SOUL_ON || mySoul) return;
+  const ids = (GAMEMODELS?.behaviours?.personas || []).map(p => p.id);
+  for (const f of [soulFile(), path.join(SOUL_HEARD_DIR, `${mindSafe(`${MAP_SEED}:${MIND_LABEL}`)}.json`)]) {
+    try {
+      if (!fsSync.existsSync(f)) continue;
+      const s = parseSoul(JSON.parse(fsSync.readFileSync(f, 'utf8')), ids);
+      if (s) { mySoul = s; ttInfoCache = null; console.log(`[${PEER_LABEL}] unit soul: ${s.persona} (${s.temper}) from ${f}`); return; }
+    } catch {}
+  }
+}
+async function soulTick() {
+  soulLoad();
+  if (!SOUL_ON || mySoul) return true;
+  if (soulWriting || !GAMEMODELS || entity.life <= 0) return false;
+  const P = GAMEMODELS.behaviours?.personas || [];
+  if (!P.length) return false;
+  const I = ttInfo(), C = personaCandidates(I.pr).length ? personaCandidates(I.pr) : P, ids = C.map(c => c.id);
+  const cfg = (await parleyLlmConfigs()).find(c => /^8B/.test(c.tag) && (parleyLlmRest.get(c.url) || 0) <= Date.now());
+  if (!cfg || !(await slotsFree(cfg))) return false;   // the 8B is busy (or resting): later
+  soulWriting = true;
+  try {
+    const kind = IS_HUMAN && !IS_COMPANION ? 'a hero led by a player' : IS_COMPANION ? `${CREATURE_ID ? 'a summoned unit' : 'an ally'} that follows a hero`
+      : NPC_DEF?.role ? `a ${NPC_DEF.role} on the roads` : 'a member of a rival heroes\' party';
+    const a = await mind8B({ system: SOUL_SYSTEM, user: soulPrompt({ name: entity.name, unit: I.look?.unit || '', kind, race: raceModel(I.pr), cls: entity.className || '', candidates: C }),
+      schema: soulSchema(ids), name: 'soul', maxTokens: 220 }, 600_000);
+    const s = a && parseSoul(a.json, ids);
+    if (!s) return false;
+    mySoul = s; ttInfoCache = null;
+    try { const f = soulFile(); fsSync.mkdirSync(path.dirname(f), { recursive: true }); fsSync.writeFileSync(f, JSON.stringify(s)); } catch (e) { console.warn(`[${PEER_LABEL}] unit soul: not saved (${e.message})`); }
+    console.log(`[${PEER_LABEL}] unit soul: by ${a.tag} (${a.ms} ms) — ${I.look?.unit || entity.name}: ${s.persona}, ${s.temper}, ${s.voice.gender || '?'}/${s.voice.age || '?'}/${s.voice.style || '?'} — ${s.about}`);
+    publishPublicState().catch(() => {});
+    return true;
+  } finally { soulWriting = false; }
+}
+if (SOUL_ON) {
+  const next = (ok) => { if (!ok) setTimeout(() => soulTick().then(next, () => next(false)), 60_000 + Math.floor(Math.random() * 30_000)).unref?.(); };
+  setTimeout(() => soulTick().then(next, () => next(false)), 10_000 + hash32(`${MAP_SEED}:soulat:${PEER_LABEL}`) % 60_000).unref?.();
+}
+// a player's device keeps the personalities it hears (another device running that unit later adopts the copy)
+const soulHeardSeen = new Set();
+function soulHeard(json) {
+  if (!IS_HUMAN || IS_COMPANION) return;
+  try {
+    const w = JSON.parse(json || 'null');
+    if (!w?.soul || !w.key || soulHeardSeen.has(w.key)) return;
+    soulHeardSeen.add(w.key);
+    const f = path.join(SOUL_HEARD_DIR, `${mindSafe(w.key)}.json`);
+    if (fsSync.existsSync(f)) return;
+    fsSync.mkdirSync(SOUL_HEARD_DIR, { recursive: true }); fsSync.writeFileSync(f, JSON.stringify(w.soul));
+  } catch {}
+}
 function answerMindRequest(env) {
   if (!myMind) return;
   emitEnvelope({ type: 'evt_mind', payload: { for_peer: env.actor_peer_id, label: MIND_LABEL, mind: mindPublic(myMind) }, viaBus: true }).catch(() => {});
@@ -12635,10 +12705,19 @@ function ttInfo() {
   const b = v ? npcBehaviour(MAP_SEED, v, key) : IS_COMPANION && pr ? npcBehaviour(MAP_SEED, { id: `sum:${CREATURE_ID || CHARACTER_ID}`, race: pr }, key) : null;   // null without the catalog's behaviours (it checks)
   const g8 = myMind?.profile?.voice?.gender, creature = !!CREATURE_ID && !def;
   const facts = unitFacts({ seed: MAP_SEED, key, race: pr, persona: b?.persona || null, raceTemper: GAMEMODELS?.races?.[pr]?.temper || '', creature, gender: def?.gender || g8 || '', name: entity.name });   // b1: the 8B profile's voice gender, when it has one
-  ttInfoCache = { turn: hg.turn, key, mix, facts, who: voiceWho({ seed: MAP_SEED, key, race: race || look.race, role: def?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look.unit, persona: b?.persona || null, life: entity.lifeMax, facts, from8B: !def?.gender && (g8 === 'male' || g8 === 'female'), style: myMind?.profile?.voice?.style || '',
+  // the voice only (2026-12-08): my 8B personality (mySoul) — a GameModels persona, its temper, gender, age, style — when I
+  // have one; the facts the talk and missions use stay as they were
+  const sp = mySoul ? (GAMEMODELS?.behaviours?.personas || []).find(x => x.id === mySoul.persona) || null : null;
+  const vPersona = sp ? { ...sp, temper: mySoul.temper } : b?.persona || null, sv = sp ? mySoul.voice || {} : {};
+  const vFacts = sp ? { ...facts, temper: mySoul.temper, ...(sv.gender ? { gender: sv.gender } : {}), ...(sv.age ? { age_band: sv.age === 'adult' ? 'grown' : sv.age } : {}) } : facts;
+  const v8 = sp && sv.gender ? sv.gender : g8;
+  ttInfoCache = { turn: hg.turn, key, mix, facts, pr, look, who: voiceWho({ seed: MAP_SEED, key, race: race || look.race, role: def?.role || (CREATURE_ID ? 'creature' : ''), name: entity.name, unit: look.unit, persona: vPersona, life: entity.lifeMax, facts: vFacts, from8B: !def?.gender && (v8 === 'male' || v8 === 'female'), style: myMind?.profile?.voice?.style || sv.style || '',
     // how I sound by the GameModels voice behaviour (2026-12-08: race model + personality + temper, JsonLogic) — evaluated
     // here once and published in voice_who_json, so a listener on another GameModels pin still hears the same voice
-    shade: voiceShade(GAMEMODELS?.behaviours?.voice, { race: b?.race || raceModel(pr), persona: b?.persona || null, temper: facts.temper }) }), race, b, v };
+    shade: voiceShade(GAMEMODELS?.behaviours?.voice, { race: b?.race || raceModel(pr), persona: vPersona, temper: vFacts.temper }) }), race, b, v };
+  // how my lines move and sound (2026-12-08, GameModels beh_voice_std styles / units): resolved here, published with the shade
+  try { ttInfoCache.who.vfx = voiceFxFor(GAMEMODELS?.behaviours?.voice || null, ttInfoCache.who); } catch {}
+  if (sp) ttInfoCache.who.soul = mySoul;   // published: a player's device keeps the copy (soulHeard)
   return ttInfoCache;
 }
 // My own mission (one at a time, MISSION_MAX in all): picked once, from my persona, the peoples and lairs round my home.
@@ -12852,7 +12931,8 @@ function ttSnapBuild() {
   // a human's summoned unit (alliance player → IS_HUMAN) is no hero: it still has its own voice — its unit type, race,
   // temper and personality (user 2026-12-07), else every listener seeds a plain one from its look
   if (IS_COMPANION) return { voice_who_json: JSON.stringify(ttInfo().who) };
-  return SHADOW_OF ? {} : ttHeroSnap();
+  // my hero speaks with its own personality once the 8B gave it one (2026-12-08); before that the listeners seed it from my look
+  return SHADOW_OF ? {} : { ...ttHeroSnap(), ...(mySoul ? { voice_who_json: JSON.stringify(ttInfo().who) } : {}) };
 }
 const ttAskedSelf = new Set(), ttDoneSeen = new Map(), ttRepSeen = new Map(), ttWordsMem = new Map(), ttTries = new Map();
 let ttWriting = false, ttWordsWhy = '';
@@ -13011,12 +13091,16 @@ function unitTypeOf(ref, ...ids) {
   return { unit: '', race: '' };
 }
 function ttsVoiceFor(id, lang = '') {
-  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN && !IS_COMPANION ? '' : JSON.stringify(ttInfo().who), name: entity.name, life_max: entity.lifeMax, resources_id: myLookId(), character_id: CHARACTER_ID } : peersPublic.get(id);
+  const p = id === PEER_ID_STRING ? { voice_who_json: IS_HUMAN && !IS_COMPANION && !mySoul ? '' : JSON.stringify(ttInfo().who), name: entity.name, life_max: entity.lifeMax, resources_id: myLookId(), character_id: CHARACTER_ID } : peersPublic.get(id);
   let who = null;
   try { who = p?.voice_who_json ? JSON.parse(p.voice_who_json) : null; } catch {}
   const look = unitTypeOf(p?.resources_id, p?.character_id, p?.creature_id);   // a hero publishes no who: its look still says what it is (a Troll)
-  const vo = voiceOf(who && typeof who === 'object' ? who : { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: look.race, unit: look.unit,
-    shade: voiceShade(GAMEMODELS?.behaviours?.voice, { race: raceModel(look.race) }) }, lang || undefined);   // its race model's voice (GameModels), no temper of its own
+  let fb = null;
+  if (!(who && typeof who === 'object')) {   // its race model's voice (GameModels), no temper of its own; its arc / fx from the same data
+    fb = { key: `${MAP_SEED}:${id}`, name: p?.name || '', life: p?.life_max || 0, race: look.race, unit: look.unit, shade: voiceShade(GAMEMODELS?.behaviours?.voice, { race: raceModel(look.race) }) };
+    try { fb.vfx = voiceFxFor(GAMEMODELS?.behaviours?.voice || null, fb); } catch {}
+  }
+  const vo = voiceOf(fb || who, lang || undefined);
   // my own hero speaks too (user 2026-12-07: "my character also has a race and unit type"), louder than the others
   return id === PEER_ID_STRING && IS_HUMAN && !IS_COMPANION ? { ...vo, volume: Math.min(40, (vo.volume || 0) + 25) } : vo;
 }
@@ -13035,7 +13119,10 @@ async function ttsServe(req, res) {
     }
     const vo = ttsVoiceFor(id, lang);
     if (click) { say = clickLine(vo.style, ttsClickN++); head['x-tts-text'] = encodeURIComponent(say); head['access-control-expose-headers'] = 'X-Tts-Text'; }
-    const { file, hit } = await ttsCached(TTS_DIR, voiceText(say, vo.style, say.length, vo.also), vo);   // said in its style (the coward stammers …)
+    // said in its style (the coward stammers …), in the pieces of its arc (2026-12-08: the threat slows and drops at the end)
+    const { file, hit } = await ttsCachedArc(TTS_DIR, voiceText(say, vo.style, say.length, vo.also), vo, vo.arc);
+    // its sound effects (flicker, quaver, growl, muffle, echo) are played by the listening browser (main.js ttsSpeak)
+    if (vo.fx && Object.keys(vo.fx).length) { head['x-tts-fx'] = encodeURIComponent(JSON.stringify(vo.fx)); head['access-control-expose-headers'] = head['access-control-expose-headers'] ? `${head['access-control-expose-headers']}, X-Tts-Fx` : 'X-Tts-Fx'; }
     if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
     if (u.searchParams.get('prefetch')) { res.writeHead(204, head); res.end(); return; }
     const data = await fs.readFile(file);

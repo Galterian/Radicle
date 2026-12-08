@@ -456,6 +456,23 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
           if (!T || !Number.isFinite(T.pitch) || !Number.isFinite(T.rate) || !VOICE_STYLE_IDS.includes(T.style) || !(T.weight > 0)) e(id, `temper.${t}: pitch, rate, style (${VOICE_STYLE_IDS.join('|')}), weight > 0`);
         }
         if (!b.logic?.shade || !b.logic?.votes || !b.logic?.accents) e(id, 'logic: shade, votes, accents');
+        // 2026-12-08: how a line moves (arc) and what it sounds through (fx), per style and per unit type (js/tts-voices.js voiceFxOf)
+        if (b.styles !== undefined) {
+          if (!b.styles || typeof b.styles !== 'object') e(id, 'styles: { <style>: { arc, fx } }');
+          else for (const [st, x] of Object.entries(b.styles)) {
+            if (!VOICE_STYLE_IDS.includes(st)) e(id, `styles.${st}: not a style (${VOICE_STYLE_IDS.join('|')})`);
+            if (!vfxArcOk(x?.arc)) e(id, `styles.${st}.arc: 1–4 rows [share % > 0, rate %, pitch Hz, volume %] within ±40`);
+            if (!vfxFxOk(x?.fx)) e(id, `styles.${st}.fx: of trem [Hz, depth], vib [Hz, cents], drive, muffle Hz, echo [s, feedback]`);
+          }
+        }
+        if (b.units !== undefined) {
+          if (!Array.isArray(b.units)) e(id, 'units: [{ match, fx }]');
+          else b.units.forEach((u, i) => {
+            let okRe = false; try { okRe = !!u?.match && !/\\[pP]\{/.test(u.match) && !!new RegExp(u.match, 'i'); } catch {}
+            if (!okRe) e(id, `units[${i}].match: a regex (no \\p{} — the phone)`);
+            if (!vfxFxOk(u?.fx) || (u?.arc !== undefined && !vfxArcOk(u.arc))) e(id, `units[${i}]: fx (and arc) as in styles`);
+          });
+        }
       } else e(id, 'kind: race|pattern|personality|voice');
       if (b.voice !== undefined) voiceBlockCheck(id, b, e);
     }
@@ -480,7 +497,9 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
 
 // a race model's / personality's `voice` block (2026-12-08): race { style, pitch, rate, volume, accents[] },
 // personality { styles[], pitch, rate, volume } — the numbers are Hz / % added to the voice (beh_voice_std sums them)
-const VOICE_STYLE_IDS = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'beast', 'plain'];
+const VOICE_STYLE_IDS = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'beast', 'dim', 'plain'];   // dim: 2026-12-08
+const vfxArcOk = (a) => Array.isArray(a) && a.length >= 1 && a.length <= 4 && a.every(r => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite) && r[0] > 0 && r.slice(1).every(x => Math.abs(x) <= 40));
+const vfxFxOk = (f) => !!f && typeof f === 'object' && Object.entries(f).every(([k, v]) => (['trem', 'vib', 'echo'].includes(k) ? Array.isArray(v) && v.length === 2 && v.every(Number.isFinite) : ['drive', 'muffle'].includes(k) && Number.isFinite(v) && v >= 0));
 function voiceBlockCheck(id, b, e) {
   const v = b.voice, n = (x) => Number.isFinite(x) && Math.abs(x) <= 30;
   if (!v || typeof v !== 'object' || !n(v.pitch) || !n(v.rate) || !n(v.volume)) return e(id, 'voice: pitch, rate, volume (numbers within ±30)');

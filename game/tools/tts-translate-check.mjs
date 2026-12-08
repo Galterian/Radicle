@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createTranslator, trKey, parseTrRecord, needsTranslation } from '../tts-translate.mjs';
-import { voiceFor, voicesFor, ttsLanguages, normLang, raceKeyOf } from '../js/tts-voices.js';
-import { parseProfile } from '../npc-mind.mjs';
+import { voiceFor, voicesFor, ttsLanguages, normLang, raceKeyOf, voiceText, voiceFxFor, VFX_STD } from '../js/tts-voices.js';
+import { ttsCachedArc, _ttsTest } from '../tts.mjs';
+import { parseProfile, parseSoul, soulPrompt } from '../npc-mind.mjs';
 import { voiceShade } from '../agenda.mjs';
 
 let fails = 0;
@@ -26,6 +27,9 @@ ok('the 8B hint decides the gender', voiceFor({ ...who, lang: 'en-US', hint: { g
 // 2026-12-07 on the phone: Hilda spoke as a man (a seeded hint beat her name)
 ok('the name beats a seeded hint: Hilda is a woman, Khazdun a man', voiceFor({ key: 'h', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Hilda, Wall Crossbow of Deepbarrow', hint: { gender: 'male' } }).gender === 'female'
   && voiceFor({ key: 'k', lang: 'en-US', race: 'race_dwarves', role: 'guard', name: 'Khazdun, Gate Warden of Deepbarrow', hint: { gender: 'female' } }).gender === 'male');
+// 2026-12-08 on the phone: Maud, Castellan of Dawnhelm spoke as a man (her name ends like a man's)
+ok('given names the endings misread: Maud / Isolde / Gwyneth women, Alaric / Percival / Azrael men', ['Maud, Castellan of Dawnhelm', 'Isolde, Builder of Dawnhelm', 'Gwyneth'].every(n => voiceFor({ key: n, lang: 'en-US', role: 'quest_giver', name: n, hint: { gender: 'male' } }).gender === 'female')
+  && ['Alaric, Herald of Dawnhelm', 'Percival', 'Azrael, Gravewarden'].every(n => voiceFor({ key: n, lang: 'en-US', role: 'storyteller', name: n, hint: { gender: 'female' } }).gender === 'male'));
 // 2026-12-07 (user: "a beauty female voice from a Dragon"): a monster / dragon is male and deep unless its name's title says otherwise
 ok('a nameless creature is male whatever the seed; a titled one keeps its title', voiceFor({ key: 'c', lang: 'en-US', role: 'creature', name: 'Rakewalk Gargantuan', hint: { gender: 'female' } }).gender === 'male'
   && voiceFor({ key: 'c', lang: 'en-US', role: 'creature', name: 'Harpy Matron', hint: { gender: 'male' } }).gender === 'female' && voiceFor({ key: 'd', lang: 'en-US', role: 'dragon', name: 'Fire Dragon', hint: { gender: 'female' } }).style === 'beast');
@@ -108,6 +112,64 @@ const base = { greeting: 'Well met 🪓', ask: 'Seen the orcs?', interests: ['a'
 ok('a profile with a voice keeps it', JSON.stringify(parseProfile({ ...base, voice: { gender: 'female', age: 'old' } })?.voice) === '{"gender":"female","age":"old"}');
 ok('a profile without a voice is still valid (old minds)', !!parseProfile(base) && !('voice' in parseProfile(base)));
 ok('a bad voice value is dropped, not the profile', JSON.stringify(parseProfile({ ...base, voice: { gender: 'robot', age: 'old' } })?.voice) === '{"age":"old"}');
+
+// ---- a unit's own 8B personality (2026-12-08: heroes, allies, summoned units, wanderers, rival parties — not monsters)
+{
+  const ids = ['beh_persona_02_gleeful_butcher', 'beh_persona_14_merry_trickster'];
+  const good = parseSoul({ persona: ids[1], temper: 'volatile', gender: 'male', age: 'young', style: 'funny', about: 'A Troll who laughs at <b>everything</b>' }, ids);
+  ok('a unit personality: persona from the offered ones, temper, voice, the line cleaned', good?.persona === ids[1] && good.temper === 'volatile' && good.voice.style === 'funny' && !/[<>]/.test(good.about), JSON.stringify(good));
+  ok('a personality outside the offered ones is refused', parseSoul({ persona: 'beh_persona_01_grave_tyrant', temper: 'calm' }, ids) === null && parseSoul({ persona: ids[0], temper: 'furious' }, ids) === null);
+  ok('the prompt names the unit type, its people and every offered personality',
+    (() => { const t = soulPrompt({ name: 'Kerstel', unit: 'Troll', kind: 'an ally that follows a hero', race: { summary: 'Orcs of the steppe.' }, candidates: ids.map(id => ({ id, name: id, summary: 's', traits: ['t'] })) }); return /a Troll/.test(t) && /Orcs of the steppe/.test(t) && ids.every(id => t.includes(id)); })());
+  const catFile2 = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'assets', 'gamemodels', 'catalog.json');
+  const VB2 = fs.existsSync(catFile2) ? JSON.parse(fs.readFileSync(catFile2, 'utf8')).behaviours : null;
+  if (VB2?.voice) {
+    const troll = (pid, temper, style) => { const P = VB2.personas.find(x => x.id === pid);
+      return voiceFor({ key: 'x:ally1', lang: 'en-US', name: 'Kerstel', unit: 'Troll', race: 'race_orcs', persona: { temper, traits: P.traits }, hint: { gender: 'male', from8B: true, age: 'adult', style },
+        shade: voiceShade(VB2.voice, { race: VB2.races.race_orcs, persona: P, temper }) }); };
+    const jolly = troll('beh_persona_14_merry_trickster', 'volatile', 'funny'), grim = troll('beh_persona_01_grave_tyrant', 'calm', 'angry');
+    ok('the same Troll with two 8B personalities sounds different, and stays a beast', jolly.mix !== grim.mix && (jolly.pitch - grim.pitch >= 5 || jolly.rate - grim.rate >= 5) && /beast/.test(jolly.mix) && /beast/.test(grim.mix),
+      `${jolly.voice} ${jolly.pitch}/${jolly.rate} ${jolly.mix} · ${grim.voice} ${grim.pitch}/${grim.rate} ${grim.mix}`);
+  }
+}
+
+// ---- the line's arc and its sound effects (user 2026-12-08: "only the Hz varies — make some voices flickering, some
+// accents, some sound like a dumb person, some speed talking and slow it down … like a threatening")
+{
+  const at = (w) => voiceFor({ key: `s:${w.name}`, lang: 'en-US', ...w });
+  const wight = at({ name: 'Bane, Wight of Ghastyard', unit: 'Wight', race: 'race_undead', role: 'storyteller' });
+  ok('a Wight flickers, quavers and echoes', !!wight.fx.trem && !!wight.fx.vib && !!wight.fx.echo, JSON.stringify(wight.fx));
+  const golem = at({ name: 'Stone Golem', unit: 'Stone Golem', role: 'creature' });
+  ok('a Golem is muffled and grinds', golem.fx.muffle > 0 && golem.fx.drive > 0, JSON.stringify(golem.fx));
+  const threat = at({ name: 'Azrael', unit: 'Undead Hero', race: 'race_undead', persona: { temper: 'volatile', traits: ['ruthless'] } });
+  ok('a threat slows and drops at the end of the line', threat.style === 'angry' && threat.arc.length === 2 && threat.arc[1][1] < 0 && threat.arc[1][2] < 0, JSON.stringify(threat.arc));
+  const cow = at({ name: 'Yvain, Pedlar', unit: 'Peasant', race: 'race_knights', role: 'trader' });
+  ok('a coward rushes, stumbles and rushes (3 pieces) and shakes', cow.arc.length === 3 && cow.arc[0][1] > 0 && cow.arc[1][1] < 0 && cow.arc[2][1] > 0 && !!cow.fx.trem, JSON.stringify(cow.arc));
+  const dull = at({ name: 'Grub', persona: { traits: ['dull'] } });
+  ok('a dull personality speaks dim: slow, with an "uh" and a repeated word', dull.style === 'dim' && dull.rate < 0 && /^Uh… Me… me /.test(voiceText('Me smash the gate, boss.', 'dim', 0)), `${dull.style} ${dull.rate}% · ${voiceText('Me smash the gate, boss.', 'dim', 0)}`);
+  const pub = voiceFor({ key: 'p', lang: 'en-US', name: 'Kerstel', unit: 'Troll', vfx: { arc: [[50, 0, 0, 0], [50, 9, 9, 0]], fx: { trem: [5, 0.2] } } });
+  ok('a published vfx wins over the local table (a listener on another GameModels pin)', pub.arc[1][1] === 9 && pub.fx.trem?.[0] === 5 && !pub.fx.drive);
+  ok('a bad published vfx is refused, the table answers', voiceFor({ key: 'p', lang: 'en-US', name: 'Kerstel', unit: 'Troll', vfx: { arc: [['x']], fx: {} } }).fx.drive > 0);
+  const many = Array.from({ length: 400 }, (_, i) => voiceFor({ key: `s:acc${i}`, lang: 'en-US', name: `Unit ${i}`, role: 'guard' }).voice.slice(0, 5));
+  ok('all 14 English accents are heard across 400 plain units', new Set(many).size === 14, [...new Set(many)].sort().join(' '));
+  const two = [0, 1].map(i => voiceFxFor(null, { key: `s:wraith${i}`, name: 'Wraith', unit: 'Wraith' }).fx.trem?.[1]);
+  ok('two Wraiths flicker differently (seeded intensity)', two[0] !== two[1], two.join(' vs '));
+  const VB3 = (() => { try { return JSON.parse(fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'assets', 'gamemodels', 'catalog.json'), 'utf8')).behaviours?.voice; } catch { return null; } })();
+  if (VB3) ok('the GameModels styles / units equal the code fallback (VFX_STD)', JSON.stringify(Object.fromEntries(Object.entries(VB3.styles || {}).map(([k, x]) => [k, { arc: x.arc, fx: x.fx }]))) === JSON.stringify(Object.fromEntries(Object.entries(VFX_STD.styles).map(([k, x]) => [k, { arc: x.arc, fx: x.fx }])))
+    && JSON.stringify(VB3.units) === JSON.stringify(VFX_STD.units));
+  // the pieces: a stand-in synth records what each request says and in what prosody
+  const seen = [];
+  _ttsTest({ reset: true, impl: async (t, v) => { seen.push([t, v.rate, v.pitch, v.volume]); return Buffer.from(`[${t}]`); } });
+  const adir = fs.mkdtempSync(path.join(os.tmpdir(), 'tts-arc-'));
+  const r1 = await ttsCachedArc(adir, 'You should not have come here, little one. Turn back now.', { voice: 'en-US-GuyNeural', rate: -5, pitch: -10, volume: 0 }, [[60, 0, 0, 0], [40, -16, -12, 8]]);
+  ok('a line in 2 pieces: 7 + 4 words, the second slower and lower, joined into one file', seen.length === 2 && seen[0][0].split(' ').length === 7 && seen[1][1] === -21 && seen[1][2] === -22 && seen[1][3] === 8
+    && fs.readFileSync(r1.file, 'utf8') === `[${seen[0][0]}][${seen[1][0]}]`, JSON.stringify(seen));
+  const r2 = await ttsCachedArc(adir, 'You should not have come here, little one. Turn back now.', { voice: 'en-US-GuyNeural', rate: -5, pitch: -10, volume: 0 }, [[60, 0, 0, 0], [40, -16, -12, 8]]);
+  ok('the same line again: one cached file, no new request, the pieces not kept', r2.hit && seen.length === 2 && fs.readdirSync(adir).filter(f => f.endsWith('.mp3')).length === 1);
+  await ttsCachedArc(adir, 'Too short here.', { voice: 'en-US-GuyNeural' }, [[50, 0, 0, 0], [50, -10, -10, 0]]);
+  ok('under 5 words: said whole', seen.length === 3 && seen[2][0] === 'Too short here.');
+  _ttsTest({ reset: true });
+}
 
 // ---- translator
 let calls = 0, published = [];

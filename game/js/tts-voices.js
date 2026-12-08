@@ -227,6 +227,10 @@ const SOFT = (x, m) => m * Math.tanh(x / m);   // a soft limit: near ±m it bend
 // A unit's gender from its name (the generator records none; user 2026-12-07: Hilda spoke as a man): a title first, then
 // the given name (the first word before a comma) — fantasy given names ending -a / -ia / -elle / -wen … read female,
 // a hard consonant male; anything else null (the caller seeds it).
+// Given names the endings misread or leave open (user 2026-12-08: "Maud, Castellan of Dawnhelm" spoke as a man) — the
+// GameModels race name lists (races.*.person_names) checked one by one; a name in neither set falls to the endings.
+const GIVEN_F = new Set('maud sigrun lilit mab gwyneth briallen lirien isolde brienne ilse lotte bryony nettle mirael tauriel pasiph sable merethyl xullrae elaine rowena morwen griselda'.split(' '));
+const GIVEN_M = new Set('asa ketil ulf abraxas belial malphas moloch orobas valac borri nori aldric hugo odo alaric cedric lancel percival brontes cretos gorros kharos thoros lugdush azrael bane cael valandil orinel arwel ithriel sabal vhondryl rilros'.split(' '));
 const F_END = /(a|ia|ie|ine|elle|ette|wen|wyn|lyn|ynn|ith|ra|ssa|is|ys|ah)$/i, M_END = /([bdgkmnrtvxz]|ck|th|on|or|ur|us|ar|in|im|ek|ik|ok)$/i;
 export function genderOfName(name, { creature = false } = {}) {   // creature: only a title counts ("Rakewalk Gargantuan" is no given name)
   const n = String(name || '');
@@ -234,6 +238,8 @@ export function genderOfName(name, { creature = false } = {}) {   // creature: o
   if (MALE.test(n)) return 'male';
   const first = (n.split(',')[0].trim().split(/\s+/)[0] || '').replace(/[^A-Za-z'-]/g, '');
   if (creature && !n.includes(',')) return null;
+  if (GIVEN_F.has(first.toLowerCase())) return 'female';
+  if (GIVEN_M.has(first.toLowerCase())) return 'male';
   if (first.length < 3 || /^(the|of|old|young|big|little)$/i.test(first)) return null;
   if (F_END.test(first)) return 'female';
   if (M_END.test(first)) return 'male';
@@ -245,7 +251,7 @@ export function genderOfName(name, { creature = false } = {}) {   // creature: o
 // personality (GameModels persona traits / temper), its courage and age (team-talk.mjs unitFacts), its unit type and
 // name. Each style has its own voices (the free Edge voices take no speaking styles, so the voice itself and the
 // prosody carry it) and a way of saying the text (voiceText: the coward stammers, the sneaky one trails off …).
-export const VOICE_STYLES = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'beast', 'plain'];
+export const VOICE_STYLES = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'beast', 'dim', 'plain'];   // dim: 2026-12-08
 // [pitch Hz, rate %, volume %, male voices, female voices] — en-US / en-GB names; another language keeps the prosody
 const STYLE = {
   angry:  [-4, 8, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural', 'en-GB-ThomasNeural'], ['en-US-MichelleNeural', 'en-GB-SoniaNeural']],
@@ -257,10 +263,12 @@ const STYLE = {
   sexy:   [-2, -10, -8, ['en-US-AndrewNeural', 'en-US-BrianNeural'], ['en-US-AvaNeural', 'en-US-EmmaNeural', 'en-US-AriaNeural']],
   funny:  [12, 12, 5, ['en-US-BrianNeural', 'en-AU-WilliamMultilingualNeural'], ['en-US-JennyNeural', 'en-AU-NatashaNeural', 'en-IE-EmilyNeural']],
   noble:  [0, -3, 5, ['en-GB-RyanNeural', 'en-GB-ThomasNeural'], ['en-GB-SoniaNeural', 'en-US-AriaNeural']],
+  dim:    [-4, -22, 0, ['en-US-EricNeural', 'en-US-SteffanNeural', 'en-AU-WilliamMultilingualNeural'], ['en-US-JennyNeural', 'en-AU-NatashaNeural']],   // slow, flat, a step behind (2026-12-08)
   beast:  [-28, -16, 10, ['en-US-GuyNeural', 'en-US-ChristopherNeural', 'en-US-RogerNeural', 'en-IE-ConnorNeural', 'en-ZA-LukeNeural'], ['en-US-MichelleNeural']],
   plain:  [0, 0, 0, [], []],
 };
 const ST_TRAIT = [   // persona traits → style (GameModels' 16 personas), the first match wins
+  [/\b(dim|dull|simple|slow-witted|stupid|dense|oafish|thick|witless)\b/, 'dim'],
   [/ruthless|domineer|sadistic|hot-headed|cruel|menacing|wrath|brutal|fierce/, 'angry'], [/cowardly|timid|fearful|craven/, 'coward'],
   [/charming|seduct|flirt|alluring|manipulative/, 'sexy'], [/cunning|secretive|shrewd|disloyal|sly|scheming|devious|treacher/, 'sneaky'],
   [/wise|serene|merciful|perceptive/, 'wise'], [/witty|playful|cheer|jovial|merry|fickle|bubbly/, 'funny'],
@@ -271,6 +279,7 @@ const ST_TRAIT = [   // persona traits → style (GameModels' 16 personas), the 
 // type and race heard, not only the Troll): the unit type (its WBC3 unit / title) gives the style, then its race.
 // The first match wins; a persona's traits / temper and the 8B's choice still come first.
 const ST_UNIT = [
+  [/\b(ogre|zombie|cyclops|hill giant|ghoul|troglodyte|brute|oaf|husk)\b/i, 'dim'],   // a step behind (2026-12-08: "some voices sound like a dumb person")
   [/\b(succubus|siren|sylph|ice maiden|dryad|nymph)\b/i, 'sexy'],
   [/\b(goblin|kobold|imp|quasit|pixie|sprite|leprechaun|spriggan|wisp|gnome|halfling|jester)\b/i, 'funny'],
   [/\b(chameleon|naga|snakeman|vampire|iriki|dark archer|dark elf|dark rider|kobold sniper)\b/i, 'sneaky'],
@@ -338,6 +347,9 @@ export function voiceText(text, style, n = 0, also = '') {
     if (style === 'beast' && n % 2 === 0) t = `Hrrr… ${t}`;
   } else if (style === 'wise' || style === 'old') {   // a pause after the first sentence
     t = t.replace(/([.!?])\s+/, '$1 … ');
+  } else if (style === 'dim') {   // a step behind: an "uh", the first word said twice, slow clauses
+    t = t.replace(/^([A-Za-z']+)(\s)/, (m, w, sp) => `${w}… ${w.toLowerCase()}${sp}`).replace(/, /g, '… uh… ');
+    if (n % 2 === 0) t = `Uh… ${t}`;
   } else if (style === 'funny' && n % 3 === 0) t = `Ha! ${t}`;
   if (also && also !== style) {
     const barks = style === 'angry' || style === 'beast';
@@ -347,6 +359,7 @@ export function voiceText(text, style, n = 0, also = '') {
     else if ((also === 'sneaky' || also === 'sexy') && barks) t = t.replace(/!$/, '…');   // a growl that ends in a hiss
     else if (also === 'coward' && style !== 'coward') t = t.replace(/^([A-Za-z])([a-z']*)/, (m, a, b) => `${a}-${a.toLowerCase()}${b}`);
     else if (also === 'funny' && n % 4 === 2) t = `Heh. ${t}`;
+    else if (also === 'dim' && n % 3 === 1) t = `Uh… ${t}`;
     else if ((also === 'wise' || also === 'old') && !barks) t = t.replace(/([.!?])\s+/, '$1 … ');
   }
   return t;
@@ -363,6 +376,7 @@ const CLICK = {
   funny: ['Oh! You startled me. Again.', 'Nice hat. Is it a hat?', 'If you are lost, so am I!', 'Careful, the ground is pointy here.'],
   noble: ['Well met, traveller.', 'State your purpose, and be welcome.', 'Honour guides my hand.', 'We keep the peace here.'],
   beast: ['Grrraaah!', 'Hrrr… fresh meat.', 'Rrrrrh… leave, small one.', 'Grrrr… mine!'],
+  dim: ['Uh… what?', 'Me… me hungry.', 'Huh? Who you?', 'Smash… smash now?'],
   plain: ['Hm?', 'Yes?', 'What do you want?', 'Safe travels.'],
 };
 export const clickLine = (style, n = 0) => { const L = CLICK[style] || CLICK.plain; return L[((n % L.length) + L.length) % L.length]; };
@@ -426,7 +440,7 @@ export function voiceFor(who = {}) {
     const own = (gender === 'female' ? S[4] : S[3]).filter(n => (small || h.age === 'young' || !CHILD.has(n)));
     const mine = own.filter(n => accents.some(l => n.startsWith(`${l}-`)));
     const acc = pool.filter(v => accents.some(l => v.name.startsWith(`${l}-`)));
-    const wide = pool.filter(v => !v.multilingual && /^en-(US|GB|IE|AU|NZ|CA|ZA)-/.test(v.name));
+    const wide = pool.filter(v => (!v.multilingual || /^en-AU-/.test(v.name)) && /^en-(US|GB|IE|AU|NZ|CA|ZA|IN|KE|NG|PH|SG|HK|TZ)-/.test(v.name));   // (Australia's one man is a multilingual voice)   // all 14 English accents (2026-12-08), seeded — never by race
     const d = roll(ck, 'vp', 10), ownP = (mine.length ? mine : own).map(n => ({ name: n, gender }));
     // (2026-12-07 phone: 4 voices still covered 3 in 4 of the units — a beast now takes any native male 6 in 10, the
     // style's voices are 3 in 10 for everyone, the race's accents 4 in 10)
@@ -441,6 +455,82 @@ export function voiceFor(who = {}) {
   }
   if (!pool.length) pool = voicesFor(lang);
   const v = pool[roll(ck, `v:${lang}`, pool.length)];
+  const also = mix[1]?.w >= 0.25 ? mix[1].style : '';
+  // how the line moves and what it sounds through (2026-12-08): the speaker's published vfx, else the fallback table
+  const vfx = vfxOk(who.vfx) || voiceFxOf(null, { style, also, name, key });
   return { voice: v.name, rate: clamp(rate, -35, 35), pitch: clamp(pitch, -35, 35), volume: clamp(volume, -25, 10), gender, style,
-    also: mix[1]?.w >= 0.25 ? mix[1].style : '', mix: mix.map(x => `${x.style}:${x.w}`).join(',') };
+    also, mix: mix.map(x => `${x.style}:${x.w}`).join(','), arc: vfx.arc, fx: vfx.fx };
+}
+
+// ---- the line's arc and its sound effects (user 2026-12-08: "only the Hz varies — make some voices flickering, some
+// accents, some sound like a dumb person, some speed talking and slow it down with variable Hz like a threatening …").
+// The free Edge voice takes ONE prosody per request (tested 2026-12-08: several <prosody>, contour, <break>, <emphasis>
+// all close the socket), so a line is said in pieces: arc = [[share of the words %, rate %, pitch Hz, volume %] …], each
+// piece its own request on top of the voice's prosody (tts.mjs ttsCachedArc), joined into one mp3. fx is played on the
+// listening device (main.js, Web Audio): trem [Hz, depth 0..1] a flicker, vib [Hz, cents] a quaver, drive 0..1 a
+// growl, muffle Hz a low-pass, echo [delay s, feedback 0..1]. The table is GameModels data (beh_voice_std styles /
+// units, user 2026-12-08: "before hardcoding … use the JsonLogic from the GameModels behaviour"); VFX_STD below is
+// only the fallback for a peer without the catalog. The speaking unit resolves it once and publishes it (who.vfx).
+export const VFX_STD = {
+  styles: {
+    angry:  { arc: [[60, 0, 0, 0], [40, -16, -12, 8]], fx: { drive: 0.12 } },          // menacing: the end slows and drops
+    coward: { arc: [[35, 14, 4, 0], [30, -12, 8, -6], [35, 22, 12, 0]], fx: { trem: [7, 0.35] } },   // rushes, stumbles, rushes; it shakes
+    sneaky: { arc: [[55, 0, 0, 0], [45, -18, -8, -16]], fx: {} },                      // trails into a whisper
+    wise:   { arc: [[70, 0, 0, 0], [30, -14, -4, 0]], fx: { echo: [0.12, 0.18] } },
+    young:  { arc: [[50, 0, 0, 0], [50, 12, 6, 0]], fx: {} },                          // speeds up as it gets excited
+    old:    { arc: [[50, 0, 0, 0], [50, -12, -4, -4]], fx: { vib: [5, 28] } },          // a quaver
+    sexy:   { arc: [[60, 0, 0, 0], [40, -16, -6, -8]], fx: {} },
+    funny:  { arc: [[40, 10, 8, 0], [30, -14, -6, 0], [30, 20, 12, 0]], fx: {} },      // up, down, up
+    noble:  { arc: [[100, 0, 0, 0]], fx: {} },
+    beast:  { arc: [[50, 0, 0, 0], [50, -12, -10, 6]], fx: { drive: 0.35, muffle: 2600 } },
+    dim:    { arc: [[50, -6, 0, 0], [50, -18, -3, 0]], fx: {} },                        // slower and slower
+    plain:  { arc: [[100, 0, 0, 0]], fx: {} },
+  },
+  units: [   // by the unit's name / type (regex, case-insensitive, explicit ranges only — the phone has no \p{})
+    { match: 'wraith|ghost|spectre|specter|spirit|banshee|wisp|phantom|wight|shade|apparition|revenant', fx: { trem: [9, 0.45], vib: [6, 35], echo: [0.22, 0.35] } },
+    { match: 'golem|elemental|gargoyle|construct|statue|colossus|treant', fx: { muffle: 1500, drive: 0.25, echo: [0.08, 0.2] } },
+    { match: 'skeleton|lich|liche|zombie|mummy|ghoul|bone', fx: { vib: [4, 22], drive: 0.15 } },
+    { match: 'daemon|demon|balor|balora|devil|fiend|hellbore', fx: { drive: 0.4, echo: [0.15, 0.3] } },
+    { match: 'dragon|wyvern|wyrm|hydra', fx: { drive: 0.3, echo: [0.18, 0.25] } },
+    { match: 'pixie|sprite|faerie|fairy|sylph|nymph', fx: { trem: [11, 0.18], echo: [0.06, 0.15] } },
+  ],
+};
+const r2 = (x) => Math.round(x * 100) / 100;
+function vfxOk(v) {   // a published vfx, checked (a peer's data): arc rows of 4 numbers, fx of known keys
+  if (!v || !Array.isArray(v.arc) || !v.arc.length || v.arc.length > 4 || v.arc.some(a => !Array.isArray(a) || a.length !== 4 || a.some(x => !Number.isFinite(x)))) return null;
+  return { arc: v.arc.map(a => [clamp(a[0], 1, 100), clamp(a[1], -40, 40), clamp(a[2], -40, 40), clamp(a[3], -30, 30)]), fx: fxOk(v.fx) };
+}
+function fxOk(f = {}) {
+  const o = {}, pair = (p, a, b, c, d) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) ? [r2(Math.max(a, Math.min(b, p[0]))), r2(Math.max(c, Math.min(d, p[1])))] : null;
+  if (!f || typeof f !== 'object') return o;
+  const t = pair(f.trem, 1, 20, 0, 0.8); if (t) o.trem = t;
+  const v = pair(f.vib, 1, 12, 0, 80); if (v) o.vib = v;
+  const e = pair(f.echo, 0.03, 0.5, 0, 0.6); if (e) o.echo = e;
+  if (Number.isFinite(f.drive) && f.drive > 0) o.drive = r2(Math.min(0.8, f.drive));
+  if (Number.isFinite(f.muffle) && f.muffle > 0) o.muffle = Math.round(Math.max(400, Math.min(8000, f.muffle)));
+  return o;
+}
+// the arc and fx of a speaker: its style's (the second style adds half its fx), its unit type's on top, all scaled by a
+// seeded intensity 0.7..1.3 (two Wraiths flicker differently). table: the GameModels voice behaviour (styles / units),
+// null → VFX_STD.
+export function voiceFxOf(table, { style = 'plain', also = '', name = '', key = '' } = {}) {
+  const T = table?.styles ? table : VFX_STD;
+  const S = T.styles[style] || T.styles.plain || VFX_STD.styles.plain, A = also && also !== style ? T.styles[also] : null;
+  let arc = Array.isArray(S.arc) && S.arc.length ? S.arc : [[100, 0, 0, 0]];
+  const fx = {};
+  for (const [k, v] of Object.entries(A?.fx || {})) fx[k] = Array.isArray(v) ? [v[0], v[1] / 2] : k === 'muffle' ? v : v / 2;
+  Object.assign(fx, S.fx || {});
+  for (const u of Array.isArray(T.units) ? T.units : []) {
+    let re = null; try { re = new RegExp(`\\b(${String(u.match || '')})`, 'i'); } catch {}
+    if (re && u.match && re.test(name)) { Object.assign(fx, u.fx || {}); if (Array.isArray(u.arc) && u.arc.length) arc = u.arc; }
+  }
+  const k = 0.7 + roll(key || name, 'fx', 7) / 10;
+  for (const [n, v] of Object.entries(fx)) if (n !== 'muffle') fx[n] = Array.isArray(v) ? [v[0], v[1] * k] : v * k;
+  return vfxOk({ arc: arc.map(a => [a[0], a[1] * k, a[2] * k, a[3] * k]), fx }) || { arc: [[100, 0, 0, 0]], fx: {} };
+}
+// what a speaking unit publishes (peer.mjs ttInfo → who.vfx): resolved once from its own who, in English (the arc and
+// fx do not depend on the language)
+export function voiceFxFor(table, who = {}) {
+  const v = voiceFor({ ...who, vfx: null, lang: 'en-US' });
+  return voiceFxOf(table, { style: v.style, also: v.also, name: `${who.name || ''} ${who.unit || ''}`.trim(), key: String(who.key || who.name || '') });
 }

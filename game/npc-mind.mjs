@@ -180,7 +180,7 @@ export function profilePrompt(b, { npc = 'a villager', role = '', team = '' } = 
 }
 export const VOICE_GENDERS = ['male', 'female'], VOICE_AGES = ['young', 'adult', 'old'];
 // the voice's style (js/tts-voices.js VOICE_STYLES, without the unit-type ones beast / plain): the 8B picks it from the personality
-export const VOICE_STYLES = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble'];
+export const VOICE_STYLES = ['angry', 'coward', 'sneaky', 'wise', 'young', 'old', 'sexy', 'funny', 'noble', 'dim'];   // dim: 2026-12-08 (a step behind)
 export const profileSchema = () => ({ type: 'object', additionalProperties: false, required: ['greeting', 'interests', 'goods', 'ask', 'lines', 'voice'], properties: {
   voice: { type: 'object', additionalProperties: false, required: ['gender', 'age', 'style'], properties: { gender: { type: 'string', enum: VOICE_GENDERS }, age: { type: 'string', enum: VOICE_AGES }, style: { type: 'string', enum: VOICE_STYLES } } },
   greeting: { type: 'string', maxLength: 110 }, ask: { type: 'string', maxLength: 100 },
@@ -298,4 +298,32 @@ export async function askJson(cfg, { system, user, schema, name = 'out', maxToke
   } catch (e) {
     return { error: e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'timeout' : (e?.cause?.code || e?.message || 'error'), ms: Date.now() - t0 };
   }
+}
+
+// ---- a unit's own personality (user 2026-12-08: "all the units that may be part of the conversation, except monsters") --
+// A hero, an ally, a summoned unit, a wanderer, a rival party member has no village mind: the 8B gives it one personality
+// ONCE, from its unit type (a Troll), its people and its class — one of the GameModels personalities (so its voice comes
+// from that behaviour's voice block, beh_voice_std), its temper, and how its voice sounds. The unit publishes it in its
+// voice_who_json; every device hears the same voice and keeps a copy (no second 8B call for the same unit).
+export const SOUL_SYSTEM = 'You give the units of a fantasy hex-map game a personality and a voice. Answer with JSON only. Short plain phrases.';
+export const SOUL_TEMPERS = ['calm', 'touchy', 'volatile'];
+// candidates: [{ id, name, summary, traits }] — the GameModels personalities it may take (its people's, else all 16)
+export function soulPrompt({ name = '', unit = '', kind = 'unit', race = null, cls = '', candidates = [] } = {}) {
+  const R = race || {};
+  return [`Unit: ${name || 'unnamed'}${unit ? `, a ${unit}` : ''}${cls ? ` (class ${cls})` : ''} — ${kind}.`,
+    R.summary ? `Its people: ${R.summary} Speech: ${R.speech?.tone || ''}` : 'It belongs to no people of the world.',
+    'Pick the personality that fits this unit best (think of what such a creature or person is like):',
+    ...candidates.map(c => `- ${c.id}: ${c.name} — ${c.summary} (${(c.traits || []).join(', ')})`),
+    `Then its temper (${SOUL_TEMPERS.join(' / ')}), how its voice sounds: gender (${VOICE_GENDERS.join(' / ')}), age (${VOICE_AGES.join(' / ')}),`,
+    `the style that fits it best (${VOICE_STYLES.join(' / ')}), and one line about who it is (under 100 characters).`,
+    'JSON: {"persona": "<id>", "temper": "...", "gender": "...", "age": "...", "style": "...", "about": "..."}'].join('\n');
+}
+export const soulSchema = (ids) => ({ type: 'object', additionalProperties: false, required: ['persona', 'temper', 'gender', 'age', 'style', 'about'], properties: {
+  persona: { type: 'string', enum: ids }, temper: { type: 'string', enum: SOUL_TEMPERS }, gender: { type: 'string', enum: VOICE_GENDERS },
+  age: { type: 'string', enum: VOICE_AGES }, style: { type: 'string', enum: VOICE_STYLES }, about: { type: 'string', maxLength: 120 } } });
+// → { persona, temper, voice: { gender, age, style }, about, by } or null (a persona outside `ids` is refused)
+export function parseSoul(o, ids = []) {
+  if (!o || typeof o !== 'object' || !ids.includes(o.persona) || !SOUL_TEMPERS.includes(o.temper)) return null;
+  const vg = VOICE_GENDERS.includes(o.gender) ? o.gender : null, va = VOICE_AGES.includes(o.age) ? o.age : null, vs = VOICE_STYLES.includes(o.style) ? o.style : null;
+  return { persona: o.persona, temper: o.temper, voice: { ...(vg ? { gender: vg } : {}), ...(va ? { age: va } : {}), ...(vs ? { style: vs } : {}) }, about: cleanText(o.about, 120), by: '8B' };
 }

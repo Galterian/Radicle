@@ -241,6 +241,35 @@ export async function ttsCached(dir, text, voice = {}) {
   })().finally(() => inflight.delete(key)));
   return inflight.get(key);
 }
+// A line said in pieces (user 2026-12-08: "speed talking and slow it down with variable Hz like a threatening"): the
+// free voice takes one prosody per request, so arc = [[share of the words %, rate %, pitch Hz, volume %] …] (js/
+// tts-voices.js voiceFxOf) splits the words, each piece is its own synth on top of the voice's prosody, and the mp3s
+// (one format, frame by frame) are joined into one cached file. One piece, or under 5 words → ttsCached as before.
+const cl = (x, m) => Math.max(-m, Math.min(m, Math.round(Number(x) || 0)));
+export async function ttsCachedArc(dir, text, voice = {}, arc = null) {
+  const words = speakable(text).split(' ').filter(Boolean);
+  const rows = (Array.isArray(arc) ? arc : []).filter(a => Array.isArray(a) && a[0] > 0);
+  if (rows.length < 2 || words.length < 5) return ttsCached(dir, text, voice);
+  const key = ttsKey(text, { ...voice, voice: `${voice.voice || ''}|arc${JSON.stringify(rows)}` }), file = path.join(dir, `${key}.mp3`);
+  if (fs.existsSync(file)) { try { const t = new Date(); fs.utimesSync(file, t, t); } catch {} return { file, hit: true }; }
+  if (!inflight.has(key)) inflight.set(key, (async () => {
+    const total = rows.reduce((s, a) => s + a[0], 0), pieces = [];
+    let at = 0;
+    rows.forEach((a, i) => {
+      const left = words.length - at, after = rows.length - 1 - i;
+      const n = i === rows.length - 1 ? left : Math.max(2, Math.min(left - 2 * after, Math.round((words.length * a[0]) / total)));
+      if (n > 0) { pieces.push([words.slice(at, at + n).join(' '), a]); at += n; }
+    });
+    const parts = await Promise.all(pieces.map(([t, a]) => ttsCached(dir, t, { voice: voice.voice, rate: cl((voice.rate || 0) + a[1], 50), pitch: cl((voice.pitch || 0) + a[2], 50), volume: cl((voice.volume || 0) + a[3], 50) })));
+    const buf = Buffer.concat(parts.map(p => fs.readFileSync(p.file)));
+    for (const p of parts) if (!p.hit) { try { fs.unlinkSync(p.file); } catch {} }   // the pieces are never asked for alone
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, buf); fs.renameSync(tmp, file);
+    prunePolitely(dir);
+    return { file, hit: false };
+  })().finally(() => inflight.delete(key)));
+  return inflight.get(key);
+}
 // Keep the cache under capBytes (b1's measure 2026-12-07: ~30 KB a line → 10 MB ≈ 300 lines): the oldest go first.
 export function ttsPrune(dir, capBytes = 10 * 1024 * 1024) {
   let files;
