@@ -151,7 +151,7 @@ const LM_DISC = (R) => { const o = []; for (let q = -R; q <= R; q++) for (let r 
 const hl = ([q, r]) => Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
 // the same shapes as a village building's (js/villages.js footprintOffsets)
 const LM_FOOT = { 1: [[0, 0]], 3: [[0, 0], [0, -1], [1, -1]], 7: LM_DISC(1), 19: LM_DISC(2) };
-const isV5 = (seed) => String(seed ?? '').endsWith('~v5');
+const isV5 = (seed) => /~v(?:[5-9]|[1-9]\d)$/.test(String(seed ?? ''));   // ~v5 and later marks (~v6: spaced villages, 2026-12-09)
 const _lmCells = new Map();   // `${seed}|cx,cy` → Map("q,r" → { piece, label, anchor, hexes })
 function lmCell(seed, cx, cy) {
   const k = `${seed}|${cx},${cy}`;

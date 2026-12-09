@@ -478,8 +478,22 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
     const hl5 = ([q, r]) => Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
     const DIRS6 = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
     const bad = [];
-    for (const id of Object.keys(cat.villages).sort()) {
-      const t = V.templateOf(id, 4), blk = new Map();
+    // ~v6 (layout 5, 2026-12-09 "space … and the dragon is not hidden"): the same rules, plus a free hex between any two
+    // footprints and no resident starting behind a building's picture (the renderer draws the building over it)
+    const { hexToPixel: h2p, HEX_SIZE: HS, H_SQUASH: HSQ } = await import('../js/hex.js');
+    const pics = (t) => t.layout.map(l => { const b = cat.buildings[l.building] || {}, body = b.sprite_body, px = b.sprite_px; if (!body && !px) return null;
+      const P = V.footprintOffsets(l.footprint).map(o => h2p(l.at[0] + o[0], l.at[1] + o[1])), cx = (Math.min(...P.map(p => p.x)) + Math.max(...P.map(p => p.x))) / 2;
+      const bottom = Math.max(...P.map(p => p.y)) + 2 * HS * HSQ * 0.3, w = body ? body[2] - body[0] : px[0], h = body ? body[3] - body[1] : px[1];
+      return { x0: cx - w * 0.46, x1: cx + w * 0.46, y0: bottom - h, y1: bottom, id: l.building }; }).filter(Boolean);
+    for (const L of [4, 5]) for (const id of Object.keys(cat.villages).sort()) {
+      const t = V.templateOf(id, L), blk = new Map();
+      if (L === 5) {
+        const own = new Map();
+        t.layout.forEach((l, i) => { for (const o of V.footprintOffsets(l.footprint)) own.set(`${l.at[0] + o[0]},${l.at[1] + o[1]}`, i); });
+        for (const [k, i] of own) { const [q, r] = k.split(',').map(Number); for (const d of DIRS6) { const j = own.get(`${q + d[0]},${r + d[1]}`); if (j !== undefined && j !== i) bad.push(`${id} ~v6: ${t.layout[i].building} touches ${t.layout[j].building}`); } }
+        const P = pics(t);
+        for (const rs of t.residents) if (!rs.post || rs.post === 'centre') { const p = h2p(rs.at[0], rs.at[1]), o = P.find(o => p.x > o.x0 && p.x < o.x1 && p.y > o.y0 && p.y < o.y1); if (o) bad.push(`${id} ~v6: ${rs.npc} starts behind ${o.id}`); }
+      }
       for (const l of t.layout) for (const o of V.footprintOffsets(l.footprint)) { const k = `${l.at[0] + o[0]},${l.at[1] + o[1]}`; if (blk.has(k)) bad.push(`${id}: ${l.building} on ${blk.get(k)}`); blk.set(k, l.building); }
       for (const l of t.layout) if (l.footprint !== V.footprintOf(cat.buildings[l.building])) bad.push(`${id}: ${l.building} footprint ${l.footprint}`);
       const R = t.wall?.radius || 0, lim = R ? R - 1 : t.radius + 2;
@@ -492,7 +506,8 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
       if (t.clear_radius > 13) bad.push(`${id}: cleared disc ${t.clear_radius} > 13 (the ~v5 inset)`);
       if (R && t.layout.some(l => V.footprintOffsets(l.footprint).some(o => hl5([l.at[0] + o[0], l.at[1] + o[1]]) > R - 2))) bad.push(`${id}: a building on the wall's inner ring`);
     }
-    assert.deepEqual(bad, [], 'every ~v5 template packs its footprints apart, reachable from the gate, inside the wall');
+    assert.deepEqual(bad, [], 'every ~v5 / ~v6 template packs its footprints apart, reachable from the gate, inside the wall (~v6: spaced, residents in the open)');
+    assert.deepEqual(['s~v5', 's~v6'].map(V.villageLayoutOf), [4, 5], '~v6 seeds use the spaced native layout');
     let min5 = Infinity, sum5 = 0, n5 = 0;
     for (let s = 0; s < 40; s++) {
       const seed = `v5scan${s}~v5`, vs = [];
@@ -513,7 +528,7 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
     assert.equal(V.villageHexAt('grow0~v5', aq + 1, ar)?.part?.q ?? V.villageHexAt('grow0~v5', aq + 1, ar)?.anchor?.q, aq);
     // older layouts are untouched: no footprints there
     assert.ok(V.templateOf('vil_empire', 3).layout.every(l => l.footprint === undefined) && V.templateOf('vil_empire', 1).layout.every(l => l.footprint === undefined), '~v4 and older keep 1-hex buildings');
-    console.log(`~v5: native footprints packed in all ${Object.keys(cat.villages).length} templates, villages ≥ ${min5} apart (mean ${(sum5 / n5).toFixed(1)}), a footprint = one fortress`);
+    console.log(`~v5: native footprints packed in all ${Object.keys(cat.villages).length} templates, villages ≥ ${min5} apart (mean ${(sum5 / n5).toFixed(1)}), a footprint = one fortress; ~v6: spaced, no resident behind a building`);
   }
   // R5 dens
   const seed = 'raidscan0~v2', v = villageOfCell(seed, 0, 0);

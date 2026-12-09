@@ -44,7 +44,8 @@ export function seedForDimension(dimId) {
 // since 2026-12-05 the mark is ~v3 (js/villages.js LAYOUT_V3_MARK): the villages at half the distance
 // since 2026-12-07 ~v4 (LAYOUT_V4_MARK): the walled villages one hex bigger (wall ring 5)
 // since 2026-12-08 ~v5 (LAYOUT_V5_MARK): buildings at native WBC3 size on multi-hex footprints, villages ~40 apart (≥ 26)
-export const seedForNewDimension = (dimId) => `${seedForDimension(dimId)}~v5`;
+// since 2026-12-09 ~v6 (LAYOUT_V6_MARK): the same world, villages with a free hex between buildings, residents never behind a picture
+export const seedForNewDimension = (dimId) => `${seedForDimension(dimId)}~v6`;
 
 export function initialBlock(size = INITIAL_SIZE) {
   return { id: `rect:0,0,${size}x${size}`, kind: 'rect', q: 0, r: 0, w: size, h: size, by: 'genesis' };

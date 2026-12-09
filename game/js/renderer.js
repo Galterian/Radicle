@@ -1320,12 +1320,13 @@ export function createRenderer(canvas, state) {
       }
     }
     // Native-size buildings stand in front of the units behind them: a unit whose foot is above a building's base line
-    // and inside its picture is drawn over again by the building, at 80 % so it still shows through (nobody stands on
-    // a footprint, so a unit overlapping the picture is either in front of the building or behind it).
+    // and inside its picture is drawn over again by the building, at 40 % so the unit shows through (nobody stands on
+    // a footprint, so a unit overlapping the picture is either in front of the building or behind it). 2026-12-09: at
+    // 80 % a village's Dragon (it coils just north of a big building) was invisible — "I did not see the Dragon of Gallbog".
     for (const nd of nativeDrawn) {
       const behind = drawOrder.some(e => { const p = positions.get(e.peerId); return p && p.y < nd.base && p.x > nd.x && p.x < nd.x + nd.dw && p.y > nd.y; });
       if (!behind) continue;
-      ctx.globalAlpha = nd.ruined ? 0.24 : 0.8;
+      ctx.globalAlpha = nd.ruined ? 0.24 : 0.4;
       ctx.drawImage(nd.src, 0, 0, nd.sx, nd.sy, nd.x, nd.y, nd.dw, nd.dh);
       ctx.globalAlpha = 1;
     }

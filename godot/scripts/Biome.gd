@@ -144,7 +144,7 @@ func biome_at(q: int, r: int) -> String:
 		if base == "snow" and ridge > RIDGE_FOOTHILL: return "rock"
 	# --- lakes inside lowlands: shore ring, water, isle ---
 	if s.elev < HIGHLAND and is_walkable(base) and SHORE_OF.has(base):
-		var v5 := seed_hex.ends_with("~v5")
+		var v5 := seed_hex.ends_with("~v5") or seed_hex.ends_with("~v6")   # ~v6 (2026-12-09): the same world, spaced villages
 		if lake > (LAKE_V5_ISLE if v5 else LAKE_ISLE): return base
 		if lake > (LAKE_V5_WATER if v5 else LAKE_WATER): return "water"
 		if lake > (LAKE_V5_SHORE if v5 else LAKE_SHORE): return SHORE_OF[base]

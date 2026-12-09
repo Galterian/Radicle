@@ -54,17 +54,25 @@ function densOfChunk(seed, cq, cr) {
   _chunk.set(k, list);
   return list;
 }
-export function densNear(seed, q, r, radius = 50) {
+// opts.budgetMs (hero knowledge / parley only — never the resolver): scan new chunks for at most that long and return
+// the dens of the chunks known so far (not memoised while partial) — the first cold call (radius 60 ≈ 64 chunks, ~4 s)
+// froze a hero long enough to make its reveal late (swarm-0312 divergence).
+export function densNear(seed, q, r, radius = 50, opts = null) {
   const k = `${seed}|${q},${r}|${radius}`;
   if (_near.has(k)) return _near.get(k);
   const out = [];
   const fl = (x) => Math.floor(x / CH);
-  for (let cq = fl(q - radius); cq <= fl(q + radius); cq++) for (let cr = fl(r - radius); cr <= fl(r + radius); cr++)
+  const until = opts?.budgetMs > 0 ? Date.now() + opts.budgetMs : Infinity;
+  let partial = false;
+  for (let cq = fl(q - radius); cq <= fl(q + radius); cq++) for (let cr = fl(r - radius); cr <= fl(r + radius); cr++) {
+    if (!_chunk.has(`${seed}|${cq},${cr}`) && Date.now() > until) { partial = true; continue; }
     for (const d of densOfChunk(seed, cq, cr)) {
       const dq = d.q - q, dr = d.r - r, dist = Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr));
       if (dist <= radius) out.push({ ...d, dist });
     }
+  }
   out.sort((a, b) => a.dist - b.dist || a.q - b.q || a.r - b.r);
+  if (partial) return out;
   if (_near.size > 64) _near.clear();
   _near.set(k, out);
   return out;

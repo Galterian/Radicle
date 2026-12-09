@@ -36,9 +36,17 @@ export const LAYOUT_V4_MARK = '~v4';
 // GameModels `footprint` (1 | 3 | 7 | 19 hexes, nativeTemplate packs them), villages on a 40-hex grid (≥ 26 apart, ~40 on
 // average). villageLayoutOf → 4. An older dimension keeps its villages.
 export const LAYOUT_V5_MARK = '~v5';
-const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V5_MARK) ? 5 : s.endsWith(LAYOUT_V4_MARK) ? 4 : s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
-// the template version: 1 the catalog's, 2 half size, 3 half size + 1 hex on a walled village, 4 native size (footprints)
-export const villageLayoutOf = (seed) => { const m = layoutMark(seed); return m >= 5 ? 4 : m >= 4 ? 3 : Math.min(2, m); };
+// Layout 6 (user 2026-12-09: "arrange the buildings in a manner that there is space and the dragon is not hidden"): NEW
+// dimensions (seed mark ~v6) — layout 5's native-size villages and map (lakes, landmarks), with a free hex between any
+// two building footprints, and no resident (the Dragon first of all) starting on a hex behind a building's picture.
+// villageLayoutOf → 5. An older dimension keeps its villages.
+export const LAYOUT_V6_MARK = '~v6';
+const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V6_MARK) ? 6 : s.endsWith(LAYOUT_V5_MARK) ? 5 : s.endsWith(LAYOUT_V4_MARK) ? 4 : s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
+// the template version: 1 the catalog's, 2 half size, 3 half size + 1 hex on a walled village, 4 native size (footprints),
+// 5 native size spaced (layout 6)
+export const villageLayoutOf = (seed) => { const m = layoutMark(seed); return m >= 6 ? 5 : m >= 5 ? 4 : m >= 4 ? 3 : Math.min(2, m); };
+// a map with the ~v5 world (more lakes, landmarks): ~v5 and every later mark
+export const isNativeWorldSeed = (seed) => layoutMark(seed) >= 5;
 const GEOM = {
   1: { cell: VILLAGE_CELL, inset: VILLAGE_INSET, apart: MIN_APART, oMin: ORIGIN_MIN, oMax: ORIGIN_MAX },
   2: { cell: 100, inset: 25, apart: 50, oMin: 18, oMax: 28 },
@@ -46,6 +54,7 @@ const GEOM = {
   4: { cell: 50, inset: 12, apart: 25, oMin: 18, oMax: 28 },
   // two villages of neighbouring cells ≥ 2·inset = 26 apart; the cleared disc (≤ 13, gamemodels-check) stays in its cell
   5: { cell: 40, inset: 13, apart: 26, oMin: 24, oMax: 32 },
+  6: { cell: 40, inset: 13, apart: 26, oMin: 24, oMax: 32 },
 };
 export const villageGeometry = (seed) => GEOM[layoutMark(seed)];
 export const TOWER_HP = 4, TOWER_RANGE = 4;   // a wall tower: 4 HP, shoots the nearest enemy of its village within 4 once a turn
@@ -221,14 +230,18 @@ const NATIVE_SPREAD = 2, NATIVE_SEARCH = DISC(16);
 // building placed so far keeps a free hex next to it that the gate reaches (a flood fill), so each can be walked to. The wall ring R = the farthest footprint hex + 2 (ring R − 1 stays free for
 // the wall guards, the patrol and the siege engines), the gate on the same axis at R, towers and engines as in the
 // half-size template; residents keep their posts, the others take the free hex nearest their spread-out spot.
-function nativeTemplate(id, t) {
-  const out = { ...t, layout_version: 4 };
+// spaced (layout 5 = seed ~v6): a free hex between any two footprints, and residents never start behind a picture
+function nativeTemplate(id, t, spaced = false) {
+  const out = { ...t, layout_version: spaced ? 5 : 4 };
   const outpost = isOutpostTemplate(t), walled = !outpost && !!t.wall?.radius && Array.isArray(t.wall.gate);
   const key = (a) => `${a[0]},${a[1]}`, add = (a, b) => [a[0] + b[0], a[1] + b[1]];
   const gateDir = walled ? t.wall.gate.map(Math.sign) : null;
   const onStreet = (h) => !!gateDir && h[0] * gateDir[1] === h[1] * gateDir[0] && h[0] * gateDir[0] + h[1] * gateDir[1] > 0;
   const occ = new Set();   // footprint hexes
-  const fits = (anchor, offs) => offs.every(o => { const h = add(anchor, o); return !occ.has(key(h)) && !onStreet(h); });
+  const fits = (anchor, offs) => offs.every(o => {
+    const h = add(anchor, o);
+    return !occ.has(key(h)) && !onStreet(h) && (!spaced || AXIAL_DIRS.every(d => { const n = add(h, d); return !occ.has(key(n)) || offs.some(p => key(add(anchor, p)) === key(n)); }));
+  });
   const HH = 2 * HEX_SIZE * H_SQUASH, rects = [];
   // the lower part of the picture on screen, a little narrower than the sprite (its edges are shadow and air)
   // With a body box (sprite_body, 2026-12-08: the shadow does not count) the body stands centred on the footprint and
@@ -241,6 +254,16 @@ function nativeTemplate(id, t) {
     return { x0: cx - px[0] * 0.42, x1: cx + px[0] * 0.42, y0: bottom - px[1] * 0.55, y1: bottom };
   };
   const clearOf = (r) => !r || rects.every(o => r.x1 <= o.x0 || o.x1 <= r.x0 || r.y1 <= o.y0 || o.y1 <= r.y0);
+  // the whole picture body on screen (spaced layout): a hex whose unit foot falls inside it, above its base line, is
+  // behind the building — the renderer draws the building over a unit there (renderer.js nativeDrawn)
+  const pictures = [];
+  const pictureOf = (anchor, offs, px, body) => {
+    const r = rectOf(anchor, offs, px, body);
+    if (!r) return null;
+    const h = body ? body[3] - body[1] : px[1];
+    return { x0: r.x0, x1: r.x1, y0: r.y1 - h, y1: r.y1 };
+  };
+  const hiddenAt = (h) => { const p = hexToPixel(h[0], h[1]); return pictures.some(o => p.x > o.x0 && p.x < o.x1 && p.y > o.y0 && p.y < o.y1); };
   const put = (anchor, offs) => { for (const o of offs) occ.add(key(add(anchor, o))); };
   const done = [];   // [anchor, offs] placed
   // every placed building next to a free hex the street reaches, within `lim` of the centre (the wall's inner ring)
@@ -275,6 +298,8 @@ function nativeTemplate(id, t) {
     } else { put(at, offs); done.push([at, offs]); }
     const rc = rectOf(at, offs, e.px, e.body);
     if (rc) rects.push(rc);
+    const pc = spaced ? pictureOf(at, offs, e.px, e.body) : null;
+    if (pc) pictures.push(pc);
     for (const o of offs) reach = Math.max(reach, hexLen(add(at, o)));
     placed[e.i] = { ...e.l, at, footprint: e.fp };
   }
@@ -285,7 +310,8 @@ function nativeTemplate(id, t) {
   if (walled) out.wall = { ...t.wall, radius: R, gate: [gateDir[0] * R, gateDir[1] * R] };
   // residents: the posts at their rings, the others on the free hex nearest their spread-out spot inside the wall
   const taken = new Set(occ), inMax = R ? R - 2 : disc + 1;
-  const freeNear = (want) => NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax) || want;
+  const freeNear = (want) => NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax && !(spaced && hiddenAt(h)))
+    || (spaced && NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax)) || want;
   const R1 = t.wall?.radius || 0;
   out.residents = (t.residents || []).map(rs => {
     const n = hexLen(rs.at);
@@ -337,9 +363,9 @@ function ringOffsets(R) {
 // its native-size form (layout 4).
 export function templateOf(templateId, layout = 1) {
   const t = cat?.villages?.[templateId];
-  if (!t || !(layout === 2 || layout === 3 || layout === 4)) return t || null;
+  if (!t || !(layout === 2 || layout === 3 || layout === 4 || layout === 5)) return t || null;
   let h = _tpl.get(`${layout}|${templateId}`);
-  if (!h) { h = layout === 4 ? nativeTemplate(templateId, t) : halfTemplate(templateId, t, layout - 2); _tpl.set(`${layout}|${templateId}`, h); }
+  if (!h) { h = layout >= 4 ? nativeTemplate(templateId, t, layout === 5) : halfTemplate(templateId, t, layout - 2); _tpl.set(`${layout}|${templateId}`, h); }
   return h;
 }
 export const villageTemplate = (v) => templateOf(v?.template, v?.layout || 1);

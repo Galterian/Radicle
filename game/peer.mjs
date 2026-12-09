@@ -13393,21 +13393,25 @@ function placesOfChunk(cq, cr) {
 function myKnowledge() {
   const me = { q: entity.tile.q, r: entity.tile.r };
   const edits = ledgerEdits(villageLedgerWithMine());
-  const dens = densNear(MAP_SEED, me.q, me.r, 60).filter(d => dimMap?.has(d.q, d.r)).slice(0, 6).map(d => ({ name: d.source || 'den', q: d.q, r: d.r, broken: !!denState(MAP_SEED, d, edits).broken }));
+  // 150 ms of new map scanning per call (the cold first call froze heroes ~4 s, swarm-0312): the lists fill over ticks
+  const until = Date.now() + 150;
+  const dens = densNear(MAP_SEED, me.q, me.r, 60, { budgetMs: 150 }).filter(d => dimMap?.has(d.q, d.r)).slice(0, 6).map(d => ({ name: d.source || 'den', q: d.q, r: d.r, broken: !!denState(MAP_SEED, d, edits).broken }));
   const key = `${me.q},${me.r}|${dimMap?.size?.() ?? 0}`;
   if (placesMemo.key !== key || Date.now() - placesMemo.at > 30_000) {
     // the schools / world items of each 16×16 chunk are found once (placesOfChunk); here only "on my map" and the
     // distance are checked, in the old disc order (q, then r) so `seen` keeps the same first hit (2026-12-09 stall fix)
     const R = 40, list = [], seen = new Set(), cands = [];
+    let partial = false;
     for (let cq = Math.floor((me.q - R) / 16); cq <= Math.floor((me.q + R) / 16); cq++)
       for (let cr = Math.floor((me.r - R) / 16); cr <= Math.floor((me.r + R) / 16); cr++)
-        for (const p of placesOfChunk(cq, cr)) if (_hd(me, p) <= R && dimMap?.has(p.q, p.r)) cands.push(p);
+        { if (!_placesChunk.has(`${cq},${cr}`) && Date.now() > until) { partial = true; continue; }
+          for (const p of placesOfChunk(cq, cr)) if (_hd(me, p) <= R && dimMap?.has(p.q, p.r)) cands.push(p); }
     cands.sort((a, b) => a.q - b.q || a.r - b.r);
     for (const p of cands) {
       if (p.kind === 'school') { if (!seen.has(`s:${p.source}`)) { seen.add(`s:${p.source}`); list.push({ kind: 'school', name: p.source || 'school', q: p.q, r: p.r }); } continue; }
       if (!seen.has(`i:${p.item}`)) { seen.add(`i:${p.item}`); list.push({ kind: 'item', name: p.item, elem: elemName(p.elem), elem_id: p.elem, q: p.q, r: p.r }); }
     }
-    placesMemo = { key, at: Date.now(), list };
+    placesMemo = { key, at: partial ? 0 : Date.now(), list };   // partial → filled further on the next call
   }
   return { me, turn: hg.turn, sightings: [...sightings.values()], dens, places: placesMemo.list, elemName };
 }

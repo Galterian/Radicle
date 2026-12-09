@@ -121,7 +121,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 export function createBiome(seedHex) {
   const heatBias = ((hash32(seedHex + ':heat') % 1000) / 1000 - 0.5) * 0.8;
   const wetBias  = ((hash32(seedHex + ':wet')  % 1000) / 1000 - 0.5) * 0.6;
-  const LK = String(seedHex ?? '').endsWith('~v5') ? LAKE_V5 : { water: LAKE_WATER, shore: LAKE_SHORE, isle: LAKE_ISLE };
+  const LK = /~v(?:[5-9]|[1-9]\d)$/.test(String(seedHex ?? '')) ? LAKE_V5 : { water: LAKE_WATER, shore: LAKE_SHORE, isle: LAKE_ISLE };
 
   function sample(q, r) {
     const qf = q, rf = r;
