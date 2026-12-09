@@ -11901,36 +11901,38 @@ function knowSet(kind, id, rec) {
 // peer id only (a new hero of the profile does not inherit them); an edit I hold already wins unless the saved one is newer.
 let selfRestored = false, selfSavedJson = '';
 // My permanents outlast an exit too (2026-12-09, user: "my permanents (including the Keep/Fortress ones) should be kept
-// when I exit the game until destroyed"): the effect / skill permanents with their card, power, end turn and ∀; the
-// creature a Summoning / Golems / Elementals holds (it enters anew, at full life); my bonus stat tokens (Keep / Fortress,
-// relics, Artifice …) and relic riders. Not kept: my class (it comes back by itself), natural copies, and the permanents
-// that hold ANOTHER unit or a spot of the map — a bound or revived ally, a possession, a Death Ward, a Spirit Link, an
-// Awake lend, a channel, a perm trap.
+// when I exit the game until destroyed" — then "all is kept"): every permanent with its card, power, end turn and ∀; my
+// class's state (colours struck, archived, tapped, its progress); every stat token (Keep / Fortress, relics, Artifice …
+// and the enemies' minus tokens too — an exit sheds nothing); relic riders / limits / sight; locks and afflictions on me;
+// Shields; my Death Wards, Spirit Links, Awake lend, channels and traps; the units my permanents hold. A bound / revived
+// unit stays on the map and stays mine (bound-release.mjs judges nothing while my snapshot is missing, and the state is
+// back before my first snapshot); the creatures that were processes of mine — a Summoning / Golems / Elementals
+// creature, the one my Possess plays — enter anew at full life at my first planning back.
 function keptPermsNow() {
-  const tied = new Set([entity.classId, ...Object.keys(entity.permCopies || {}), ...entity.channels.map(c => c.effect_id), ...Object.values(entity.wardBy || {})].filter(Boolean));
-  const spawned = entity.summons.filter(x => x.mode === 'spawn' && x.perm && x.creature_id);
   const list = [];
   for (const id of entity.permanents) {
-    if (tied.has(id) || String(id).startsWith('class_') || isPossessPerm(id) || isLinkPerm(id) || isAwakePerm(id) || EFFECT_RULES[id]?.trap || EFFECT_RULES[id]?.channel) continue;
-    if (isSummonPerm(id) && !spawned.some(x => x.perm === id)) continue;
-    if (!data.effects[id] && !data.skills[id]) continue;
+    if (id === entity.classId || String(id).startsWith('class_') || (id in (entity.permCopies || {}))) continue;   // the class comes back by itself (its state below); naturals are monsters'
     const card = heldCards.find(c => !c.natural && (c.effect_id === id || c.skill_id === id)) || null;
     list.push({ id, power: entity.permPower[id] ?? null, until: entity.permUntil[id] ?? null, every: entity.everyPerms.has(id) ? 1 : 0, card });
   }
   return {
     list,
-    summons: spawned.filter(x => list.some(p => p.id === x.perm)).map(x => ({ perm: x.perm, creature_id: x.creature_id, name: x.name })),
-    tokens: entity.statTokens.filter(t => t && t.value > 0 && t.stat && t.elem),
-    riders: entity.relicRiders,
+    summons: entity.summons.filter(x => x && x.perm && list.some(p => p.id === x.perm)),
+    possess: entity.possessMode ? { mode: entity.possessMode, possessing: entity.possessing || null } : null,
+    class: entity.classId ? { id: entity.classId, down: entity.classDown || [], archived: !!entity.classArchived, tapped: !!entity.classTapped, progress: entity.classProgress || null } : null,
+    tokens: entity.statTokens, riders: entity.relicRiders, limits: entity.relicLimits, sight: entity.relicSight,
+    locks: entity.lockList, afflictions: entity.afflictions, shields: entity.shieldElems,
+    wards: entity.wards, wardBy: entity.wardBy, links: entity.links, awake: entity.awakeLend, channels: entity.channels, traps: entity.traps,
   };
 }
+let keptRespawn = [];   // the held creatures to bring in again, at my first planning back (restoreKnownSelf)
 function restoreKeptPerms(kp) {
   if (!kp || typeof kp !== 'object' || entity.life <= 0) return 0;
+  const arr = (x) => (Array.isArray(x) ? x.filter(v => v && typeof v === 'object') : []);
   let n = 0;
-  for (const p of Array.isArray(kp.list) ? kp.list : []) {
-    const id = String(p?.id || '');
+  for (const p of arr(kp.list)) {
+    const id = String(p.id || '');
     if (!id || entity.permanents.has(id) || (!data.effects[id] && !data.skills[id])) continue;
-    if (Number.isInteger(p.until) && p.until < hg.turn) continue;
     const same = (c) => c && !c.natural && (data.effects[id] ? c.effect_id === id : c.skill_id === id);
     let card = null;
     for (const pile of [deck, discard]) { const i = pile.findIndex(same); if (i >= 0) { card = pile.splice(i, 1)[0]; break; } }
@@ -11938,24 +11940,60 @@ function restoreKeptPerms(kp) {
     if (card) heldCards.push(card);
     entity.permanents.add(id);
     if (Number.isInteger(p.power)) entity.permPower[id] = p.power;
-    if (Number.isInteger(p.until)) entity.permUntil[id] = p.until;
+    if (Number.isInteger(p.until)) entity.permUntil[id] = p.until;   // (one that ran out while I was away falls at the next turn's end)
     if (p.every) entity.everyPerms.add(id);
     n++;
   }
   if (n) capPermanents();
-  for (const sm of Array.isArray(kp.summons) ? kp.summons : []) {
-    const cre = data.creatures[sm?.creature_id];
-    if (!cre || !entity.permanents.has(sm.perm) || entity.summons.some(x => x.perm === sm.perm)) continue;
-    spawnCompanion(sm.perm, { creature_id: sm.creature_id, name: cre.name, env: { CHARACTER_ID: '', CREATURE_ID: sm.creature_id, ENTITY_NAME: `${cre.name} (${PEER_LABEL}'s)` } })
-      .then(tag => { if (tag) console.log(`[${PEER_LABEL}] restore: ${cre.name} comes back with my ${summonLabel(sm.perm) || sm.perm} as ${tag}`); }).catch(e => console.warn(`[${PEER_LABEL}] restore: ${cre.name} failed (${e.message})`));
+  const held = (perm) => entity.permanents.has(perm);
+  for (const sm of arr(kp.summons)) {
+    if (!held(sm.perm) || entity.summons.some(x => x.perm === sm.perm && x.peer_id === sm.peer_id)) continue;
+    if (sm.mode === 'spawn') { if (data.creatures[sm.creature_id]) keptRespawn.push({ perm: sm.perm, creature_id: sm.creature_id, possessed: isPossessPerm(sm.perm) && kp.possess?.mode === 'possess' }); }
+    else { entity.summons.push(sm); n++; }   // bound / revived: the same unit, still on the map
   }
-  for (const t of Array.isArray(kp.tokens) ? kp.tokens : []) {
-    if (!t || !(t.value > 0) || !t.stat || !t.elem || entity.statTokens.some(x => x.id === t.id || (x.effect_id === t.effect_id && x.stat === t.stat && x.value >= t.value))) continue;
-    entity.statTokens = [...entity.statTokens.filter(x => !(x.effect_id === t.effect_id && x.stat === t.stat)), t];
-    n++;
+  if (kp.possess && possessPermOf(entity.permanents)) { entity.possessMode = kp.possess.mode === 'possess' && keptRespawn.some(x => x.possessed) ? 'possess' : 'phylactery'; n++; }
+  const c = kp.class;
+  if (c && c.id === entity.classId) {
+    entity.classDown = Array.isArray(c.down) ? c.down.map(String) : []; entity.classTapped = !!c.tapped; entity.classProgress = c.progress && typeof c.progress === 'object' ? c.progress : null;
+    if (c.archived) { entity.classArchived = true; entity.permanents.delete(entity.classId); delete entity.permPower[entity.classId]; if (!archive.some(x => x.kind === 'class')) archive.push(classCard()); }
+    if (c.archived || entity.classDown.length || entity.classTapped || entity.classProgress) n++;
   }
-  for (const r of Array.isArray(kp.riders) ? kp.riders : []) if (r?.kind && !entity.relicRiders.some(x => x.kind === r.kind)) { entity.relicRiders.push(r); n++; }
-  return n;
+  const merge = (cur, saved, key = (x) => x.id) => { const have = new Set(cur.map(key)); return [...cur, ...arr(saved).filter(x => !have.has(key(x)))]; };
+  const count = () => entity.statTokens.length + entity.lockList.length + entity.afflictions.length + entity.relicRiders.length + entity.relicLimits.length + entity.shieldElems.length + entity.wards.length + entity.links.length + entity.channels.length + entity.traps.length;
+  const before = count();
+  entity.statTokens = merge(entity.statTokens, kp.tokens);
+  entity.relicRiders = merge(entity.relicRiders, kp.riders, (x) => x.kind);
+  entity.relicLimits = merge(entity.relicLimits, kp.limits, (x) => x.card);
+  if (!entity.relicSight && kp.sight && typeof kp.sight === 'object') { entity.relicSight = kp.sight; n++; }
+  entity.lockList = merge(entity.lockList, kp.locks, (x) => `${x.effect_id}|${x.by}`); syncLost();
+  entity.afflictions = merge(entity.afflictions, kp.afflictions, (x) => `${x.effect_id}|${x.by}`);
+  entity.shieldElems = merge(entity.shieldElems, kp.shields, (x) => x.elem);
+  entity.wards = [...new Set([...entity.wards, ...(Array.isArray(kp.wards) ? kp.wards.filter(w => typeof w === 'string') : [])])];
+  for (const [w, perm] of Object.entries(kp.wardBy && typeof kp.wardBy === 'object' ? kp.wardBy : {})) if (entity.wards.includes(w) && held(perm)) entity.wardBy[w] = perm;
+  entity.wards = entity.wards.filter(w => entity.wardBy[w]);
+  entity.links = merge(entity.links, kp.links, (x) => `${x.from}|${x.stat}`);
+  if (!entity.awakeLend && kp.awake && typeof kp.awake === 'object' && [...entity.permanents].some(isAwakePerm)) { entity.awakeLend = kp.awake; n++; }
+  entity.channels = merge(entity.channels, arr(kp.channels).filter(ch => held(ch.effect_id)), (x) => `${x.effect_id}|${x.startedAction}`);
+  entity.traps = merge(entity.traps, kp.traps);
+  return n + count() - before;
+}
+// Back before my first snapshot (a bound unit or a Death Ward judged on a snapshot without the permanent would be let go).
+let keptAtBoot = 0;
+if (IS_HUMAN && !IS_COMPANION && knowledge.self?.peer_id === PEER_ID_STRING) {
+  try { keptAtBoot = restoreKeptPerms(knowledge.self.perms); } catch (e) { console.warn(`[${PEER_LABEL}] restore: permanents not back (${e.message})`); }
+  if (keptAtBoot) console.log(`[${PEER_LABEL}] restore: ${keptAtBoot} permanent(s) / token(s) / held state back — ${[...entity.permanents].join(', ')} · tokens ${entity.statTokens.map(t => `${t.stat} ${t.value > 0 ? '+' : ''}${t.value}${t.effect_id ? ` (${t.effect_id})` : ''}`).join(', ') || 'none'}${keptRespawn.length ? ` · ${keptRespawn.length} creature(s) to bring back` : ''}`);
+}
+function respawnKept() {
+  for (const k of keptRespawn.splice(0)) {
+    const cre = data.creatures[k.creature_id];
+    if (!cre || !entity.permanents.has(k.perm) || entity.summons.some(x => x.perm === k.perm)) continue;
+    spawnCompanion(k.perm, { creature_id: k.creature_id, name: cre.name, env: { CHARACTER_ID: '', CREATURE_ID: k.creature_id, ENTITY_NAME: `${cre.name} (${PEER_LABEL}'s${k.possessed ? ' possessed' : ''})`, ...(k.possessed ? { POSSESSED_BY: PEER_ID_STRING } : {}) } })
+      .then(tag => {
+        if (!tag) { if (k.possessed) entity.possessMode = 'phylactery'; return; }
+        if (k.possessed) { entity.possessing = { peer_id: `peer:${tag}`, card_id: null, creature_id: k.creature_id, name: cre.name, at: Date.now() }; publishPublicState().catch(() => {}); }
+        console.log(`[${PEER_LABEL}] restore: ${cre.name} comes back with my ${summonLabel(k.perm) || k.perm} as ${tag}`);
+      }).catch(e => console.warn(`[${PEER_LABEL}] restore: ${cre.name} failed (${e.message})`));
+  }
 }
 function restoreKnownSelf() {
   if (!Array.isArray(questLog)) return;   // (module still loading: try again next tick)
@@ -11970,8 +12008,9 @@ function restoreKnownSelf() {
     entity.worldEdits = [...(entity.worldEdits || []).filter(e => !back.some(b => b.id === e.id)), ...back];
     _autosave?.markDirty?.(); publishPublicState().catch(() => {});
   }
-  const kpN = restoreKeptPerms(s.perms);
-  if (kpN) { _autosave?.markDirty?.(); publishPublicState().catch(() => {}); console.log(`[${PEER_LABEL}] restore: ${kpN} permanent(s) / token(s) back — ${[...entity.permanents].join(', ')} · tokens ${entity.statTokens.filter(t => t.value > 0).map(t => `${t.stat} +${t.value}${t.effect_id ? ` (${t.effect_id})` : ''}`).join(', ') || 'none'}`); }
+  const kpN = keptAtBoot + keptRespawn.length; keptAtBoot = 0;   // (the state came back at boot; the creatures enter now)
+  respawnKept();
+  if (kpN) { _autosave?.markDirty?.(); publishPublicState().catch(() => {}); }
   if (ql.length || back.length || kpN) {
     console.log(`[${PEER_LABEL}] restore: ${ql.length} quest(s) back in my log, ${back.length} world edit(s) of mine back (village standing) from ${KNOW_FILE}`);
     broadcastUI(handMsg());
@@ -16043,7 +16082,7 @@ if (_restoredTmj) {
   const mine = (o) => !o?.owner || o.owner === PEER_ID_STRING;
   for (const o of _restoredTmj.obstacles || []) if (mine(o)) entity.obstacles.push({ id: String(o.id || `restored-ob${entity.obstacles.length}`), q: o.q, r: o.r, hp: o.hp, elem: o.elem });
   for (const tk of _restoredTmj.tokens || []) if (!tk.owner || tk.owner === PEER_ID_STRING) entity.tileTokens.push({ id: String(tk.id || `restored-tk${entity.tileTokens.length}`), kind: tk.kind || 'bonus', elem: tk.elem, value: tk.value, q: tk.q, r: tk.r, ...(tk.item ? { item: tk.item } : {}) });
-  for (const tp of _restoredTmj.traps || []) if (!tp.owner || tp.owner === PEER_ID_STRING) entity.traps.push({ id: String(tp.id || `restored-tp${entity.traps.length}`), q: tp.q, r: tp.r, effect_id: tp.effect_id, elements: tp.elements || [], card_id: tp.card_id, power: tp.power, trigger: tp.trigger, mode: tp.mode, holder: tp.holder });
+  for (const tp of _restoredTmj.traps || []) if ((!tp.owner || tp.owner === PEER_ID_STRING) && !entity.traps.some(x => x.id === String(tp.id))) entity.traps.push({ id: String(tp.id || `restored-tp${entity.traps.length}`), q: tp.q, r: tp.r, effect_id: tp.effect_id, elements: tp.elements || [], card_id: tp.card_id, power: tp.power, trigger: tp.trigger, mode: tp.mode, holder: tp.holder });
   console.log(`[${PEER_LABEL}] restore: hydrated ${entity.obstacles.length} obstacles, ${entity.tileTokens.length} tokens, ${entity.traps.length} traps`);
   // World-edit ledger (user ruling 2026-11-18): the dimension's map edits as last saved — mine back into worldEdits,
   // every other author's into my ledger (published at once, so a solo rejoin still sees moved / made buildings).
