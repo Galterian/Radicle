@@ -65,7 +65,7 @@ export function setBuildingSkills(ids, names = null) {
   const nameOf = typeof names === 'function' ? names : (id) => names?.[id];
   for (const id of ids) { const n = nameOf(id); if (typeof n === 'string' && n) SKILL_NAME[id] = n; }
   _buildingSkillsSet = true;
-  _memo.clear(); _fzMemo.clear();
+  clearBuildingBonusMemo();
   return BUILDING_SKILLS;
 }
 export const buildingSkillsSet = () => _buildingSkillsSet;
@@ -275,7 +275,7 @@ export function configureFortress(cfg) {
   if (cfg.per === 'action' || cfg.per === 'turn') FORTRESS.per = cfg.per;
   if (int(cfg.bonus_divisor, 1) !== null) FORTRESS.bonus_divisor = cfg.bonus_divisor;
   if (cfg.bonus === 'sum' || cfg.bonus === 'max') FORTRESS.bonus = cfg.bonus;
-  _memo.clear(); _fzMemo.clear();
+  clearBuildingBonusMemo();
   return FORTRESS;
 }
 // The value (stat) of the fortress on (q, r): stat_min..stat_max, from the hex hash.
@@ -361,6 +361,9 @@ export function exploreTarget(seed, q, r, turn) {
   return { q: q + dq * d + sq * k, r: r + dr * d + sr * k };
 }
 // The catalogue arrived / changed (browser fetch, node injection): forget lookups made without it.
-export function clearBuildingBonusMemo() { _memo.clear(); _fzMemo.clear(); }
+// other memos built on buildingBonusAt (dens.js chunk cache) clear with it: onBuildingBonusClear(fn)
+const _clearHooks = [];
+export const onBuildingBonusClear = (fn) => { _clearHooks.push(fn); };
+export function clearBuildingBonusMemo() { _memo.clear(); _fzMemo.clear(); for (const fn of _clearHooks) fn(); }
 // Catalogue loads and the placed-building overlay (features.js setPlacedBuildings) change what a hex holds.
 onFeaturesChanged(clearBuildingBonusMemo);

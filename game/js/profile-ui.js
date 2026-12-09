@@ -709,6 +709,9 @@ export const WEBAPP_URL = 'https://dimensions-4e9ae.web.app';
 // Rules link then opens THIS node's /rules/ in the same tab (signed in), and the editor's ← Back returns here.
 const webAppUrl = () => `${WEBAPP_URL}/?from=${encodeURIComponent(location.origin)}`;
 function openWebApp() {
+  // phone: framed in the HUD WebView it crashed the renderer (gray screen → start screen, 2026-12-09); the
+  // WebViewHud plugin hands any non-loopback top-level URL to the phone's browser instead
+  if (IS_MOBILE) { location.href = webAppUrl(); return; }
   if (document.getElementById('pp-webapp')) return;
   try { sessionStorage.setItem('rules.backTo', location.pathname + location.search); } catch { /* private mode */ }
   const close = () => { if (history.state?.ppWebapp) history.back(); else ov.remove(); };

@@ -8,7 +8,7 @@
 //              stood on the den hex for one action: `dden:q,r` { q, r, turn, by_raid } — for good: the den spawns
 //              no lurkers and no guardians again, its card says so.
 import { hash32 } from './map.js';
-import { dungeonAt } from './building-bonus.js';
+import { dungeonAt, onBuildingBonusClear } from './building-bonus.js';
 
 export const DEN = /\bden\b|lair|hive|\bnest\b|burrow|warren/i;
 export const DEN_GUARDS_MIN = 2, DEN_GUARDS_MAX = 3;
@@ -40,22 +40,37 @@ export function denState(seed, den, edits) {
   }
   return { broken, fallen, cleared: gs.length > 0 && gs.every(g => fallen.has(g.label)), guardians: gs };
 }
-// Dens within `radius` of (q, r), nearest first (a disc scan; memoised per seed + centre + radius — the map is pure).
-const _near = new Map();
+// Dens within `radius` of (q, r), nearest first (memoised per seed + centre + radius — the map is pure).
+// 2026-12-09: the dens of each 16×16 (q, r) chunk are found once (_chunk) — the old per-centre disc scan re-ran 7–11 k
+// denAt calls every time a unit stepped (the top stall of the ~v5 unit hosts). Same set, same order (sorted below).
+const _near = new Map(), _chunk = new Map(), CH = 16;
+function densOfChunk(seed, cq, cr) {
+  const k = `${seed}|${cq},${cr}`;
+  let list = _chunk.get(k);
+  if (list) return list;
+  list = [];
+  for (let q = cq * CH; q < cq * CH + CH; q++) for (let r = cr * CH; r < cr * CH + CH; r++) { const d = denAt(seed, q, r); if (d) list.push(d); }
+  if (_chunk.size > 20000) _chunk.clear();
+  _chunk.set(k, list);
+  return list;
+}
 export function densNear(seed, q, r, radius = 50) {
   const k = `${seed}|${q},${r}|${radius}`;
   if (_near.has(k)) return _near.get(k);
   const out = [];
-  for (let dq = -radius; dq <= radius; dq++) for (let dr = Math.max(-radius, -dq - radius); dr <= Math.min(radius, -dq + radius); dr++) {
-    const d = denAt(seed, q + dq, r + dr);
-    if (d) out.push({ ...d, dist: Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)) });
-  }
+  const fl = (x) => Math.floor(x / CH);
+  for (let cq = fl(q - radius); cq <= fl(q + radius); cq++) for (let cr = fl(r - radius); cr <= fl(r + radius); cr++)
+    for (const d of densOfChunk(seed, cq, cr)) {
+      const dq = d.q - q, dr = d.r - r, dist = Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr));
+      if (dist <= radius) out.push({ ...d, dist });
+    }
   out.sort((a, b) => a.dist - b.dist || a.q - b.q || a.r - b.r);
   if (_near.size > 64) _near.clear();
   _near.set(k, out);
   return out;
 }
-export const clearDenMemo = () => _near.clear();
+export const clearDenMemo = () => { _near.clear(); _chunk.clear(); };
+onBuildingBonusClear(clearDenMemo);   // a new catalog / building skill / fortress config can change which hexes are dens
 // The card line of a den (browser + peer): who guards it, who fell, broken or not.
 export function denCardText(seed, den, edits, nameOf = () => '') {
   const st = denState(seed, den, edits);

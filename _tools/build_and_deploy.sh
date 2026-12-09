@@ -134,6 +134,12 @@ if (( DO_BUILD )); then
     echo "[deploy] the AAR's peer.mjs differs from game/peer.mjs — not building a stale APK" >&2; exit 1
   fi
   echo "[deploy] nodejs_mobile AAR rebuilt with the staged bundle"
+  # Same trap for the WebView HUD plugin: the APK takes plugins/webview_hud/webview_hud.aar (last built 11-16), so a
+  # WebViewHudPlugin.kt change never shipped (2026-12-09, external-link fix). Rebuild it every build.
+  ( cd godot/android/plugins/webview_hud && ./gradlew --no-daemon assembleRelease -q ) \
+    || { echo "[deploy] building the webview_hud AAR failed — not building" >&2; exit 1; }
+  cp godot/android/plugins/webview_hud/build/outputs/aar/webview_hud-release.aar godot/android/plugins/webview_hud/webview_hud.aar
+  echo "[deploy] webview_hud AAR rebuilt"
 fi
 
 # -- 2. Build -----------------------------------------------------------------

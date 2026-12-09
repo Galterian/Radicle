@@ -17,6 +17,7 @@ package io.chaosd6.webview
 // Signals: page_loaded(url:String), load_error(code:int, description:String)
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.util.Log
 import android.view.ViewGroup
@@ -75,6 +76,21 @@ class WebViewHudPlugin(godot: Godot) : GodotPlugin(godot) {
                     // Report page loads and errors back to GDScript so autoloads
                     // can decide what to show while the peer is still booting.
                     webViewClient = object : WebViewClient() {
+                        // The HUD is the embedded peer's page (127.0.0.1). A top-level jump anywhere else (the web
+                        // app / Radicle Explorer, Play store) opens in the phone's browser: framed over the start
+                        // screen the web app crashed the HUD renderer (SIGTRAP in Compositor, 2026-12-09).
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val u = request?.url ?: return false
+                            if (request.isForMainFrame != true) return false
+                            val host = u.host ?: ""
+                            if ((u.scheme != "http" && u.scheme != "https") || host == "127.0.0.1" || host == "localhost") return false
+                            try {
+                                act.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (e: Exception) {
+                                Log.w(TAG, "no browser for $u: ${e.message}")
+                            }
+                            return true
+                        }
                         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                             emitSignal("page_loaded", loadedUrl ?: "")
                         }

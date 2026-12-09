@@ -83,7 +83,7 @@ import { slimMemberRecord, gunMemberPatch, pickGunMember, gunMergeable, recordBy
 import { orderedMerge, pickClockRef, cohortDeadline, meshZones, resolverPeers, clockFrame, notePrior, resolverBase, pickStartClock, lastKnownClock, saveClockCand } from './merge-order.mjs';   // snapshot ordering + join / phase clock (Swarm-0407)
 import { createKnownMap, initialBlock, discBlock, isBlock, blockTiles, hash32, seedForDimension, DEFAULT_REVEAL_RADIUS, INITIAL_SIZE, featureAt, MONSTER_SIGHT_RADIUS, HERO_SIGHT_RADIUS } from './js/map.js';
 import { stepToward as hexStepToward, neighbours as hexNeighbours } from './js/hex.js';
-import { isLabyrinthWallAt, setFeatureCatalog, featureAt as buildingFeatureAt, isBuildingFeature, placedBuildingsFrom, setPlacedBuildings, catalogSpriteFor, LAB_WALL_PATHS, placedBuildingAt } from './js/features.js';
+import { isLabyrinthWallAt, setFeatureCatalog, featureAt as buildingFeatureAt, isBuildingFeature, placedBuildingsFrom, setPlacedBuildings, catalogSpriteFor, LAB_WALL_PATHS, placedBuildingAt, onFeaturesChanged } from './js/features.js';
 import { setBigFeatureCatalog } from './js/bigfeature.js';
 import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageRep, questsDone, isVillageWallAt, compass, villageAround, testCatalogOverrides, gameModelsCatalogTries, brokenHexes, diplomacyLedger, villageRelation, villageRelations, atWar, pairKey, villageHexAt, WAR_BELOW, DIPLOMACY_STEP, heroAlignment, raceAlignment, alignmentWords, ALIGN_STEP, ALIGN_HOSTILE_GAP, npcHasRole, npcRolesOf, startRelation, START_RELATION_TOP, relationGap, villageResidents, villageRuler, rulerTitle, towerHp, towerTarget, TOWER_RANGE, TOWER_HP } from './js/villages.js';
 import { denAt, denGuardians, denState, denCardText, densNear } from './js/dens.js';   // dens / lairs / hives (R5, 2026-11-29)
@@ -124,7 +124,7 @@ if (SKILL_ENGINE !== 'data') installSkillOracle(await import('./skills-data/orac
 import { awakePlan, AWAKE_CONFIG, gatherPlan, GATHER_CONFIG } from './awake.mjs';
 import { mergeLedger, ledgerUnits, ledgerFor } from './js/world-ledger.js';
 const awakeLast = new Map();   // caster → the Awake plan of its last real (non-quiet) resolution (∀ lend)
-import { buildingBonusAt, bonusText, fortressAt, fortressDistance, teleportTargets, wallRing, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS } from './js/building-bonus.js';
+import { buildingBonusAt, bonusText, fortressAt, fortressDistance, teleportTargets, wallRing, exploreTarget, dungeonAt, dungeonExplored, LEARN_REARM_TURNS, onBuildingBonusClear } from './js/building-bonus.js';
 import { WALL_HP, WALL_ELEM, WALL_REBUILD_TURNS, wallId, wallDoneId, wallHitId, buildingWalls, wallDone, wallStep, wallFoe } from './js/building-walls.js';   // building walls last until destroyed (2026-12-01)
 // TEST_WALL_REBUILD (private tests and Swarm-* dimensions only): turns after a completed wall ring before standing there rebuilds it (default 50).
 // Mind Blast (2026-12-06): the building on a hex that may switch — the feature, null (nothing there), or false (something
@@ -9813,15 +9813,31 @@ function agendaContext() {
   agendaCtxCache = { ctx, v, ledger };
   return ctx;
 }
+// The map part of "may a unit step here" (walkable, no labyrinth wall, no building) per hex — a pure function of the
+// seed and the catalogs, so memoised (2026-12-09: the villagers' 1500-node BFS called the three lookups per node every
+// action, ~20 s of frozen unit host per villager in a ~v5 swarm). Cleared with the feature / building-bonus memos.
+const _walkMemo = new Map();
+onFeaturesChanged(() => _walkMemo.clear());
+onBuildingBonusClear(() => _walkMemo.clear());
+function mapStepOk(q, r) {
+  const k = `${q},${r}`;
+  let ok = _walkMemo.get(k);
+  if (ok === undefined) {
+    ok = hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r);
+    if (_walkMemo.size > 60000) _walkMemo.clear();
+    _walkMemo.set(k, ok);
+  }
+  return ok;
+}
 // The free hexes next to (q, r) a unit may step on (no unit, wall, building, water).
 function npcFreeNeighbours(q, r) {
   const occ = new Set(livePeers().filter(p => p && p.life > 0 && p.peer_id !== PEER_ID_STRING).map(p => `${p.tile_q},${p.tile_r}`));
-  return hexNeighbours(q, r).filter(t => !occ.has(`${t.q},${t.r}`) && hexWalkableAt(MAP_SEED, t.q, t.r) && !isLabyrinthWallAt(MAP_SEED, t.q, t.r) && !buildingFeatureAt(MAP_SEED, t.q, t.r));
+  return hexNeighbours(q, r).filter(t => !occ.has(`${t.q},${t.r}`) && mapStepOk(t.q, t.r));
 }
 // One step toward `t` (BFS through free hexes, builder-ring.mjs ringStep); onto `t` itself when it is next to me and free.
 function npcStepToward(t) {
   const occ = new Set(livePeers().filter(p => p && p.life > 0 && p.peer_id !== PEER_ID_STRING).map(p => `${p.tile_q},${p.tile_r}`));
-  const free = (q, r) => !occ.has(`${q},${r}`) && hexWalkableAt(MAP_SEED, q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && !buildingFeatureAt(MAP_SEED, q, r);
+  const free = (q, r) => !occ.has(`${q},${r}`) && mapStepOk(q, r);
   const me = { q: entity.tile.q, r: entity.tile.r };
   if (_hd(me, t) === 0) return null;
   const st = ringStep({ me, site: { q: t.q, r: t.r }, free, maxNodes: 1500 });
@@ -13355,20 +13371,41 @@ function mySearchSubjects() {
 }
 // What I know (the answering side): the monsters I met (sightings), the dens and the places of power on MY map.
 let placesMemo = { key: '', at: 0, list: [] };
+// Schools (learn power) and world items on the 16×16 chunk (cq, cr): pure in the seed + catalogs → memoised.
+const _placesChunk = new Map();
+onFeaturesChanged(() => _placesChunk.clear());
+onBuildingBonusClear(() => _placesChunk.clear());
+function placesOfChunk(cq, cr) {
+  const k = `${cq},${cr}`;
+  let out = _placesChunk.get(k);
+  if (out) return out;
+  out = [];
+  for (let q = cq * 16; q < cq * 16 + 16; q++) for (let r = cr * 16; r < cr * 16 + 16; r++) {
+    const b = buildingBonusAt(MAP_SEED, q, r);
+    if (b?.bonus?.power?.kind === 'learn') { out.push({ kind: 'school', source: b.source, q, r }); continue; }
+    const w = featureAt(MAP_SEED, q, r);
+    if (w?.world && w.elem) out.push({ kind: 'item', item: w.item, elem: w.elem, q, r });
+  }
+  if (_placesChunk.size > 4000) _placesChunk.clear();
+  _placesChunk.set(k, out);
+  return out;
+}
 function myKnowledge() {
   const me = { q: entity.tile.q, r: entity.tile.r };
   const edits = ledgerEdits(villageLedgerWithMine());
   const dens = densNear(MAP_SEED, me.q, me.r, 60).filter(d => dimMap?.has(d.q, d.r)).slice(0, 6).map(d => ({ name: d.source || 'den', q: d.q, r: d.r, broken: !!denState(MAP_SEED, d, edits).broken }));
   const key = `${me.q},${me.r}|${dimMap?.size?.() ?? 0}`;
   if (placesMemo.key !== key || Date.now() - placesMemo.at > 30_000) {
-    const R = 40, list = [], seen = new Set();
-    for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) {
-      const q = me.q + dq, r = me.r + dr;
-      if (!dimMap?.has(q, r)) continue;
-      const b = buildingBonusAt(MAP_SEED, q, r);
-      if (b?.bonus?.power?.kind === 'learn') { if (!seen.has(`s:${b.source}`)) { seen.add(`s:${b.source}`); list.push({ kind: 'school', name: b.source || 'school', q, r }); } continue; }
-      const w = featureAt(MAP_SEED, q, r);
-      if (w?.world && w.elem && !seen.has(`i:${w.item}`)) { seen.add(`i:${w.item}`); list.push({ kind: 'item', name: w.item, elem: elemName(w.elem), elem_id: w.elem, q, r }); }
+    // the schools / world items of each 16×16 chunk are found once (placesOfChunk); here only "on my map" and the
+    // distance are checked, in the old disc order (q, then r) so `seen` keeps the same first hit (2026-12-09 stall fix)
+    const R = 40, list = [], seen = new Set(), cands = [];
+    for (let cq = Math.floor((me.q - R) / 16); cq <= Math.floor((me.q + R) / 16); cq++)
+      for (let cr = Math.floor((me.r - R) / 16); cr <= Math.floor((me.r + R) / 16); cr++)
+        for (const p of placesOfChunk(cq, cr)) if (_hd(me, p) <= R && dimMap?.has(p.q, p.r)) cands.push(p);
+    cands.sort((a, b) => a.q - b.q || a.r - b.r);
+    for (const p of cands) {
+      if (p.kind === 'school') { if (!seen.has(`s:${p.source}`)) { seen.add(`s:${p.source}`); list.push({ kind: 'school', name: p.source || 'school', q: p.q, r: p.r }); } continue; }
+      if (!seen.has(`i:${p.item}`)) { seen.add(`i:${p.item}`); list.push({ kind: 'item', name: p.item, elem: elemName(p.elem), elem_id: p.elem, q: p.q, r: p.r }); }
     }
     placesMemo = { key, at: Date.now(), list };
   }

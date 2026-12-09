@@ -53,8 +53,9 @@ export function ringStep({ me, site, free, maxNodes = 4000 }) {
   const goal = (t) => hexDist(t, site) === 1;
   const prev = new Map([[key(me), null]]);
   const queue = [me];
-  while (queue.length && prev.size < maxNodes) {
-    const cur = queue.shift();
+  let head = 0;   // a read index, not queue.shift() (O(n) per pop); same visiting order
+  while (head < queue.length && prev.size < maxNodes) {
+    const cur = queue[head++];
     for (const [dq, dr] of DIRS) {
       const n = { q: cur.q + dq, r: cur.r + dr };
       const k = key(n);
