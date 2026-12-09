@@ -11787,8 +11787,8 @@ const standingWords = (rep, rp) => rep < rp.hostile ? 'hostile' : rep >= rp.ally
 const KNOW_FILE = PROFILE_KEEPS ? path.join(profileDir(), `knowledge-${String(PROFILE_CHAR_ID || 'hero').replace(/[^A-Za-z0-9_.-]/g, '_')}.json`) : null;
 let knowledge = { villages: {}, dens: {}, monsters: {}, raids: {}, quests: {} }, knowDirty = false, knowSavedAt = 0;
 try { if (KNOW_FILE && fsSync.existsSync(KNOW_FILE)) { const all = JSON.parse(fsSync.readFileSync(KNOW_FILE, 'utf8')); if (all?.dims?.[DIM_NAME]) knowledge = { ...knowledge, ...all.dims[DIM_NAME] }; } } catch (e) { console.warn(`[${PEER_LABEL}] knowledge: ${KNOW_FILE} unreadable (${e.message}) — starting empty`); }
-function knowSave() {
-  if (!KNOW_FILE || !knowDirty || Date.now() - knowSavedAt < 30_000) return;
+function knowSave(force = false) {
+  if (!KNOW_FILE || !knowDirty || (!force && Date.now() - knowSavedAt < 30_000)) return;
   try {
     let all = { dims: {} }; try { all = JSON.parse(fsSync.readFileSync(KNOW_FILE, 'utf8')); } catch {}
     all.dims = { ...(all.dims || {}), [DIM_NAME]: knowledge };
@@ -11802,8 +11802,36 @@ function knowSet(kind, id, rec) {
   const keys = Object.keys(knowledge[kind]);
   if (keys.length > 60) { keys.sort((a, b) => (knowledge[kind][a].turn ?? 0) - (knowledge[kind][b].turn ?? 0)); delete knowledge[kind][keys[0]]; }
 }
+// My quest log and my own world edits (village standing = vq: / ventry: / vinf: … edits, js/villages.js villageRep),
+// kept here too (2026-12-09, user: "when I hit restore here my quests and relationship with villages are not loaded"):
+// the quest log lived in memory only, and "↻ Restore <name> here" (a Door join: tile + life) gets my edits back only
+// from a live peer that still remembers them — alone in the dimension, nobody does. Taken back once, under the same
+// peer id only (a new hero of the profile does not inherit them); an edit I hold already wins unless the saved one is newer.
+let selfRestored = false, selfSavedJson = '';
+function restoreKnownSelf() {
+  if (!Array.isArray(questLog)) return;   // (module still loading: try again next tick)
+  selfRestored = true;
+  const s = knowledge.self;
+  if (!s || s.peer_id !== PEER_ID_STRING) return;
+  const ql = (Array.isArray(s.quest_log) ? s.quest_log : []).filter(x => x?.id && GAMEMODELS?.quests?.[x.id] && !questLog.some(e => e.id === x.id));
+  for (const x of ql) if (questLog.length < QUEST_LOG_MAX) questLog.push({ id: x.id, v: x.v || null, giver: String(x.giver || '').slice(0, 60) });
+  const have = new Map((entity.worldEdits || []).map(e => [e.id, e]));
+  const back = (Array.isArray(s.edits) ? s.edits : []).filter(e => e && typeof e.id === 'string' && (!have.has(e.id) || (e.at ?? 0) > (have.get(e.id).at ?? 0)));
+  if (back.length) {
+    entity.worldEdits = [...(entity.worldEdits || []).filter(e => !back.some(b => b.id === e.id)), ...back];
+    _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+  }
+  if (ql.length || back.length) {
+    console.log(`[${PEER_LABEL}] restore: ${ql.length} quest(s) back in my log, ${back.length} world edit(s) of mine back (village standing) from ${KNOW_FILE}`);
+    broadcastUI(handMsg());
+  }
+}
 function knowledgeTick() {
   if (entity.kind !== 'character' || IS_COMPANION || SHADOW_OF || !IS_HUMAN || !GAMEMODELS || !dimMap || !Number.isInteger(entity.tile?.q)) return;
+  if (!selfRestored) restoreKnownSelf();
+  const selfNow = JSON.stringify({ peer_id: PEER_ID_STRING, quest_log: questLog, edits: entity.worldEdits || [] });
+  let selfChanged = false;
+  if (selfNow !== selfSavedJson) { selfSavedJson = selfNow; knowledge.self = JSON.parse(selfNow); knowDirty = true; selfChanged = true; }
   const me = { q: entity.tile.q, r: entity.tile.r }, edits = ledgerEdits(villageLedgerWithMine());
   for (const v of villagesNear(MAP_SEED, me.q, me.r, 450)) if (dimMap.has(v.q, v.r)) {
     knowSet('villages', v.id, { id: v.id, team: v.team, race: v.race, race_name: v.race_name, q: v.q, r: v.r, turn: hg.turn });
@@ -11813,7 +11841,7 @@ function knowledgeTick() {
   for (const d of myKnowledge().dens) knowSet('dens', `${d.q},${d.r}`, { id: `${d.q},${d.r}`, name: d.name, q: d.q, r: d.r, broken: d.broken, turn: hg.turn });
   for (const m of sightings.values()) knowSet('monsters', m.name, { name: m.name, q: m.q, r: m.r, turn: m.turn });
   for (const x of questLog) knowSet('quests', x.id, { id: x.id, name: GAMEMODELS.quests[x.id]?.name || x.id, giver: x.giver, v: x.v, turn: hg.turn });
-  knowSave();
+  knowSave(selfChanged);   // a new quest / standing change is written at once (the phone app can be killed any time)
 }
 setInterval(() => { try { knowledgeTick(); } catch (e) { console.warn(`[${PEER_LABEL}] knowledge tick: ${e.message}`); } }, 10_000).unref?.();
 // heroFacts' shape, from where I stand now (the newest first, near ones only)
@@ -15838,6 +15866,7 @@ else broadcastUI({ kind: 'phase', name: currentPhase, seconds: Math.max(0, Math.
 async function _gracefulShutdown(sig) {
   console.log(`[${PEER_LABEL}] shutting down (${sig})`);
   try { await _autosave?.stop(); } catch {}
+  try { knowSave(true); } catch {}
   for (const c of companions) { try { c.proc.kill(); } catch {} }
   try { await libp2p.stop(); } catch {}
   peerExit(0);
