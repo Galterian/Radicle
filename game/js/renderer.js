@@ -4,7 +4,7 @@ import { hexToPixel, hexCorners, pixelToHex, HEX_SIZE, H_SQUASH, stepToward, hex
 import { createUnitAnim, resourcesFor, dirIndexFromVector, loadFrames, loadResources, loadTerrain, terrainTile, terrainMeta, onAssetsChanged, effectStrip, drawEffectFrame, teamSource } from './sprites.js';
 import { villageColour, ALLY_GREEN, villageAround, villageWallRing, raceWallSprites, villageLayoutOf } from './villages.js';
 import { hash32 } from './map.js';
-import { shotPosAt } from './siege.js';
+import { shotPosAt, hexLine } from './siege.js';
 import { loadScatter, scatterAt, scatterImage, onScatterChanged } from './scatter.js';
 
 // Speech balloons (AI skirmish): the speaker's name on top, the line word-wrapped to ~180 px (as many lines as it needs —
@@ -418,6 +418,8 @@ function drawWallPiece(ctx, p, seed, hexH) {
 }
 
 const SHOT_MS = 900, shotSeen = new Map();   // siege shots: "peer@action" → when that action counter was first drawn
+// A tower's stone (2026-12-09, peer.mjs towerShotUI): hops from the tower hex by hex to its target, then a burst there.
+const TOWER_HOP_MS = 170, TOWER_BURST_MS = 450;
 export function createRenderer(canvas, state) {
   const ctx = canvas.getContext('2d');
 
@@ -646,7 +648,11 @@ export function createRenderer(canvas, state) {
     const stillSpeech = Object.values(state.ui.speech || {}).some(b => now - b.startAt < b.duration);
     const stillBursts = (state.ui.castBursts || []).some(f => now - f.startAt < f.duration);
     const stillTrade = Object.values(state.ui.tradeMarks || {}).some(b => now - b.startAt < b.duration);
-    if ((stillMoving || stillFloating || stillIcons || stillBadges || stillToasts || stillSpeech || stillBursts || stillTrade) && !rafId) {
+    // ammunition in flight: a siege stone easing into its next action's stretch, a tower stone hopping (2026-12-09: the
+    // siege stone only moved when something else repainted — it jumped, nobody saw it fly)
+    const stillShots = [...shotSeen.values()].some(t0 => now - t0 < SHOT_MS)
+      || (state.ui.towerShots || []).some(s => now - s.startAt < s.n * TOWER_HOP_MS + TOWER_BURST_MS);
+    if ((stillMoving || stillFloating || stillIcons || stillBadges || stillToasts || stillSpeech || stillBursts || stillTrade || stillShots) && !rafId) {
       rafId = requestAnimationFrame(() => { rafId = 0; render(); scheduleIfAnimating(); });
     }
   }
@@ -1314,7 +1320,36 @@ export function createRenderer(canvas, state) {
           ctx.beginPath(); ctx.moveTo(c.x - 9 * Math.cos(a), c.y - 8 - 9 * Math.sin(a)); ctx.lineTo(c.x + 9 * Math.cos(a), c.y - 8 + 9 * Math.sin(a)); ctx.stroke();
         } else {
           ctx.fillStyle = '#8a8478'; ctx.strokeStyle = '#2b2924'; ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.arc(c.x, c.y - 8 - lift, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.beginPath(); ctx.arc(c.x, c.y - 8 - lift, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+    // Tower stones (2026-12-09, user: "I never saw the tower … shooting ammo … that will move hex by hex"): the stone
+    // the resolver lands this action, shown leaving the tower top and hopping hex by hex to its target; a burst on the
+    // target hex (red: it hurt, grey: absorbed / no harm). UI only (peer.mjs towerShotUI).
+    if (state.ui.towerShots?.length) {
+      state.ui.towerShots = state.ui.towerShots.filter(s => now - s.startAt < s.n * TOWER_HOP_MS + TOWER_BURST_MS);
+      for (const s of state.ui.towerShots) {
+        const path = s.path, t = now - s.startAt, fly = s.n * TOWER_HOP_MS;
+        if (t < 0) continue;
+        ctx.save();
+        if (t < fly) {
+          const i = Math.min(s.n - 1, Math.floor(t / TOWER_HOP_MS)), f = (t - i * TOWER_HOP_MS) / TOWER_HOP_MS;
+          const a = tilePx(path[i].q, path[i].r), b = tilePx(path[i + 1].q, path[i + 1].r);
+          const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f;
+          const lift = 34 * (1 - (i + f) / s.n) + 12 * Math.sin(Math.PI * f);   // from the tower top down, one hop per hex
+          ctx.fillStyle = 'rgba(0,0,0,0.3)';
+          ctx.beginPath(); ctx.ellipse(x, y, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#9a9286'; ctx.strokeStyle = '#2b2924'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(x, y - 8 - lift, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        } else {
+          const k = (t - fly) / TOWER_BURST_MS, c = tilePx(s.to.q, s.to.r);
+          ctx.globalAlpha = 1 - k;
+          ctx.strokeStyle = s.hit ? '#ff5a4a' : '#c8c2b6'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.ellipse(c.x, c.y - 4, 6 + 16 * k, 3 + 8 * k, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#8a8478';
+          for (let j = 0; j < 5; j++) { const an = j * 1.2566 + 0.3; ctx.beginPath(); ctx.arc(c.x + Math.cos(an) * 14 * k, c.y - 6 - Math.sin(an) * 10 * k + 10 * k * k, 2.2, 0, Math.PI * 2); ctx.fill(); }
         }
         ctx.restore();
       }

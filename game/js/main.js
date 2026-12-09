@@ -4,6 +4,7 @@
 
 import { createRenderer, setSkillUi as setRendererSkillUi, tokenSpritePath } from './renderer.js';
 import { hexDistance as hexDistanceQR, stepToward, findPath } from './hex.js';
+import { hexLine } from './siege.js';   // tower stones hop hex by hex (2026-12-09)
 import { createKnownMap, initialBlock, HERO_SIGHT_RADIUS, ALLY_SIGHT_RADIUS, DEFAULT_REVEAL_RADIUS, featureAt as worldItemAt } from './map.js';   // worldItemAt: the seed's bonus items (Shrine, Crystal …), NOT features.js featureAt (buildings / walls)
 import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged, lookUsable } from './sprites.js';
 import { wbc3RefRace } from './wbc3.js';
@@ -3352,13 +3353,17 @@ function castContinue() {
   const ids = state.casting?.card_ids || [];
   if (!ids.length || state.lostActions > 0) return false;
   const k = state.hand.findIndex(c => c && c.card_id === ids[0]);
-  if (k < 0) return false;
+  // A cast from my class / a permanent (the Summoner's Summoning, 2026-12-09): its card is not in hand — the peer keeps
+  // it going on its own (permCast re-queued at the end of the action); I only queue the Posture / Empty Posture.
+  const fromPerm = k < 0 && !!state.casting.from_perm;
+  if (k < 0 && !fromPerm) return false;
   const pi = firstActionIdx('P');
   const keepCarrier = typeof state.queued[0] === 'number' && !castLocksOut(state.hand[state.queued[0]]) && isAction(state.hand[state.queued[0]]);
   state.queued = [keepCarrier ? state.queued[0] : pi >= 0 ? pi : 'EMPTY'];
   state.queuedSkills = []; state.queuedExtra = null;
-  state.queuedEffect = k;
-  const k2 = state.casting.every ? state.hand.findIndex((c, j) => j !== k && c && ids.includes(c.card_id)) : -1;
+  state.queuedEffect = fromPerm ? null : k;
+  state.ui.castGoesOnAt = fromPerm ? `${state.turn}.${state.round}` : null;   // (no hand card to mark it: once per action)
+  const k2 = state.casting.every && !fromPerm ? state.hand.findIndex((c, j) => j !== k && c && ids.includes(c.card_id)) : -1;
   state.queuedEffect2 = k2 >= 0 ? k2 : null;
   state.queuedChain = [];
   state.withAura = !!state.casting.aura;
@@ -3695,7 +3700,7 @@ function connect() {
         renderComboMarker();
         comboAutoSelect();
         // The cast state can land after the planning phase message: re-pick it then.
-        if (state.phase === 'planning' && !state.locked && !state.castBroken && state.queuedIsAuto && state.queuedEffect === null && state.casting?.card_ids?.length && !comboNeed()) castContinue();
+        if (state.phase === 'planning' && !state.locked && !state.castBroken && state.queuedIsAuto && state.queuedEffect === null && state.casting?.card_ids?.length && !comboNeed() && state.ui.castGoesOnAt !== `${state.turn}.${state.round}`) castContinue();
       }
       // Vision / Super Sense: a popup with what was seen (a tile, an enemy's hand).
       // Effect provenance (chaosD6-Effects, E4 → E6): learned / shared / missing — see effectSourceNotice().
@@ -3706,6 +3711,13 @@ function connect() {
       if (m.kind === 'proposal_votes' || m.kind === 'proposal_vote_saved') pvOnMessage(m);   // PV: my votes / save result
       if (m.kind === 'effect_result') onEffectResults(m);
       // A Manipulator swap (user 2026-12-04: "diminishing text, not a window"): a line rising and fading over my hero.
+      // A tower's stone (2026-12-09): hop it there hex by hex (js/renderer.js) — the path once, here.
+      if (m.kind === 'tower_shot' && m.from && m.to) {
+        const a = (state.ui.towerShots ||= []);
+        const path = [m.from, ...hexLine(m.from, m.to)];
+        if (!a.some(x => x.id === m.id) && path.length > 1) a.push({ id: m.id, from: m.from, to: m.to, hit: !!m.hit, path, n: path.length - 1, startAt: performance.now() });
+        if (a.length > 40) a.splice(0, a.length - 40);
+      }
       if (m.kind === 'peek' && m.what === 'forced') floatOverMe(m.short || m.text, !!m.ok, '🎭', m.text);
       else if (m.kind === 'peek') showPeek(m.text || (m.what === 'hand' ? `${m.of_name}: ${(m.cards || []).map(c => c.name).join(', ')}` : `tile (${m.q},${m.r})`), m.cards || null);
       // Merge peer updates so a transient broadcast missing an entity doesn't
@@ -4832,7 +4844,7 @@ function wireInput() {
 
   const canvas = document.getElementById('stage');
   // Test hook (tools/ui-check.mjs): the canvas chip text is not in the DOM.
-  window.__chaosDebug = () => ({ queuedLabel: queuedLabel(), badges: { ...(state.ui.revealBadges || {}) }, icons: state.ui.floatingIcons.map(f => f.skill || f.action) });
+  window.__chaosDebug = () => ({ queuedLabel: queuedLabel(), badges: { ...(state.ui.revealBadges || {}) }, icons: state.ui.floatingIcons.map(f => f.skill || f.action), towerShots: (state.ui.towerShots || []).map(s => ({ id: s.id, from: s.from, to: s.to, hit: s.hit, ageMs: Math.round(performance.now() - s.startAt) })) });
 
   // ws handler needs this to trigger attack animations on reveal.
   const renderer = rendererRef = createRenderer(canvas, {

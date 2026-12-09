@@ -52,7 +52,7 @@ export const gullibilityOf = (b) => (clamp01(b?.pattern?.gullibility) + clamp01(
 
 // ---- the hero's facts -------------------------------------------------------------------------------------------
 // `k` = the hero's knowledge (peer.mjs knowledgeNow): { villages: [{ id, team, race_name, dir, hexes }], dens: [{ id,
-// name, dir, hexes, broken }], monsters: [{ name, dir, hexes }], raids: [{ id, team, target, phase }], quests: [{ id,
+// name, dir, hexes, broken }], monsters: [{ name, dir, hexes }], raids: [{ id, v, team, target, phase }] (never its own raid), quests: [{ id,
 // name, giver }] }. `told` = the village the hero talks to. → [{ subject, kind, ver, truth: {claim, text}, lie: {claim,
 // text} | null }], at most MIND.facts_max, what the NPC wants first (interestKinds), the ones it was told already out.
 export function heroFacts(k, told, { b = null, already = new Set() } = {}) {
@@ -63,7 +63,7 @@ export function heroFacts(k, told, { b = null, already = new Set() } = {}) {
   for (const m of k?.monsters || []) out.push({ subject: `mon:${m.name}`, kind: 'monster', ver: 0,
     truth: { claim: 'near', text: `${m.name} roams ${m.dir} of here, ${m.hexes} hexes.` },
     lie: { claim: 'gone', text: `The road ${m.dir} is safe — no beast walks there.` } });
-  for (const r of k?.raids || []) out.push({ subject: `raid:${r.id}`, kind: 'raid', ver: 1,
+  for (const r of k?.raids || []) if (!told || r.v !== told.id) out.push({ subject: `raid:${r.id}`, kind: 'raid', ver: 1,
     truth: { claim: `on:${r.target}`, text: `${r.team} is raiding ${r.target}.` },
     lie: told && r.team !== told.team ? { claim: `on:${told.team}`, text: `${r.team} is coming to raid YOU.` } : null });
   for (const v of k?.villages || []) if (!told || v.id !== told.id) out.push({ subject: `vil:${v.id}`, kind: 'village', ver: 0,
@@ -159,6 +159,61 @@ export function parseQuiz(o) {
   return out.length === 2 ? { questions: out, by: '8B' } : null;
 }
 
+// ---- new quests (user 2026-12-09: finished quests do not come back — "8B should generate new ones after 50 turns") ----
+// A quest giver's peer writes one MIND_QUEST_TURNS (50) turns after a hero finished one of its quests (a catalog one or
+// one it wrote), at most MIND_QUESTS_MAX standing. The 8B writes the words and PICKS the mechanics from lists its peer
+// offers (the schema's enums): the card wanted (effect / skill / monster), whether it is given up, the reward card
+// (effect / skill) and the relationship reward (+2..+8 %) — so every quest it writes is one the rules already play
+// (catalog shape, genQuestCatalog). Never repeatable. The reward % rides in the hero's own vq: edit as for any quest.
+export const MIND_QUESTS_MAX = 2, MIND_QUEST_TURNS = 50;
+export const QUEST_SYSTEM = 'You write short quests for NPCs of a fantasy hex-map game. Answer with JSON only. Plain words; pick ONLY ids from the lists given.';
+// needs / rewards: [{ id, kind: 'effect'|'skill'|'creature', name }]; examples: names of this NPC's catalog quests.
+export function questPrompt(b, { npc = 'the villager', team = 'the village', role = '', examples = [], needs = [], rewards = [], done = [] } = {}) {
+  const R = b?.race || {}, P = b?.pattern || {}, S = b?.persona || {};
+  const list = (xs) => xs.map(x => `${x.id} — ${x.name} (${x.kind === 'creature' ? 'monster' : x.kind})`).join('; ');
+  return [`${npc}${role ? `, the ${role},` : ''} of ${team} gives a hero a new task.`,
+    `The people: ${R.summary || ''} They value ${(R.values || []).join(', ')}; fear ${(R.fears || []).join(', ')}.`,
+    `This village (${P.name || 'its way'}): ${P.summary || ''} Priorities: ${(P.priorities || []).join(', ')}.`,
+    `The speaker (${S.name || 'a villager'}): ${S.summary || ''}`,
+    examples.length ? `Its older quests (write a NEW one, not these): ${examples.join('; ')}.` : '',
+    done.length ? `Already asked before: ${done.join('; ')}.` : '',
+    `The card the hero must bring — pick "need" from: ${list(needs)}.`,
+    `"consume": true if the hero gives the card up (a trade), false if showing it is enough (proof of a deed).`,
+    `The card the hero gets — pick "reward" from: ${list(rewards)}. "reputation": 2 to 8 (more for a harder or costlier task).`,
+    'A quest name under 50 characters; a story of 1–2 sentences (under 200 characters) in the speaker\'s voice: why they want it.',
+    'JSON: {"name": "...", "story": "...", "need": "<id>", "consume": true|false, "reward": "<id>", "reputation": 2..8}'].filter(Boolean).join('\n');
+}
+export const questSchema = (needIds, rewardIds) => ({ type: 'object', additionalProperties: false, required: ['name', 'story', 'need', 'consume', 'reward', 'reputation'], properties: {
+  name: { type: 'string', maxLength: 60 }, story: { type: 'string', maxLength: 220 }, need: { type: 'string', enum: needIds }, consume: { type: 'boolean' },
+  reward: { type: 'string', enum: rewardIds }, reputation: { type: 'integer', minimum: 2, maximum: 8 } } });
+const QKINDS = new Set(['effect', 'skill', 'creature']);
+function genQuestHash(g) { let h = 2166136261; for (const ch of `${g.name}|${g.need.id}|${g.reward.id}|${g.turn}`) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); }
+// The 8B's answer → a stored quest { id: gq:<label>:<hash>, name, story, need {kind,id,name}, consume, reward {kind,id,name}, rep, turn, by }
+export function parseGenQuest(o, { label, needs = [], rewards = [], turn = 0 } = {}) {
+  const need = needs.find(x => x.id === o?.need), reward = rewards.find(x => x.id === o?.reward);
+  const name = cleanText(o?.name, 60), story = cleanText(o?.story, 220), rep = Number(o?.reputation);
+  if (!need || !reward || !name || !story || typeof o?.consume !== 'boolean' || !Number.isInteger(rep)) return null;
+  const g = { name, story, need: { kind: need.kind, id: need.id, name: cleanText(need.name, 60) }, consume: o.consume, reward: { kind: reward.kind, id: reward.id, name: cleanText(reward.name, 60) }, rep: Math.max(2, Math.min(8, rep)), turn: Number(turn) || 0, by: '8B' };
+  return { id: `gq:${label}:${genQuestHash(g)}`, ...g };
+}
+// A stored quest as it travels in a mind (checked again on every receipt).
+function parseStoredQuest(q) {
+  if (!q || typeof q.id !== 'string' || !/^gq:[A-Za-z0-9_.:-]{1,80}$/.test(q.id)) return null;
+  const card = (c, kinds) => c && kinds.has(c.kind) && typeof c.id === 'string' && /^[a-z0-9_]{1,60}$/.test(c.id) ? { kind: c.kind, id: c.id, name: cleanText(c.name, 60) || c.id } : null;
+  const need = card(q.need, QKINDS), reward = card(q.reward, new Set(['effect', 'skill']));
+  const name = cleanText(q.name, 60), story = cleanText(q.story, 220), rep = Number(q.rep);
+  if (!need || !reward || !name || typeof q.consume !== 'boolean' || !Number.isInteger(rep) || rep < 2 || rep > 8) return null;
+  return { id: q.id, name, story, need, consume: q.consume, reward, rep, turn: Number.isInteger(q.turn) ? q.turn : 0, by: q.by === '8B' ? '8B' : 'rules' };
+}
+// The catalog shape the quest rules read (questMet / completeQuest / rewardWords).
+export function genQuestCatalog(g, { race = '', giver = '' } = {}) {
+  const what = g.need.kind === 'creature' ? 'monster' : g.need.kind;
+  return { name: g.name, race, giver, need_text: `a ${g.need.name} ${what} card`, story: g.story, gen: true,
+    need: { some: [{ var: 'player.archive' }, { and: [{ '==': [{ var: 'kind' }, g.need.kind] }, { '==': [{ var: 'id' }, g.need.id] }] }] },
+    consume: g.consume, rewards: [{ kind: 'reputation', value: g.rep }, { kind: g.reward.kind, id: g.reward.id }], repeatable: false };
+}
+export const genQuestLabel = (id) => (/^gq:(.+):[a-z0-9]+$/.exec(String(id || '')) || [])[1] || '';
+
 // ---- an NPC's own profile + its lines (8B, once, at the NPC's creation — user 2026-12-07) ----------------------------
 // The lines are what it says in the dialogues above, in its own voice (the % / the answers are added by the caller).
 export const MIND_LINES = ['eager', 'polite', 'doubt', 'thanks', 'quiz_start', 'quiz_win', 'quiz_lose', 'quiz_half'];
@@ -251,7 +306,7 @@ export function quizId(q) {
   for (const ch of (q?.questions || []).map(x => x.q).join('|')) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
   return `q${h.toString(36)}`;
 }
-// An NPC's whole mind (what its peer wrote and sends heroes): { v: 1, ver, profile, quizzes, info, reactions }.
+// An NPC's whole mind (what its peer wrote and sends heroes): { v: 1, ver, profile, quizzes, info, reactions, quests }.
 // Checked whole on every receipt (a bad profile → null; bad parts dropped).
 export const MIND_QUIZZES = 2;
 export const MIND_REGEN_TURNS = 200;   // a completed quiz / heard info is written anew 200 turns later, when the 8B is free
@@ -261,10 +316,11 @@ export function parseMind(o) {
   const profile = o?.profile ? parseProfile(o.profile, o.profile.by) : null;
   if (!profile) return null;
   const quizzes = (Array.isArray(o.quizzes) ? o.quizzes : []).slice(0, 8).map(q => parseQuiz(q)).filter(Boolean).slice(0, MIND_QUIZZES).map(q => ({ ...q, id: quizId(q) }));
+  const quests = (Array.isArray(o.quests) ? o.quests : []).slice(0, 8).map(parseStoredQuest).filter(Boolean).slice(0, MIND_QUESTS_MAX);   // 2026-12-09
   const info = parseInfo({ items: o.info }) || [];
   const reactions = {};
   for (const [s, r] of Object.entries(o.reactions && typeof o.reactions === 'object' ? o.reactions : {}).slice(0, MIND_REACTIONS_MAX)) Object.assign(reactions, parseReactions({ reactions: [{ subject: s, ...r }] }, [cleanText(s, 80)]));
-  return { v: 1, ver: Number.isInteger(o.ver) ? o.ver : 1, profile, quizzes, info, reactions };
+  return { v: 1, ver: Number.isInteger(o.ver) ? o.ver : 1, profile, quizzes, info, reactions, quests };
 }
 
 // Is the 8B free (user 2026-12-07: "lazy and non intrusive … whenever the 8B is free")? llama-server's /slots: every

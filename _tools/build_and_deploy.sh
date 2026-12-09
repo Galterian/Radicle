@@ -141,6 +141,14 @@ if (( DO_BUILD )); then
   cp godot/android/plugins/webview_hud/build/outputs/aar/webview_hud-release.aar godot/android/plugins/webview_hud/webview_hud.aar
   echo "[deploy] webview_hud AAR rebuilt"
 fi
+# The Godot editor imports everything under res:// — the plugins' gradle trees too (2026-12-09: "UID duplicate detected"
+# for json-logic-js/jsonlogic.png in build/intermediates and src/main/assets). Godot needs only the .gdap + .aar there:
+# .gdignore in build/ src/ libs/ (src/.gdignore sits outside src/main/assets, so gradle never packs it), and drop the
+# .import sidecars the editor already wrote into the shipped nodejs-project.
+for d in godot/android/plugins/*/build godot/android/plugins/*/src godot/android/plugins/*/libs; do
+  [[ -d "$d" ]] && : > "$d/.gdignore"
+done
+find godot/android/plugins/*/src/main/assets -name '*.import' -delete 2>/dev/null
 
 # -- 2. Build -----------------------------------------------------------------
 if (( DO_BUILD )); then
