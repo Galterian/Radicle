@@ -39,9 +39,16 @@ stop_swarm() {
   dim="dim-swarm-${n:-none}"
   kill -- -"$LAUNCHER_PID" 2>/dev/null || kill "$LAUNCHER_PID" 2>/dev/null || true
   # unit-host.mjs too (UNIT_HOST=1 / TEAM_HOSTS=1): Swarm-0456's unit host kept its units playing 80 min after its run
+  local mine=""
   for p in $(pgrep -f '(peer|unit-host)\.mjs' || true); do
-    tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "DIM_ID=$dim" && kill "$p" 2>/dev/null || true
+    tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "DIM_ID=$dim" && mine="$mine $p"
   done
+  # 2026-12-09: orphaned unit hosts ignored SIGTERM and played on at ~100 % CPU for hours → SIGKILL what is left after 15 s
+  if [ -n "${mine// }" ]; then
+    kill $mine 2>/dev/null || true
+    for i in $(seq 1 15); do local alive=""; for p in $mine; do [ -d /proc/$p ] && alive="$alive $p"; done; [ -z "$alive" ] && break; sleep 1; done
+    [ -n "${alive// }" ] && { echo "still up after SIGTERM, killing:$alive"; kill -9 $alive 2>/dev/null || true; }
+  fi
   echo "swarm stopped: launcher A (pid $LAUNCHER_PID) and the peers of $dim"
 }
 trap stop_swarm EXIT

@@ -185,6 +185,8 @@ async function addrsWhenUp(u, ms = 60_000) {
 
 const stopAll = async (sig) => {
   hostLog(`${sig}: stopping ${listUnits().filter(u => u.state !== 'stopped').length} unit(s)`);
+  // a unit whose stop() never settles kept the host alive through SIGTERM (2026-12-09, 4 hosts): exit regardless
+  nT.setTimeout(() => { hostLog(`${sig}: units still stopping after 10 s — exiting anyway`); process.exit(0); }, 10_000).unref?.();
   await Promise.all([...units.keys()].map(k => stopUnit(k, sig)));
   process.exit(0);
 };
@@ -220,5 +222,13 @@ if (chan) {
     else if (m.op === 'list') chan.send({ ev: 'list', units: listUnits() });
   });
   chan.send({ ev: 'ready', hook: hookOk, pid: process.pid });
-  if (isMainThread) process.on('disconnect', () => { orphaned = true; hostLog('my spawner is gone — I close when my last unit stops'); if (everHosted && [...units.values()].every(x => x.state === 'stopped')) process.exit(0); });
+  // 2026-12-09: villagers / monsters never stop by themselves, so "close when my last unit stops" left orphaned hosts
+  // playing at ~100 % CPU for hours (Swarm-2306/2322/0000) → after UNIT_HOST_ORPHAN_MS (default 30 s) stop them all.
+  if (isMainThread) process.on('disconnect', () => {
+    orphaned = true;
+    const ms = Number(process.env.UNIT_HOST_ORPHAN_MS) || 30_000;
+    hostLog(`my spawner is gone — I close in ${Math.round(ms / 1000)} s or when my last unit stops`);
+    if (everHosted && [...units.values()].every(x => x.state === 'stopped')) process.exit(0);
+    nT.setTimeout(() => { stopAll('spawner gone').catch(() => process.exit(1)); }, ms);
+  });
 }
