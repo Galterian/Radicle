@@ -9,15 +9,15 @@ import { createKnownMap, initialBlock, HERO_SIGHT_RADIUS, ALLY_SIGHT_RADIUS, DEF
 import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged, lookUsable } from './sprites.js';
 import { wbc3RefRace } from './wbc3.js';
 import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, setPlacedBuildings } from './features.js';
-import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE } from './villages.js';
-import { denAt, denCardText } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
+import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE, setTowerClock, villageTowerStatus, towerOverlay, TOWER_RESPAWN_TURNS } from './villages.js';
+import { denAt, denCardText, setDenClock, denFortress, denState } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
 import { ledgerUnits } from './world-ledger.js';
 import { buildingWalls, wallEditsFromUnits } from './building-walls.js';   // building walls: dimension state (2026-12-01)
 // Buildings created during play (Animator copy / Priest Shrine, 2026-11-14): everyone's world_edits_json
 // `made:q,r` → the features.js overlay (renderer + object cards repaint through onFeaturesChanged).
 // World edits are dimension state (js/world-ledger.js, 2026-11-18): an author who left still counts via the others' ledgers.
-const syncPlacedBuildings = () => { try { setPlacedBuildings(placedBuildingsFrom(ledgerUnits(state.entities || []))); } catch (e) { console.warn('[placed buildings]', e); } };
-import { FORTRESS, fortressBonusDice, setBuildingSkills } from './building-bonus.js';
+const syncPlacedBuildings = () => { try { setPlacedBuildings(towerOverlay(state.map?.seed, placedBuildingsFrom(ledgerUnits(state.entities || [])), allWorldEdits(), state.turn)); } catch (e) { console.warn('[placed buildings]', e); } };
+import { FORTRESS, fortressBonusDice, setBuildingSkills, fortressRespawned } from './building-bonus.js';
 import { buildingBonusAt, bonusText, clearBuildingBonusMemo, fortressAt, dungeonAt, dungeonExplored, DUNGEON_REARM_TURNS, schoolAt, LEARN_REARM_TURNS } from './building-bonus.js';
 import { onBigFeaturesChanged } from './bigfeature.js';
 // Bonus lookups made before a catalogue landed are stale.
@@ -321,14 +321,17 @@ function blockedTilesExcluding(myPeerId) {
   return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || !!fortressAt(seed, q, r, broken);
 }
 // Fortress buildings broken by someone (every peer's world_edits_json `bld:q,r` gone) — a Set of ids.
+setDenClock(() => (Number.isInteger(state.turn) ? state.turn : null));
+setTowerClock(() => (Number.isInteger(state.turn) ? state.turn : null));   // a fallen village tower rises again (js/villages.js)   // a broken den lairs again 200 turns later (js/dens.js)
 let _brokenKey = null, _broken = new Set();
 function brokenBuildings() {
-  const key = state.entities.map(p => p.world_edits_json || '').join('|');
+  const key = `${state.turn ?? ''}#` + state.entities.map(p => p.world_edits_json || '').join('|');   // (a fortress stands again 200 turns after its break)
   if (key === _brokenKey) return _broken;
   _brokenKey = key;
   const all = [];
   for (const p of state.entities) { try { all.push(...JSON.parse(p.world_edits_json || '[]')); } catch {} }
-  _broken = new Set([...brokenHexes(all)].map(k => `bld:${k}`));   // a village building the mason mended stands again (2026-11-25)
+  const back = (k, e) => { const [q, r] = k.split(',').map(Number); return fortressRespawned(state.map?.seed, q, r, e, state.turn); };
+  _broken = new Set([...brokenHexes(all, back)].map(k => `bld:${k}`));   // a village building the mason mended stands again (2026-11-25)
   return _broken;
 }
 // How damaged the buildings are (user 2026-12-08: "damaged buildings should burn depending on the damage"): a Map
@@ -336,7 +339,7 @@ function brokenBuildings() {
 // tower's lost HP / TOWER_HP. The renderer sets it on fire by that share.
 let _dmgKey = null, _dmg = new Map();
 function buildingDamage() {
-  const key = state.entities.map(p => `${p.fortress_bank_json || ''}|${p.world_edits_json || ''}`).join('#');
+  const key = `${state.turn ?? ''}#` + state.entities.map(p => `${p.fortress_bank_json || ''}|${p.world_edits_json || ''}`).join('#');   // (a tower rises again with the turn)
   if (key === _dmgKey) return _dmg;
   _dmgKey = key;
   const m = new Map(), all = allWorldEdits();
@@ -2574,12 +2577,13 @@ function objectAtBase(q, r) {
     : bb ? `${desc0}\n\nWhile you stand here${bb.source !== o.label ? ` (${bb.source})` : ''}: ${bonusText(bb.bonus)}.${scNote}` : desc0;
   // R5: a den's guardians / broken; R8: a village tower's HP (its `vtwr:` hits since its last rebuild)
   const den = dg && denAt(seed, q, r);
+  const dfz = den && !fz && !denState(seed, den, allWorldEdits()).broken ? denFortress(seed, q, r) : null;   // stat-buy a den (2026-12-10)
   const denNote = den ? `\n\n${denCardText(seed, den, allWorldEdits(), (g) => state.entities.find(p => p.peer_id === `peer:${g.label}`)?.name || '')}` : '';
-  const towerNote = o.tower && o.village ? `\n\nTower now: ${towerHp(allWorldEdits(), q, r)}/${TOWER_HP} HP (each stone 1 damage, range ${TOWER_RANGE}; at 0 HP it falls — the builder mends it, at full HP).` : '';
+  const towerNote = o.tower && o.village ? `\n\nTower now: ${towerHp(allWorldEdits(), q, r)}/${TOWER_HP} HP (each stone 1 damage, range ${TOWER_RANGE}; at 0 HP it falls — ${TOWER_RESPAWN_TURNS} turns later it is rebuilt — 3 turns of building, on its hex or the nearest free one — or the builder mends it sooner, at full HP).` : '';
   // a hired Builder's tower (2026-11-30, peer.mjs ptowersForUI): whose, its element, its HP, my slots
   const pt = o.bonus?.tower ? (state.ptowers || []).find(t => t.q === q && t.r === r) : null;
   const ptNote = pt ? `\n\nTower of ${pt.elem_name} · ${pt.mine ? 'yours' : pt.owner_name || 'a hero\'s'} · ${pt.hp}/${pt.hp_max} HP · shoots range ${pt.range}${pt.mine ? ` · your towers ${pt.my_count}/${pt.max}` : ''}.` : '';
-  return { ...o, kind, desc: `${o.village ? `${desc}${villageCardText(o, broken)}` : desc}${towerNote}${ptNote}${denNote}`, q, r, fortress: fz && !broken ? fz : null, ...(pt ? { ptower: pt } : {}) };
+  return { ...o, kind, desc: `${o.village ? `${desc}${villageCardText(o, broken)}` : desc}${towerNote}${ptNote}${denNote}`, q, r, fortress: fz && !broken ? fz : dfz, ...(pt ? { ptower: pt } : {}) };
 }
 // A village building's card (chaosD6-GameModels): whose village it is, what it makes, and — on the centre (the
 // relationship building) — my standing, the thresholds and the open quests with who gives them.
@@ -2601,6 +2605,12 @@ function villageCardText(o, broken) {
     const rel = villageRelations(state.map.seed, full, ledgerUnits(state.entities || []));
     lines.push(rel.length ? `Relations of ${full.team} (100 − 2 × the alignment gap, +5 per diplomat led between them, −5 per spy mission; under 40% WAR):\n${rel.map(x => `${x.war ? '⚔' : '•'} ${x.village.team} (${x.village.race_name}, ${Math.round(x.dist)} hexes ${compass(full, x.village)}) — ${x.relation}%${x.war ? ' — WAR' : ''}`).join('\n')}`
       : 'No other village found yet — its diplomats know only rumours.');
+  }
+  if (v.role === 'centre' && full?.towers?.length) {   // the heart's tower counter (2026-12-10): fallen towers rise again 50 turns later
+    const ts = villageTowerStatus(full, allWorldEdits(), state.turn);
+    const now = state.turn ?? 0, inT = (t) => { const n = Math.max(0, t - now); return `${n} turn${n === 1 ? '' : 's'} (turn ${t})`; };
+    const down = ts.filter(t => !t.up).sort((a, b) => (a.back ?? a.done) - (b.back ?? b.done));
+    lines.push(`🗼 Towers ${ts.length - down.length}/${ts.length} standing${down.length ? ` — ${down.map(t => t.stage === 'building' ? `the ${t.dir} tower is being built${t.moved ? ` at (${t.q},${t.r})` : ''}: it stands in ${inT(t.done)}` : t.stage === 'due' ? `the ${t.dir} tower's rebuilding starts this turn` : `the ${t.dir} tower is rebuilt in ${inT(t.back)}`).join('; ')}` : ''}.`);
   }
   if (v.role === 'centre') {
     const rp = full?.reputation || {};

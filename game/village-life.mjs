@@ -210,9 +210,18 @@ export function intelLine(f, n = 0, roundSec = 6) {
 }
 // A storyteller's fact about the Dimension, `n` rotating through what it knows: other villages, a monster near by,
 // the heroes walking the land, the Dimension's name — as intelLine says it (direction + walking time).
+// The 3 nearest other villages of a lore line, memoised per 20-hex block (2026-12-10 L0 profile: villagesNear(450) ran on
+// every greeting of every villager — ~530 cells each time).
+const _loreV = new Map();
+function loreVillages(seed, here, v) {
+  const k = `${seed}|${v?.id || ''}|${Math.floor(here.q / 20)},${Math.floor(here.r / 20)}`;
+  let l = _loreV.get(k);
+  if (!l) { l = villagesNear(seed, here.q, here.r, 450).filter(o => o.id !== v?.id).slice(0, 3); if (_loreV.size > 64) _loreV.clear(); _loreV.set(k, l); }
+  return l;
+}
 export function loreFact(seed, v, here, n, { monsters = [], heroes = 0, dimension = '', roundSec = 6 } = {}) {
   const facts = [];
-  for (const o of villagesNear(seed, here.q, here.r, 450).filter(o => o.id !== v?.id).slice(0, 3)) facts.push({ kind: 'village', name: o.team, race: o.race_name, dir: compass(here, o), hexes: dist(here, o) });
+  for (const o of loreVillages(seed, here, v)) facts.push({ kind: 'village', name: o.team, race: o.race_name, dir: compass(here, o), hexes: dist(here, o) });
   const m = [...monsters].sort((a, b) => dist(here, a) - dist(here, b))[0];
   if (m) facts.push({ kind: 'monster', name: m.name, dir: compass(here, m), hexes: dist(here, m) });
   if (dimension) facts.push({ kind: 'dimension', name: dimension, heroes });

@@ -30,12 +30,16 @@ const clients = new Set();             // { ws, ip, subs: Map(subId -> { kinds:S
 
 const ipOf = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 const ipSlot = (ip) => { let s = perIp.get(ip); if (!s) { s = { conns: 0, tokens: MAX_EVENTS_PER_MIN_PER_IP, at: Date.now() }; perIp.set(ip, s); } return s; };
-function takeToken(s) {
-  const now = Date.now();
-  s.tokens = Math.min(MAX_EVENTS_PER_MIN_PER_IP, s.tokens + ((now - s.at) / 60_000) * MAX_EVENTS_PER_MIN_PER_IP);
-  s.at = now;
-  if (s.tokens < 1) return false;
-  s.tokens -= 1;
+// two buckets per IP: bus events, and the battle sequencer (its own, so a busy bus never starves a battle — P8)
+const MAX_SEQ_PER_MIN_PER_IP = Number(process.env.BUS_RELAY_MAX_SEQ_PER_MIN || 6000);
+function takeToken(s, kind = 'ev') {
+  const now = Date.now(), cap = kind === 'seq' ? MAX_SEQ_PER_MIN_PER_IP : MAX_EVENTS_PER_MIN_PER_IP;
+  const t = kind === 'seq' ? 'stokens' : 'tokens', at = kind === 'seq' ? 'sat' : 'at';
+  if (s[t] === undefined) { s[t] = cap; s[at] = now; }
+  s[t] = Math.min(cap, s[t] + ((now - s[at]) / 60_000) * cap);
+  s[at] = now;
+  if (s[t] < 1) return false;
+  s[t] -= 1;
   return true;
 }
 const send = (c, arr) => { if (c.ws.readyState === 1) { try { c.ws.send(JSON.stringify(arr)); } catch {} } };
@@ -63,6 +67,78 @@ function onEvent(c, ev, raw) {
   }
 }
 
+// Battle sequencer (lag program P8, 2026-12-10; client: game/battle-relay.mjs). While a battle is on, the units near
+// it send their commits ('c'), reveals ('r') and fallbacks ('f') per action key `a`, and the relay gives every unit's
+// action ONE final VERDICT, broadcast to every subscriber of the dimension:
+//   in    its reveal arrived within LATE_MS of its commit (sent on at once, the reveal inside)
+//   late  it did not reveal within LATE_MS of its commit (the relay's timer — never a peer's ask: asks that closed
+//         committed units judged hundreds of units' own reveals late under load, swarm-12102223 / swarm-2238), or a
+//         follower past its own phase end asked about it and it has no commit here — its fallback rides along. Anything a unit sends for an action after its verdict is ignored.
+// Per unit, not per group: a follower waits only for the verdicts of its own region (swarm-2010: one group seal per
+// connected region chained the whole map — everyone waited for the slowest unit, catch-ups 63 → 701).
+// Only the last SEQ_KEEP actions of a dimension are held.
+const LATE_MS = Number(process.env.BUS_RELAY_LATE_MS || 3000);
+const SEQ_KEEP = 24;
+const MAX_ASK = 200;
+const seq = new Map();   // dim → { subs: Set(c), acts: Map(a → act), top, at }
+stats.v_in = 0; stats.v_late = 0; stats.seq_late = 0; stats.asks = 0;
+function seqDim(dim) { let d = seq.get(dim); if (!d) { d = { subs: new Set(), acts: new Map(), top: -1, at: Date.now() }; seq.set(dim, d); } d.at = Date.now(); return d; }
+function seqAct(d, a) {
+  let x = d.acts.get(a);
+  if (x) return x;
+  if (a <= d.top - SEQ_KEEP) return null;
+  x = { commits: new Map(), revs: new Map(), fbs: new Map(), verdicts: new Map(), timers: new Map(), first: 0 };
+  d.acts.set(a, x); d.top = Math.max(d.top, a);
+  if (d.acts.size > SEQ_KEEP) for (const k of [...d.acts.keys()].sort((p, q) => p - q).slice(0, d.acts.size - SEQ_KEEP)) { for (const t of d.acts.get(k).timers.values()) clearTimeout(t); d.acts.delete(k); }
+  return x;
+}
+function verdict(dim, d, a, x, id, v) {
+  if (x.verdicts.has(id)) return;
+  clearTimeout(x.timers.get(id)); x.timers.delete(id);
+  const env = (v === 'in' ? x.revs.get(id) : x.fbs.get(id)) || 'null';
+  const raw = `["CHAOS_V",${JSON.stringify(dim)},${a},${JSON.stringify(id)},"${v}",${env}]`;
+  x.verdicts.set(id, raw);
+  stats[v === 'in' ? 'v_in' : 'v_late']++;
+  for (const o of d.subs) if (o.ws.readyState === 1) { try { o.ws.send(raw); } catch {} }
+}
+function onSeq(c, m) {
+  const [, dim, a, kind, actor, env] = m;
+  if (typeof dim !== 'string' || !dim || dim.length > 120 || !Number.isInteger(a) || a < 0 || typeof actor !== 'string' || !actor || actor.length > 160) return;
+  if (!takeToken(ipSlot(c.ip), 'seq')) { stats.rejected++; return; }
+  const d = seqDim(dim), x = seqAct(d, a);
+  if (!x) { stats.seq_late++; return; }
+  if (x.verdicts.has(actor)) { stats.seq_late++; return; }
+  if (kind === 'c') {
+    if (!x.commits.has(actor)) { x.commits.set(actor, Date.now()); x.first ||= Date.now(); x.timers.set(actor, setTimeout(() => verdict(dim, d, a, x, actor, 'late'), LATE_MS)); }
+    return;
+  }
+  if (kind !== 'r' && kind !== 'f') return;
+  if (!env || typeof env !== 'object' || env.actor_peer_id !== actor || typeof env._hash !== 'string') return;
+  const raw = JSON.stringify(env);
+  if (raw.length > MAX_FRAME) return;
+  if (kind === 'f') { x.fbs.set(actor, raw); return; }
+  x.revs.set(actor, raw);
+  verdict(dim, d, a, x, actor, 'in');
+}
+function onSeqMsg(c, m) {
+  if (m[0] === 'CHAOS_SEQ') return onSeq(c, m);
+  if (typeof m[1] !== 'string' || !m[1] || m[1].length > 120) return;
+  if (m[0] === 'CHAOS_SEQ_SUB') { const d = seqDim(m[1]); d.subs.add(c); (c.seqDims ||= new Set()).add(m[1]); send(c, ['CHAOS_SEQ_OK', m[1], LATE_MS]); }
+  else if (m[0] === 'CHAOS_SEQ_ASK' && Number.isInteger(m[2]) && Array.isArray(m[3])) {
+    // the verdicts held go back to the asker; an asked unit with no commit here is judged late now
+    stats.asks++;
+    const d = seqDim(m[1]), x = seqAct(d, m[2]);
+    if (!x) return;
+    for (const id of m[3].slice(0, MAX_ASK)) {
+      if (typeof id !== 'string' || !id || id.length > 160) continue;
+      const v = x.verdicts.get(id);
+      if (v) { if (c.ws.readyState === 1) { try { c.ws.send(v); } catch {} } }
+      else if (!x.commits.has(id)) verdict(m[1], d, m[2], x, id, 'late');
+    }
+  }
+}
+setInterval(() => { for (const [dim, d] of seq) if (!d.subs.size && Date.now() - d.at > 600_000) { for (const x of d.acts.values()) for (const t of x.timers.values()) clearTimeout(t); seq.delete(dim); } }, 60_000).unref();
+
 function onReq(c, subId, filters) {
   if (typeof subId !== 'string' || !subId) return;
   if (!c.subs.has(subId) && c.subs.size >= MAX_SUBS) return send(c, ['CLOSED', subId, 'error: too many subscriptions']);
@@ -78,7 +154,7 @@ function onReq(c, subId, filters) {
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
-  res.end(JSON.stringify({ relay: 'chaosd6-bus', kind: KIND, up_s: Math.round((Date.now() - started) / 1000), clients: clients.size, ...stats }));
+  res.end(JSON.stringify({ relay: 'chaosd6-bus', kind: KIND, up_s: Math.round((Date.now() - started) / 1000), clients: clients.size, seq_dims: seq.size, ...stats }));
 });
 const wss = new WebSocketServer({ server, maxPayload: MAX_FRAME, perMessageDeflate: false });
 wss.on('connection', (ws, req) => {
@@ -96,8 +172,9 @@ wss.on('connection', (ws, req) => {
     if (m[0] === 'EVENT') { const evRaw = raw.slice(raw.indexOf(',') + 1, raw.lastIndexOf(']')).trim(); onEvent(c, m[1], evRaw); }
     else if (m[0] === 'REQ') onReq(c, m[1], m.slice(2));
     else if (m[0] === 'CLOSE') c.subs.delete(m[1]);
+    else if (typeof m[0] === 'string' && m[0].startsWith('CHAOS_SEQ')) onSeqMsg(c, m);
   });
-  ws.on('close', () => { clients.delete(c); slot.conns = Math.max(0, slot.conns - 1); });
+  ws.on('close', () => { clients.delete(c); slot.conns = Math.max(0, slot.conns - 1); for (const dim of c.seqDims || []) seq.get(dim)?.subs.delete(c); });
   ws.on('error', () => {});
 });
 // keepalive: a phone that drops off a network leaves a half-open socket — ping every 30 s, drop the silent ones

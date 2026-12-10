@@ -318,7 +318,8 @@ export const isBuildingFeature = (f) => !!f && (f.kind || 'building') === 'build
 // Per hex the edits replay in (at, creator id, made before vacated) order: a `made` stands when the hex is empty,
 // a `vacated` empties it — so without any `vacated` this is "first `at`, then creator id wins" as before.
 // A hex left empty by a `vacated` comes back as `{ q, r, vacated: true, by }` (featureAt answers null there).
-export function placedBuildingsFrom(units) {
+// `back(edit)` (optional): a `vacated` edit undone by time — a village tower risen again (js/villages.js towerRespawned).
+export function placedBuildingsFrom(units, back = null) {
   const evts = new Map();
   for (const u of units || []) {
     let list = []; try { list = JSON.parse(u?.world_edits_json || '[]'); } catch { list = []; }
@@ -326,6 +327,7 @@ export function placedBuildingsFrom(units) {
       if (!e || e.gone || !Number.isInteger(e.q) || !Number.isInteger(e.r)) continue;
       const made = !!e.made && e.id === `made:${e.q},${e.r}`, vacated = e.vacated === true && e.id === `moved:${e.q},${e.r}`;
       if (!made && !vacated) continue;
+      if (vacated && back && back(e)) continue;
       const k = `${e.q},${e.r}`;
       if (!evts.has(k)) evts.set(k, []);
       evts.get(k).push({ e, at: e.at ?? 0, by: String(u?.peer_id || ''), made });

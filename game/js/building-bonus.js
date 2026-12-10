@@ -303,6 +303,15 @@ export function fortressBankStep(prev, fz, add, turn, action) {
 // it (destroy order: permanents, then these tokens, then tile tokens). One positive token per element: it
 // replaces an earlier one of that element only if higher (effects.mjs placeStatBonusToken).
 export const FORTRESS_TOKEN_EFFECT = 'rule_building_fortress';
+// Keeps / Fortresses come back (user 2026-12-09: "the Keeps/Fortresses and Den/Lair/Hives should be respawned near by
+// their previous locations each 200 rounds in case they were destroyed"): a map fortress (a village building too —
+// each of its hexes is its fortress) broken by a stat buy or a ram stands again on its own hexes FORTRESS_RESPAWN_TURNS
+// turns (paper rounds) after the break — full value, to be banked anew. The break's turn: its `turn` (since
+// 2026-12-10), else its action / 3. A player tower (no map fortress there) never comes back.
+export let FORTRESS_RESPAWN_TURNS = 200;
+export const setFortressRespawnTurns = (n) => { if (Number.isInteger(n) && n > 0) FORTRESS_RESPAWN_TURNS = n; };   // test knob (peer TEST_RESPAWN_TURNS)
+export const goneTurnOf = (e) => Number.isInteger(e?.turn) ? e.turn : Math.floor((Number(e?.at) || 0) / 3);
+export const fortressRespawned = (seed, q, r, e, turn) => Number.isInteger(turn) && !!e && !!fortressAt(seed, q, r) && turn - goneTurnOf(e) >= FORTRESS_RESPAWN_TURNS;
 export const fortressTokenElem = (stat, elemToStat) => Object.keys(elemToStat || {}).sort().find(el => elemToStat[el] === stat) || null;
 // A dungeon on (q, r): { id, q, r, source } (explored or not — the caller reads `dng:q,r` edits).
 export function dungeonAt(seed, q, r) {

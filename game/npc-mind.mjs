@@ -17,7 +17,8 @@ import { authHeaders } from './oci-auth.mjs';
 export const MIND = {
   inform_gain: 1, inform_interest: 3,   // a true / believed tale: +1, +3 when it is what the NPC wants to hear
   inform_doubt: -2,                     // a lie they see through
-  intel_step: 5, intel_every: 50,       // the GateKeeper: ±5 between the two villages, once per pair per 50 turns per hero
+  intel_step: 5, intel_war: 10, intel_every: 50,   // the GateKeeper, once per pair per 50 turns per hero: "B wants to trade" +5 between the
+                                        // two villages, "B is about to attack you" −10 (user 2026-12-09: "to trigger a War"; war under WAR_BELOW 40)
   quiz_win: 5, quiz_lose: -5, quiz_every: 50,
   facts_max: 6,
 };
@@ -95,12 +96,12 @@ export function informContradictions(ledger, vid) {
 }
 
 // ---- the GateKeeper's intel ---------------------------------------------------------------------------------------
-// "B wants to attack you" (−5 between told and B) / "B wants to trade with you" (+5); the truth is their relation now
+// "B is about to attack you" (−10 between told and B — a war under 40) / "B wants to trade with you" (+5); the truth is their relation now
 // (under 50: attack). → the two options for one village B
 export function intelOptions(told, B, relation) {
   const truth = relation < 50 ? 'attack' : 'trade';
-  return ['attack', 'trade'].map(claim => ({ claim, lie: claim !== truth, d: claim === 'attack' ? -MIND.intel_step : MIND.intel_step,
-    text: claim === 'attack' ? `⚔️ ${B.team} wants to attack you.` : `🤝 ${B.team} wants to trade with you.` }));
+  return ['attack', 'trade'].map(claim => ({ claim, lie: claim !== truth, d: claim === 'attack' ? -MIND.intel_war : MIND.intel_step,
+    text: claim === 'attack' ? `⚔️ ${B.team} is about to attack you!` : `🤝 ${B.team} wants to trade with you.` }));
 }
 export const intelPeriod = (turn) => Math.floor((Number(turn) || 0) / MIND.intel_every);
 export const intelEditId = (pair, vid, turn) => `vintel:${pair}:${vid}:${intelPeriod(turn)}`;

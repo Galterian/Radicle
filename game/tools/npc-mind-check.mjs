@@ -57,9 +57,9 @@ eq('villageRep: a believed tale +3, then caught lying −5 more', [villageRep('s
 const fr = { id: 'vil:9,9', team: 'Frostshade Village', race: 'race_high_elves' };
 const rel = villageRelation(vv, fr);
 const io = intelOptions(vv, fr, rel);
-eq('intel: attack under 50 is the truth, ±5', [io.map(o => o.claim), io.find(o => !o.lie).claim, io.map(o => o.d)], [['attack', 'trade'], rel < 50 ? 'attack' : 'trade', [-5, 5]]);
-const ie = { id: intelEditId(pairKey(vv.id, fr.id), vv.id, 120), v: vv.id, v2: fr.id, d: -5 };
-eq('an intel edit moves the two villages (diplomacyLedger)', villageRelation(vv, fr, diplomacyLedger([led('peer:a', [ie])])) - rel, rel >= 5 ? -5 : -rel);
+eq('intel: attack under 50 is the truth, attack −10 / trade +5', [io.map(o => o.claim), io.find(o => !o.lie).claim, io.map(o => o.d)], [['attack', 'trade'], rel < 50 ? 'attack' : 'trade', [-10, 5]]);
+const ie = { id: intelEditId(pairKey(vv.id, fr.id), vv.id, 120), v: vv.id, v2: fr.id, d: -10 };
+eq('an intel edit moves the two villages (diplomacyLedger)', villageRelation(vv, fr, diplomacyLedger([led('peer:a', [ie])])) - rel, rel >= 10 ? -10 : -rel);
 eq('once per pair per 50 turns', [intelEditId('a|b', 'a', 120), intelEditId('a|b', 'a', 149), intelEditId('a|b', 'a', 150)], ['vintel:a|b:a:2', 'vintel:a|b:a:2', 'vintel:a|b:a:3']);
 // ---- quizzes
 const others = Object.entries(cat.behaviours.races).filter(([r]) => r !== 'race_orcs').map(([, m]) => m);

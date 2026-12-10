@@ -79,7 +79,7 @@ export function villageFull(seed, v, units, gone = new Map()) {
 // The target (condition a): the nearest known den not broken within den_radius (past the village's own cleared disc),
 // else the nearest found village at war. `known(q, r)`: on the spawner's map. → { kind, id, q, r, name, dist } | null.
 export function pickRaidTarget(seed, v, edits, ledger, cfg, known = () => true) {
-  const dens = densNear(seed, v.q, v.r, cfg.den_radius).filter(d => d.dist > (v.clear_radius ?? 6) && known(d.q, d.r) && !denState(seed, d, edits).broken);
+  const dens = densNear(seed, v.q, v.r, cfg.den_radius, { full: true }).filter(d => d.dist > (v.clear_radius ?? 6) && known(d.q, d.r) && !denState(seed, d, edits).broken);
   if (dens.length) { const d = dens[0]; return { kind: 'den', id: d.id, q: d.q, r: d.r, name: d.source || 'the den', dist: d.dist }; }
   const war = villageRelations(seed, v, ledger).filter(x => x.war)[0];
   if (war) { const o = war.village, at = o.wall?.outer || { q: o.q, r: o.r }; return { kind: 'village', id: o.id, q: at.q, r: at.r, name: o.team, dist: Math.round(dist(v, o)) }; }

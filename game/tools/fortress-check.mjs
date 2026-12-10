@@ -11,6 +11,7 @@ import { setBuildingSkills } from '../js/building-bonus.js';
 import { BUILDING_SKILLS } from '../skills.mjs';
 setBuildingSkills(BUILDING_SKILLS);   // skill isolation: the building skill list comes from the skill definitions (flags.buildingSkill)
 import { tileInRing } from '../join-plan.mjs';
+import { denFortress, denState } from '../js/dens.js';   // a den is a stat-buy target too (2026-12-10)
 import { rollDice, placeStatBonusToken, rule24Order, playableEffects, EFFECT_RULES, TRAP_POWER, builtinEffectEntries } from '../effects.mjs';
 
 const sha = s => createHash('sha256').update(s).digest('hex');
@@ -195,6 +196,7 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
   const candSrc = cut('const candidatesOf = (e) => {', '\n    };');
   const endRoundSrc = cut('async function endRound() {', '\n}\n');
   const worldGoneSrc = cut('const worldGone = (id, why) =>', '\n');
+  const standsSrc = cut('function statBuyTargetStands(id, ed) {', '\n}\n');
   const elems = JSON.parse(fs.readFileSync(new URL('../../data/elements.json', import.meta.url), 'utf8')).entries;
   const ELEM_TO_STAT = {};
   for (const e of elems) ELEM_TO_STAT[e.id] = String(active('elements.json', e.id).data?.stat || '').replace(/^stat_/, '');
@@ -222,7 +224,7 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
     const { MAP_SEED, view, worldEditsNow, FORTRESS, PEER_ID_STRING, PEER_LABEL, hg, entity, destroyOutcomes, hexDistance, buildingBonusAt, fortressAt, fortressDistance,
       fortressBankStep, rollDice, sha256Hex, fortressBonusDice, fortressBonusOf, fortressTokenElem, ELEM_TO_STAT, placeStatBonusToken,
       FORTRESS_TOKEN_EFFECT, liveWorldEdits, rule24Order, permStats, permPowerOf, console, broadcastUI, handMsg } = deps;
-    const _autosave = null, log = () => {}, stat = deps.stat;
+    const _autosave = null, log = () => {}, stat = deps.stat, denFortress = deps.denFortress, denState = deps.denState;
     const parseJson = (s, dflt) => { try { const v = JSON.parse(s || ''); return Array.isArray(v) ? v : dflt; } catch { return dflt; } };
     const statRaw = (v, sk) => Math.max(0, v?.['stat_' + sk] ?? 0);
     const linkedStat = () => 0;
@@ -235,13 +237,14 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
     ${buySrc}
     ${applySrc}
     ${worldGoneSrc}
+    ${standsSrc}
     ${candSrc}
     return { statOf, fortressStatBuy, applyFortressOutcomes, worldGone, candidatesOf };`);
   const peerAt = (destroyOutcomes, stat = S) => build({
     MAP_SEED: SEED, view, worldEditsNow: gone(), FORTRESS, PEER_ID_STRING: ME, PEER_LABEL: 'me', hg, entity, destroyOutcomes, hexDistance, buildingBonusAt, fortressAt, fortressDistance,
     fortressBankStep, rollDice, sha256Hex: sha, fortressBonusDice, fortressBonusOf, fortressTokenElem, ELEM_TO_STAT, placeStatBonusToken, FORTRESS_TOKEN_EFFECT,
     liveWorldEdits: gone, rule24Order, permStats: (pid) => pid === 'effect_test' ? [S] : [], permPowerOf: (id) => JSON.parse(view.get(id)?.perm_power_json || '{}'), console: quiet, stat,
-    broadcastUI: (m) => notices.push(m.notice), handMsg: (x) => x,
+    broadcastUI: (m) => notices.push(m.notice), handMsg: (x) => x, denFortress, denState,
   });
   // One action of mine: the resolver half (every peer) and my doResolution half (worldGone, then applyFortressOutcomes).
   const act = (emit) => {
@@ -276,7 +279,9 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
   eq('peer path: still in my stat', peerAt([]).statOf(ME, S), 20 + hi);
   eq('peer path: endRound never touches stat tokens', /statTokens/.test(endRoundSrc), false);
   const writers = src.split('\n').filter(l => /entity\.statTokens\s*=[^=]/.test(l)).map(l => l.trim());
-  eq('peer path: every write of entity.statTokens is init / placeStatBonusToken / a Rule 24 removal by id / the death drop', writers.filter(l => !(/= \[\];/.test(l) || /placeStatBonusToken|pl\.tokens/.test(l) || /filter\(t => t\.id !== d\.id\)/.test(l) || /^if \(fzLost\.length\)/.test(l) || /^if \(t\.from === 'stat'\)/.test(l))), []);   // + Throw (2026-12-07; never a fortress token — effCtx.statTokensOf)
+  eq('peer path: every write of entity.statTokens is init / placeStatBonusToken / a Rule 24 removal by id / the death drop', writers.filter(l => !(/= \[\];/.test(l) || /placeStatBonusToken|pl\.tokens/.test(l) || /filter\(t => t\.id !== d\.id\)/.test(l) || /^if \(fzLost\.length\)/.test(l) || /^if \(t\.from === 'stat'\)/.test(l)
+    || /relic_until !== 'next_attack'/.test(l) || /filter\(t => t\.id !== o\.id\)/.test(l)   // City-Heart relic tokens (2026-12-07; their own ids, never a fortress token)
+    || /= merge\(entity\.statTokens, kp\.tokens\)/.test(l))), []);   // + Throw (2026-12-07; never a fortress token — effCtx.statTokensOf); + the tokens kept over an exit, back at boot (2026-12-09)
   // Rule 24: the foe next to me emits my token's stat: my permanents first, then this token, then tile tokens.
   entity.permanents.add('effect_test'); publish();
   view.set(ME, { ...view.get(ME), perm_power_json: JSON.stringify({ effect_test: 3 }) });

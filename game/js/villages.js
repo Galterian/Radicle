@@ -58,6 +58,22 @@ const GEOM = {
 };
 export const villageGeometry = (seed) => GEOM[layoutMark(seed)];
 export const TOWER_HP = 4, TOWER_RANGE = 4;   // a wall tower: 4 HP, shoots the nearest enemy of its village within 4 once a turn
+// Towers are rebuilt (user 2026-12-10: "The towers can be respawned near by its previous location again, only after 50
+// turns after being destroyed … the reverse counter will count the respawn period in the village hearth", then "on the
+// same place with a build in progress for 3 turns, in case the same place is occupied put it on the nearby possible
+// place"): TOWER_RESPAWN_TURNS after a tower falls (its `moved:q,r` vacated edit — its last HP or a ram) it is due; at
+// the turn's last action the resolver picks the site — its own hex, or the nearest free one within 3 (towerSite) — and
+// the peers record `twrb:<own q,r>` { v, q, r, start }; it is a construction site (blocks, the construction sprite) for
+// TOWER_BUILD_TURNS turns, then it stands at full HP. The village builder may still mend it sooner (`made:`). The fall's
+// turn: its `turn` (since 2026-12-10), else its action / 3. Pure in the edits + the clock (peer hg.turn, browser state.turn).
+export let TOWER_RESPAWN_TURNS = 50;
+export const TOWER_BUILD_TURNS = 3;
+export const setTowerRespawnTurns = (n) => { if (Number.isInteger(n) && n > 0) TOWER_RESPAWN_TURNS = n; };   // test knob (peer TEST_RESPAWN_TURNS)
+let towerClock = () => null;
+export const setTowerClock = (fn) => { towerClock = typeof fn === 'function' ? fn : () => null; };
+const fellTurnOf = (e) => Number.isInteger(e?.turn) ? e.turn : Math.floor((Number(e?.at) || 0) / 3);
+export const towerBackTurn = (e) => fellTurnOf(e) + TOWER_RESPAWN_TURNS;
+export const towerRespawned = (e, turn = towerClock()) => Number.isInteger(turn) && e?.vacated === true && turn >= towerBackTurn(e);
 // Tower wear (R8, user 2026-11-29): each Attack on the tower hex (a tile Attack from next to it) and each siege stone /
 // bolt that strikes it is one hit — `vtwr:q,r#<action>:<who>` { v, d: 1 } in the hitter's world edits; a mason's
 // rebuild (`made:q,r`) starts it at TOWER_HP again. At 0 HP it falls (the hitter records `moved:q,r` vacated, the way a
@@ -67,6 +83,7 @@ export function towerHits(edits, q, r) {
   let made = -Infinity, hits = 0;
   const list = [...(edits || [])];
   for (const e of list) if (e?.id === `made:${key}` && !e.gone) made = Math.max(made, e.at ?? 0);
+  for (const e of list) if (typeof e?.id === 'string' && e.id.startsWith('twrb:') && e.q === q && e.r === r && Number.isInteger(e.start)) made = Math.max(made, (e.start + TOWER_BUILD_TURNS) * 3 - 1);   // rebuilt here: full HP
   for (const e of list) {
     const id = typeof e?.id === 'string' ? e.id : '';
     if (!id.startsWith(`vtwr:${key}#`) || seen.has(id) || !((e.at ?? 0) > made)) continue;
@@ -205,7 +222,9 @@ function halfTemplate(id, t, grow = 0) {
     engines.slice(0, 3).forEach((e, i) => { const npc = siegeNpcOf(t.race, kinds[i]); if (npc) out.residents.push({ npc, at: e.at, post: 'siege', dir: e.dir }); });
   } else if (outpost) {
     const at = toDist(COMPASS[0][1], disc);
-    towers.push({ dir: 'north', at, building: towerB });
+    // 4 towers in every village (user 2026-12-10): the north one as before, then east / south / west on the edge
+    const held = new Set([...taken, ...out.residents.map(rs => `${rs.at[0]},${rs.at[1]}`)]);   // never on a building or a resident
+    for (const [dir, v] of COMPASS) { let a = dir === 'north' ? at : toDist(v, disc); for (let d = disc + 1; dir !== 'north' && held.has(`${a[0]},${a[1]}`) && d <= disc + 3; d++) a = toDist(v, d); towers.push({ dir, at: a, building: towerB }); }
     const npc = siegeNpcOf(t.race, 'ballista');
     if (npc) out.residents.push({ npc, at: toDist(at, Math.max(1, disc - 1)), post: 'siege', dir: 'north' });
   }
@@ -342,8 +361,9 @@ function nativeTemplate(id, t, spaced = false) {
     engines.slice(0, 3).forEach((e, i) => { const npc = siegeNpcOf(t.race, kinds[i]); if (npc) out.residents.push({ npc, at: e.at, post: 'siege', dir: e.dir }); });
   } else if (outpost) {
     const at = toDist(COMPASS[0][1], disc + 1);
-    towers.push({ dir: 'north', at, building: towerB });
-    taken.add(key(at));
+    // 4 towers in every village (user 2026-12-10): north (as before), east, south, west just past the disc
+    const held = new Set(out.residents.map(rs => key(rs.at)));   // never on a resident (nor a building: taken)
+    for (const [dir, v] of COMPASS) { let a = dir === 'north' ? at : toDist(v, disc + 1); for (let d = disc + 2; dir !== 'north' && (taken.has(key(a)) || held.has(key(a))) && d <= disc + 4; d++) a = toDist(v, d); towers.push({ dir, at: a, building: towerB }); taken.add(key(a)); }
     const npc = siegeNpcOf(t.race, 'ballista');
     if (npc) out.residents.push({ npc, at: freeNear(toDist(at, disc)), post: 'siege', dir: 'north' });
   }
@@ -745,16 +765,17 @@ export function villageRelations(seed, v, ledger) {
 }
 // Repairs (the village mason, 2026-11-25): `vfix:q,r` { q, r, at } puts a broken village building back — a `bld:q,r`
 // gone edit counts only when no repair of that hex is as late. → the Set of 'q,r' still broken.
-export function brokenHexes(edits) {
+// `back(k, edit)` (optional): the break `edit` of hex k is undone by time — a fortress respawned (building-bonus.js).
+export function brokenHexes(edits, back = null) {
   const gone = new Map(), fixed = new Map();
   for (const e of edits || []) {
     if (typeof e?.id !== 'string') continue;
     let m = /^bld:(-?\d+),(-?\d+)$/.exec(e.id);
-    if (m && e.gone) { const k = `${m[1]},${m[2]}`; gone.set(k, Math.max(gone.get(k) ?? -Infinity, e.at ?? 0)); continue; }
+    if (m && e.gone) { const k = `${m[1]},${m[2]}`, cur = gone.get(k); if (!cur || (e.at ?? 0) > (cur.at ?? 0)) gone.set(k, e); continue; }
     m = /^vfix:(-?\d+),(-?\d+)/.exec(e.id);
     if (m) { const k = `${m[1]},${m[2]}`; fixed.set(k, Math.max(fixed.get(k) ?? -Infinity, e.at ?? 0)); }
   }
-  return new Set([...gone].filter(([k, at]) => !(fixed.get(k) >= at)).map(([k]) => k));
+  return new Set([...gone].filter(([k, e]) => !(fixed.get(k) >= (e.at ?? 0)) && !(back && back(k, e))).map(([k]) => k));
 }
 export const standingOf = (rep, rp) => rep < rp.hostile ? 'hostile' : rep >= rp.ally_all ? 'ally' : rep >= rp.enter ? 'welcome' : 'stranger';
 // The village's ruler (user 2026-12-06: "at 90 % the village chooses you as its Major/King/Governor/Ruler …"): a hero
@@ -777,4 +798,58 @@ export function villageRuler(seed, v, ledger) {
   if (!Number.isFinite(need)) return null;
   for (const c of rulerClaims(v, ledger)) if (villageRep(seed, v, c.peer_id, ledger, c.race) >= need) return { ...c, title: rulerTitle(v) };
   return null;
+}
+
+// The life of one tower (tw: a v.towers entry) from the edits on `turn`: { stage, q, r, … } — 'up' (standing at q, r;
+// `moved` when rebuilt off its own hex), 'down' (fallen, `back` = the turn it is due), 'due' (fallen, rebuilding may
+// start), 'building' (a construction site at q, r until `done`). A mason's `made:` on its own hex after the fall stands it up.
+const latestOf = (list, id, ok) => { let b = null; for (const e of list) if (e?.id === id && ok(e) && (!b || (e.at ?? 0) > (b.at ?? 0))) b = e; return b; };
+export function towerState(tw, edits, turn = towerClock()) {
+  const list = Array.isArray(edits) ? edits : [...(edits || [])];
+  const o = `${tw.q},${tw.r}`, T = Number.isInteger(turn) ? turn : null;
+  const fallO = latestOf(list, `moved:${o}`, e => e.vacated === true);
+  const madeO = latestOf(list, `made:${o}`, e => !e.gone && !!e.made);
+  const build = latestOf(list, `twrb:${o}`, e => Number.isInteger(e.q) && Number.isInteger(e.r) && Number.isInteger(e.start));
+  const fallen = (f) => { const back = towerBackTurn(f); return { stage: T !== null && T >= back ? 'due' : 'down', q: tw.q, r: tw.r, back, fell: f.at ?? 0 }; };
+  if (build && (build.at ?? 0) > (fallO?.at ?? -Infinity) && (build.at ?? 0) > (madeO?.at ?? -Infinity)) {
+    const s = `${build.q},${build.r}`, done = build.start + TOWER_BUILD_TURNS;
+    const fallS = s === o ? null : latestOf(list, `moved:${s}`, e => e.vacated === true && (e.at ?? 0) > (build.at ?? 0));
+    if (fallS) return fallen(fallS);
+    return { stage: T !== null && T >= done ? 'up' : 'building', q: build.q, r: build.r, done, moved: s !== o };
+  }
+  if (fallO && !((madeO?.at ?? -Infinity) >= (fallO.at ?? 0))) return fallen(fallO);
+  return { stage: 'up', q: tw.q, r: tw.r };
+}
+// Where a due tower is rebuilt: its own hex if `isFree(q, r)`, else the first free hex of the rings 1..maxRing around it.
+export function towerSite(tw, isFree, maxRing = 3) {
+  for (let d = 0; d <= maxRing; d++) for (const [dq, dr] of d ? ringOffsets(d) : [[0, 0]]) if (isFree(tw.q + dq, tw.r + dr)) return { q: tw.q + dq, r: tw.r + dr };
+  return null;
+}
+// The placed-building overlay (features.js placedBuildingsFrom's list) with the rebuilt towers: a construction site
+// (blocking, its construction sprite) while 'building', a tower where one was rebuilt off its own hex, and its own hex
+// no longer vacated once it stands there again.
+export function towerOverlay(seed, placed, edits, turn = towerClock()) {
+  if (!cat) return placed;
+  const list = Array.isArray(edits) ? edits : [...(edits || [])];
+  const keys = [...new Set(list.filter(e => typeof e?.id === 'string' && e.id.startsWith('twrb:') && typeof e.v === 'string').map(e => `${e.v}|${e.id.slice(5)}`))].sort();
+  if (!keys.length) return placed;
+  const byHex = new Map((placed || []).map(b => [`${b.q},${b.r}`, b]));
+  for (const k of keys) {
+    const [vid, o] = k.split('|');
+    const v = villageById(seed, vid), tw = v?.towers?.find(t => `${t.q},${t.r}` === o);
+    if (!tw) continue;
+    const st = towerState(tw, list, turn), at = `${st.q},${st.r}`;
+    if (st.stage === 'up' && !st.moved) { if (byHex.get(at)?.vacated) byHex.delete(at); continue; }
+    if (st.stage !== 'building' && st.stage !== 'up') continue;
+    const def = cat.buildings[tw.building], building = st.stage === 'building';
+    byHex.set(at, { q: st.q, r: st.r, kind: 'wall', by: 'village', label: `${v.name} ${def?.name || 'Tower'}${building ? ' (being built)' : ''}`,
+      path: (building ? def?.sprites?.construction : null) || def?.sprites?.base || '',
+      desc: building ? `${v.team} rebuild their ${tw.dir} tower here — it stands on turn ${st.done}.` : `${v.team}'s ${tw.dir} tower, rebuilt beside its old place.` });
+  }
+  return [...byHex.values()].sort((a, b) => a.q - b.q || a.r - b.r);
+}
+// The towers of a village now (the heart card's counter, 2026-12-10): [{ q, r, dir, stage, up, hp, back?, done? }].
+export function villageTowerStatus(v, edits, turn = towerClock()) {
+  const list = [...(edits || [])];
+  return (v?.towers || []).map(tw => { const st = towerState(tw, list, turn); return { ...st, dir: tw.dir, up: st.stage === 'up', hp: st.stage === 'up' ? towerHp(list, st.q, st.r) : 0 }; });
 }

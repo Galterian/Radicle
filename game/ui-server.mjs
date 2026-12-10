@@ -272,6 +272,9 @@ async function freePortRun(start, count) {
 
 // Env shared by every peer this launcher spawns. DISCOVERY_URL is only passed
 // through if start-all was told to run the optional LAN mirror.
+// The device id (solo-region relay L1, 2026-12-10): every unit this launcher starts (and every unit they spawn) carries
+// it in its snapshot — a region whose units all share the hero's device may be paced by a local relay.
+process.env.DEVICE_ID ||= 'dev:' + randomBytes(6).toString('hex');
 function commonPeerEnv() {
   return {
     // Only forward the two push-cadence env vars if they're set — otherwise

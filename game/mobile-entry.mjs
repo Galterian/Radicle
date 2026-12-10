@@ -88,6 +88,7 @@ Symbol.asyncDispose ??= Symbol.for('nodejs.asyncDispose');
 
 // The env as the app started me (before any join / menu pick): a Dimension Out back to the start menu (below)
 // resets to it before the next pick.
+process.env.DEVICE_ID ||= 'dev:' + Math.random().toString(36).slice(2, 14);   // solo-region relay L1: the phone's units share it
 const BASE_ENV = { ...process.env };
 // Deep-link join (chaosd6://join?dim=&rid=&peer=&nid=&commit=, forwarded by
 // EmbeddedPeer.gd as JOIN_URI): read the dim's Doors from radicle-httpd and
