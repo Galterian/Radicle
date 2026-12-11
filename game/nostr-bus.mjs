@@ -68,6 +68,17 @@ const FAST_BURST = 20;
 const MAX_EVENT_BYTES = 48_000;             // content of one bundle (relays cap events at ~64–128 KB)
 const ZIP_FROM = 1024;                      // deflate a bundle from this many JSON bytes on
 const IDLE_CLOSE_MS = 60_000;               // a transport with no bus left closes its sockets after this
+// Same-process fast lane (lag program P6, 2026-12-11): the phone's hero and its team-host workers are isolates of ONE
+// process with no machine hub, so their commits / reveals went out to the internet relays and back (phone /lag: every
+// unit still missing at a wait's end sat in another isolate of the same phone). A BroadcastChannel per dimension tag
+// hands env / state / clock items to every other isolate at once; a realm (this module instance) skips its own
+// messages — its buses already get the transport's local echo. Receivers dedupe as for any copy (envelope _hash,
+// idempotent state merges); the relays still carry every item. LOCAL_LANE=0: off, =1: on even beside a machine hub; default: only without one (2026-12-11 desktop A/B, hub present: lane on swarm-0446 16 div / 620 catch-ups vs off swarm-0505 0 / 464 — the hub's echo already covers it, the lane only doubled every item).
+const LOCAL_LANE = process.env.LOCAL_LANE === '0' ? 'off' : process.env.LOCAL_LANE === '1' ? 'on' : 'auto';
+const LOCAL_TYPES = new Set(['env', 'state', 'clock']);
+const REALM = Math.random().toString(36).slice(2, 12);
+let LocalBC = globalThis.BroadcastChannel || null;
+if (!LocalBC) { try { LocalBC = (await import('node:worker_threads')).BroadcastChannel; } catch { LocalBC = null; } }
 
 const utf8 = new TextEncoder();
 
@@ -335,7 +346,7 @@ export function createNostrBus({ relays = DEFAULT_RELAYS, dimId, label = 'peer',
   const dTag = `${TAG_PREFIX}${dimId}`;
   const hub = process.env.NOSTR_HUB_URL || '';
   const tr = hub ? hubTransport(hub, relays) : sharedTransport(relays);
-  const counts = { sent: 0, received: 0 };
+  const counts = { sent: 0, received: 0, local: 0 };
   let closed = false;
   const me = {
     dTag, meter,
@@ -349,6 +360,19 @@ export function createNostrBus({ relays = DEFAULT_RELAYS, dimId, label = 'peer',
     opened(url) { if (closed) return; try { onOpen?.(url); } catch (e) { warn(`[${label}] nostr onOpen error: ${e.message}`); } },
   };
   tr.register(me);
+  let bc = null;
+  if (LocalBC && (LOCAL_LANE === 'on' || (LOCAL_LANE === 'auto' && !hub))) {
+    try {
+      bc = new LocalBC(`chaosd6-local:${dTag}`);
+      bc.onmessage = (ev) => {
+        const m = ev?.data;
+        if (closed || !m || m.realm === REALM || !m.item) return;
+        counts.local++;
+        me.deliver(m.item, { from: m.item.from, relay: 'local', created_at: Math.floor(Date.now() / 1000), sent_at: m.item.sent_at }, m.bytes || 0);
+      };
+      bc.unref?.();
+    } catch { bc = null; }
+  }
   return {
     get pubkey() { return tr.pubkey; },
     relays: [...relays],
@@ -357,10 +381,11 @@ export function createNostrBus({ relays = DEFAULT_RELAYS, dimId, label = 'peer',
       const item = { type, payload, from: label, sent_at: Date.now() };
       const n = tr.enqueue(me, dTag, item);
       if (n) { counts.sent++; meter?.('out', type, payload?.type, JSON.stringify(payload ?? null).length * n); }
+      if (bc && LOCAL_TYPES.has(type)) { try { bc.postMessage({ realm: REALM, item }); } catch {} }   // P6 same-process lane
       return n;
     },
-    stats() { const s = tr.stats(); return { ...s, sent: counts.sent, received: counts.received }; },
-    close() { closed = true; tr.unregister(me); },
+    stats() { const s = tr.stats(); return { ...s, sent: counts.sent, received: counts.received, local: counts.local }; },
+    close() { closed = true; tr.unregister(me); try { bc?.close(); } catch {} },
   };
 }
 

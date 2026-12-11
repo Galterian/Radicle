@@ -1764,7 +1764,7 @@ function updateGuidePills() {
       continue;
     }
     const head = `📜 ${x.team ? `${x.team.replace(/ (Village|Outpost)$/, '')}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}`;
-    items.push({ cls: `quest${x.ready ? ' ready' : ''}`, key: `q:${x.id}`, text: `${head}${here && at ? ` — ${where(at)}` : ''}`, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${at ? ' — click: walk towards the village' : ''}`, to: at });
+    items.push({ cls: `quest${x.ready ? ' ready' : ''}`, key: `q:${x.id}`, text: `${head}${here && at ? ` — ${x.goal && !x.ready ? `${x.goal}: ` : ''}${where(at)}` : ''}`, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${at ? (x.goal && !x.ready ? ` — the goal: ${x.goal} — click: walk there` : ' — click: walk towards the village') : ''}`, to: at });
   }
   const sig = items.map(i => `${i.key}|${i.text}|${i.cls}`).join('\n');
   if (sig === guideSig) return;
@@ -1881,7 +1881,9 @@ function renderRoster() {
       const mod = statTokens.filter(t => t.stat === key).reduce((a, t) => a + t.value, 0);
       const bld = buildingStatOf(e, key);
       const tile = tileStatOf(e, key);
-      return `${mod ? `${v}${mod > 0 ? '+' : '−'}${Math.abs(mod)}` : v}${bld ? `+${bld}⌂` : ''}${tile ? `+${tile}◆` : ''}`;
+      // ∀ Awake (2026-12-11: "its ability does not work" — the lend counted in the resolver but showed nowhere)
+      let lend = 0; try { lend = Number(JSON.parse(e.awake_lend_json || 'null')?.stats?.[key]) || 0; } catch {}
+      return `${mod ? `${v}${mod > 0 ? '+' : '−'}${Math.abs(mod)}` : v}${bld ? `+${bld}⌂` : ''}${tile ? `+${tile}◆` : ''}${lend ? `+${lend}☀` : ''}`;
     };
     const lost = e.lost_actions > 0 ? `<span class="pill perm" title="lost actions">⏳ ${e.lost_actions}</span>` : '';
     let pens = [];

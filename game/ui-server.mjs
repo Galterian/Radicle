@@ -384,7 +384,7 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
   // village (clear_radius + 1 hexes from its centre, its buildings inside the reveal), so a test meets its villagers,
   // quests and centre card at once; the test foes start ~20 hexes further out so they don't kill the hero first.
   // TEST_NEAR_VILLAGE=inside: the hero starts at the village centre instead (meets the smith, wizard, mercenary, trader).
-  if (test && /^(1|inside)$/.test(process.env.TEST_NEAR_VILLAGE || '')) {
+  if ((test || /^Swarm-/.test(DIM_NAME)) && /^(1|inside)$/.test(process.env.TEST_NEAR_VILLAGE || '')) {   // (+ Swarm-*: 2026-12-11 L20 load test on the public bus)
     const seed = MAP_SEED;
     const v = villageNearSpawn(seed);
     if (v) {

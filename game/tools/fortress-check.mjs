@@ -225,6 +225,7 @@ eq('seeker defaults', seekerConfig({}), { min: 20, max: 30, radius: 5, turns: 1 
       fortressBankStep, rollDice, sha256Hex, fortressBonusDice, fortressBonusOf, fortressTokenElem, ELEM_TO_STAT, placeStatBonusToken,
       FORTRESS_TOKEN_EFFECT, liveWorldEdits, rule24Order, permStats, permPowerOf, console, broadcastUI, handMsg } = deps;
     const _autosave = null, log = () => {}, stat = deps.stat, denFortress = deps.denFortress, denState = deps.denState;
+    const quiet = false, IS_HUMAN = true, IS_COMPANION = false; let fortressNote = null, lastFortressNote = null;   // 2026-12-11 HUD notice of a stat buy turned away
     const parseJson = (s, dflt) => { try { const v = JSON.parse(s || ''); return Array.isArray(v) ? v : dflt; } catch { return dflt; } };
     const statRaw = (v, sk) => Math.max(0, v?.['stat_' + sk] ?? 0);
     const linkedStat = () => 0;

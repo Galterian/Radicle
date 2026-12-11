@@ -1482,10 +1482,19 @@ function onRevived(owner, permId) {
 let ownerSeenHolding = false, vanishing = false, boundSeenListed = false;   // boundSeenListed: my owner's summoned_csv has named me
 let ownerHoldAt = Date.now();   // companion: when my owner last told me they still hold the permanent
 let ownerHint = null;            // companion: { tile_q, tile_r, life, at } off that heartbeat — follow it even when gossip lags
+// Life 0 waits until the action I am in has resolved (swarm-1702 T40.R3: five raiders vanished mid-planning; each one's
+// own resolver dropped its fallback move — lifeOf(me) reads entity.life — while every other peer, holding their alive
+// snapshots, played it: two contested hexes, opposite outcomes). endRound (or a 15 s safety timer) finishes it.
+let vanishAt = -1;
 function vanish(why) {
   if (vanishing) return;
-  vanishing = true; entity.life = 0;
+  vanishing = true; vanishAt = hg.action;
   console.log(`[${PEER_LABEL}] ${why} — I vanish`);
+  setTimeout(vanishNow, 15_000).unref?.();
+}
+function vanishNow() {
+  if (vanishAt === -2) return;
+  vanishAt = -2; entity.life = 0;
   // Say it twice so the mesh holds my corpse before the process is gone.
   publishPublicState().catch(() => {}).finally(() => setTimeout(() => publishPublicState().catch(() => {}).finally(() => setTimeout(() => peerExit(0), 2500)), 1500));
 }
@@ -2885,7 +2894,7 @@ function currentStateSnapshot(slim = false) {
     ...(IS_FOLLOWER && myHire ? { hire_until: myHire.until, ...(myHire.over ? { hire_over: 1 } : {}), ...(HIRED_BUILDER ? { hire_walls: wallsThisHire(entity.worldEdits, myHire.at) } : {}), ...(HIRED_WIZ ? { hire_traps: heroTrapsLaid(entity.worldEdits, UNIT_LABEL, myHire.at) } : {}) } : {}),   // 2026-11-30: 100 turns a hire, 30 walls a hire
     // phase D (cosmetic / planning, not hashed): the wizard laying a trap, what my trap seeking found, my seekers searching
     ...(WIZARD_TRAPS && trapOut ? { trap_out: '1' } : {}),
-    ...(chargesJson(myCharges) ? { charges_json: chargesJson(myCharges) } : {}),   // phase E: Smith charges
+    charges_json: chargesJson(myCharges),   // phase E: Smith charges — always ('' = none: swarm-0536 T42.R2, a dropped field kept my last Martial arts charge alive in every merge but mine)
     ...(myMoveFrom ? { mv_from: myMoveFrom } : {}),
     ...(HIRED_WIZ ? { trap_laying_json: JSON.stringify(hiredTrapLaying ? { q: hiredTrapLaying.q, r: hiredTrapLaying.r, effect_id: hiredTrapLaying.effect_id } : null) } : {}),
     ...(WIZARD_TRAPS ? { trap_laying_json: JSON.stringify(trapLaying ? { q: trapLaying.q, r: trapLaying.r, effect_id: trapLaying.effect_id } : null) } : {}),
@@ -4403,26 +4412,56 @@ function inSoloRegion() {
   if (soloCache.a === hg.action) return soloCache.on;
   let on = false;
   if (IS_HUMAN && !IS_COMPANION) on = soloTurn === hg.turn;
+  // (my hero still in the turn before mine — it lags, its solo_turn is that turn: still its solo region, L20 2026-12-11)
   else if (Number.isInteger(entity.tile?.q)) {
     const me = { q: entity.tile.q, r: entity.tile.r };
-    for (const p of peersPublic.values()) if (Number(p?.human) === 1 && p.device === DEVICE_ID && p.solo_turn === hg.turn && Number.isInteger(p.tile_q) && _hd(me, { q: p.tile_q, r: p.tile_r }) <= COMMITTER_RADIUS + SOLO_MARGIN) { on = true; break; }
+    for (const p of peersPublic.values()) if (Number(p?.human) === 1 && p.device === DEVICE_ID && (p.solo_turn === hg.turn || (p.solo_turn === hg.turn - 1 && p.turn === hg.turn - 1)) && Number.isInteger(p.tile_q) && _hd(me, { q: p.tile_q, r: p.tile_r }) <= COMMITTER_RADIUS + SOLO_MARGIN) { on = true; break; }
   }
   soloCache = { a: hg.action, on };
   return on;
 }
+// The hero of my device paces its solo region (user 2026-12-11: "after 20 units to manage my character misses almost
+// all of its actions" — L20 on 2 cores: the slow hero fell > 1.5 s behind, its own allies / villagers moved on and the
+// hero's catch-up threw its action away, 27 of 108). Nobody else is in a solo region, so its units wait for it longer.
+const SOLO_HERO_WAIT_MS = Math.max(SOLO_WAIT_MS, Number(ENV.SOLO_HERO_WAIT_MS ?? 6000));
 function waitingOnSoloMember(map, phase) {
-  if (!SOLO_WAIT_MS || Date.now() > phaseEndsAt + SOLO_WAIT_MS || !inSoloRegion()) return false;
+  if (!SOLO_WAIT_MS || Date.now() > phaseEndsAt + SOLO_HERO_WAIT_MS || !inSoloRegion()) return false;
   const seen = map.get(hg.action) || new Set();
   for (const id of expectedMembers(phase)) {
     if (id === PEER_ID_STRING || seen.has(id)) continue;
     const p = peersPublic.get(id);
     if (!p || p.device !== DEVICE_ID || (p.life ?? 1) <= 0 || Date.parse(p.last_seen || 0) < Date.now() - 15_000) continue;
+    if (Date.now() > phaseEndsAt + (Number(p.human) === 1 ? SOLO_HERO_WAIT_MS : SOLO_WAIT_MS)) continue;   // my hero: the long wait
     if (typeof p.action === 'number' && p.action < hg.action - 1) continue;
     if (waitingOnSoloMember.last !== `${hg.action}|${phase}`) { waitingOnSoloMember.last = `${hg.action}|${phase}`; soloWaits++; }
     return true;
   }
   return false;
 }
+// Solo clock (2026-12-11, L20: the hero's catch-ups came from my own villagers / allies / builders, some far from it —
+// a far unit of my device ran on its own timer, the near ones caught up to it, then the hero to them). While my
+// device's ONE hero is in its solo turn, a unit of my device whose region holds no other device does not end its
+// planning ahead of that hero (up to SOLO_HERO_WAIT_MS past its deadline). Timing only: nothing the resolver reads.
+const SOLO_CLOCK = ENV.SOLO_CLOCK !== '0';
+// Opt-in (SOLO_HOLD=1), never near a battle relay: L20 hero skips 2/82, 8/83 with it vs 24/85, 9/90 without, but 2 of 4
+// runs with it had a divergence event (swarm-1702, L20 T7) and the filter-only runs none.
+const SOLO_HOLD = SOLO_CLOCK && ENV.SOLO_HOLD === '1';
+function waitingOnSoloHero() {
+  if (!SOLO_HOLD || IS_HUMAN || !SOLO_WAIT_MS || Date.now() > phaseEndsAt + SOLO_HERO_WAIT_MS || relayHeroNear(hg.turn, 2 * COMMITTER_RADIUS)) return false;
+  let hero = null;
+  for (const p of peersPublic.values()) {
+    if (Number(p?.human) !== 1 || p.device !== DEVICE_ID || p.peer_id === PEER_ID_STRING) continue;
+    if (hero) return false;   // two heroes on this device: no single clock
+    hero = p;
+  }
+  if (!hero || typeof hero.action !== 'number' || hero.action >= hg.action || (hero.life ?? 1) <= 0) return false;
+  if (hero.solo_turn !== hero.turn) return false;   // the hero is in its solo turn (it may lag mine)
+  if (Date.parse(hero.last_seen || 0) < Date.now() - 15_000) return false;
+  for (const id of expectedMembers('planning')) { if (id !== PEER_ID_STRING && peersPublic.get(id)?.device !== DEVICE_ID) return false; }
+  if (waitingOnSoloHero.last !== hg.action) { waitingOnSoloHero.last = hg.action; soloHeroHolds++; }
+  return true;
+}
+let soloHeroHolds = 0;
 function waitingOnBusOnly(map, phase) {
   if (!BUS_WAIT_MS || !bus) return false;
   const seen = map.get(hg.action) || new Set();
@@ -4572,7 +4611,8 @@ function relayUnitNow(id) {
   const x = flaggedAt.get(hg.action);
   if (x?.f.has(id)) return true;
   if (x?.u.has(id)) return false;
-  return Number(peersPublic.get(id)?.relay_a ?? -9) >= hg.action - 1;
+  const ra = Number(peersPublic.get(id)?.relay_a);   // (-1 = never sent: at action 0 it passed ≥ a-1 — 2026-12-11 /lag test)
+  return Number.isInteger(ra) && ra >= 0 && ra >= hg.action - 1;
 }
 // tick, reveal phase: true = keep waiting for verdicts. A unit judged late counts as seen (a non-revealer everywhere).
 // Contagious (swarm-2030: a den monster beside a follower, itself off the relay, resolved a judged-late villager from
@@ -4629,23 +4669,39 @@ if (battleRelay) setInterval(() => {
 // reveal wait, resolution and endRound times; who was still missing when each wait ended (sib = a unit in my own
 // process, e.g. a team host's sibling; far = any other); late member reveals of the action by source. Off: no cost.
 const ACT_PROF = ENV.ACT_PROF === '1';
+// P5 (2026-12-11): the hero records the same timings always (a release phone build has no reachable console) — GET /lag
+const LAG_REC = ACT_PROF || (ENV.LAG_REC !== '0' && IS_HUMAN && !IS_COMPANION);
+const LAG_RING = 400;
+const lagRing = [], lagCount = { catchups: 0, skipped: 0, since: Date.now() };
 const SIBLINGS = (globalThis.__chaosSiblings ??= new Set()); SIBLINGS.add(PEER_ID_STRING);
 const actProf = { a: -1, t: {}, miss: {}, late: { sib: 0, far: 0 } };
 function actMark(k) {
-  if (!ACT_PROF) return;
-  if (actProf.a !== hg.action) { actProf.a = hg.action; actProf.t = {}; actProf.miss = {}; actProf.late = { sib: 0, far: 0 }; }
-  actProf.t[k] = Date.now();
+  if (!LAG_REC) return;
+  if (actProf.a !== hg.action) { actProf.a = hg.action; actProf.t = {}; actProf.miss = {}; actProf.late = { sib: 0, far: 0 }; actProf.lateIds = []; actProf.last = {}; }
+  if (k) actProf.t[k] = Date.now();
+}
+// P5b (2026-12-11 phone /lag: reveal wait ~1.6 s every solo action, nobody missing at its end): who arrived last
+function actLast(kind, env) {
+  if (!LAG_REC || actionKey(env.turn, env.round) !== hg.action || env.actor_peer_id === PEER_ID_STRING) return;
+  actMark(); actProf.last[kind] = [env.actor_peer_id, Date.now(), peersPublic.get(env.actor_peer_id)?.phase || '?'];
 }
 function actMissing(k, map, phase) {
-  if (!ACT_PROF) return;
+  if (!LAG_REC) return;
   const seen = map.get(hg.action) || new Set(), miss = expectedMembers(phase).filter(id => !seen.has(id));
   actProf.miss[k] = { sib: miss.filter(id => SIBLINGS.has(id)).length, far: miss.filter(id => !SIBLINGS.has(id)).length, n: expectedMembers(phase).length };
 }
 function actReport() {
-  if (!ACT_PROF) return;
+  if (!LAG_REC) return;
   const t = actProf.t, d = (a, b) => (t[a] && t[b] ? t[b] - t[a] : -1), m = (k) => actProf.miss[k] ? `${actProf.miss[k].n} exp, missing ${actProf.miss[k].sib} sib / ${actProf.miss[k].far} far` : '-';
   const mem = membersAt.get(hg.action), sib = mem ? [...mem].filter(id => SIBLINGS.has(id)).length : 0;
-  console.log(`[${PEER_LABEL}] [actprof] T${hg.turn}.R${hg.round + 1} plan ${d('plan', 'planEnd')} · commit-wait ${d('planEnd', 'revealed')} (${m('commit')}) · reveal-wait ${d('revealed', 'resolve')} (${m('reveal')}) · resolve ${d('resolve', 'resolved')} · members ${mem ? mem.size : '?'} (sib ${sib}, hosted here ${SIBLINGS.size}) · late ${actProf.late.sib} sib / ${actProf.late.far} far${inSoloRegion() ? ` · SOLO (waits ${soloWaits})` : ''}${sealUsed?.a === hg.action ? ` · RELAY ${sealUsed.vs.size} verdicts` : ''}`);
+  lagRing.push({ a: hg.action, at: Date.now(), plan: d('plan', 'planEnd'), cw: d('planEnd', 'revealed'), rw: d('revealed', 'resolve'), res: d('resolve', 'resolved'),
+    members: mem ? mem.size : -1, sib, cm: actProf.miss.commit || null, rm: actProf.miss.reveal || null, late: { ...actProf.late }, lateIds: actProf.lateIds || [],
+    lastC: actProf.last?.c ? [actProf.last.c[0], actProf.last.c[1] - (t.planEnd || 0), actProf.last.c[2]] : null,
+    lastR: actProf.last?.r ? [actProf.last.r[0], actProf.last.r[1] - (t.revealed || 0), actProf.last.r[2]] : null,
+    solo: inSoloRegion() ? 1 : 0, relay: sealUsed?.a === hg.action ? sealUsed.vs.size : 0 });
+  if (lagRing.length > LAG_RING) lagRing.splice(0, lagRing.length - LAG_RING);
+  if (!ACT_PROF) return;
+  console.log(`[${PEER_LABEL}] [actprof] T${hg.turn}.R${hg.round + 1} plan ${d('plan', 'planEnd')} · commit-wait ${d('planEnd', 'revealed')} (${m('commit')}) · reveal-wait ${d('revealed', 'resolve')} (${m('reveal')}) · resolve ${d('resolve', 'resolved')} · members ${mem ? mem.size : '?'} (sib ${sib}, hosted here ${SIBLINGS.size}) · late ${actProf.late.sib} sib / ${actProf.late.far} far${inSoloRegion() ? ` · SOLO (waits ${soloWaits})` : ''}${soloHeroHolds ? ` · held for hero ${soloHeroHolds}` : ''}${sealUsed?.a === hg.action ? ` · RELAY ${sealUsed.vs.size} verdicts` : ''}`);
 }
 function noteLateReveal(env) {
   const k = actionKey(env.turn, env.round);
@@ -4656,7 +4712,7 @@ function noteLateReveal(env) {
   // (a committer counts too: the reveal step waits for every unit whose commit it holds — expectedMembers('reveal'))
   const member = membersAt.has(k) ? membersAt.get(k).has(env.actor_peer_id) || (!!commitsSeen.get(k)?.has(env.actor_peer_id) && committerNear(env.actor_peer_id)) : null;
   if (member) lateMemberReveals++;
-  if (ACT_PROF && member) actProf.late[SIBLINGS.has(env.actor_peer_id) ? 'sib' : 'far']++;   // (counted on the action I am in now)
+  if (LAG_REC && member) { actMark(); actProf.late[SIBLINGS.has(env.actor_peer_id) ? 'sib' : 'far']++; if (actProf.lateIds.length < 3) actProf.lateIds.push(`${env.actor_peer_id}@${k}`); }   // (counted on the action I am in now)
   const tag = member ? ` — a member of my round (late member reveal #${lateMemberReveals})` : member === false ? ' — outside my round' : '';
   // Always the first one per action (triage needs to see a peer that is late action after action), else capped.
   const firstForAction = k !== noteLateReveal.lastAction; noteLateReveal.lastAction = k;
@@ -4952,7 +5008,7 @@ function buildPlan(dry) {
       if (casting) console.log(`[${PEER_LABEL}] cast of ${casting.entries.map(e => e.effectId).join('→')} dropped to emit against a token`);
       plan = null; casting = null;
     }
-  }
+  } else if (queuedDestroy?.building) { fortressNote = `stat buy at (${queuedDestroy.building}) dropped: this action is no Posture / Empty Posture${trance ? ' (a Trance pick)' : ''}`; console.log(`[${PEER_LABEL}] ${fortressNote}`); }
   let effectStep = 1, effectOf = 0, chainTotal = 0, chainEnd = 0, every = false, effectKept = null, fromPerm = null;
   // Empower (user spec 2026-10-29): the permanent is spent to put two elements of this cast out in one action.
   // F2: any permanent of mine with a plan_emit program (definition `standing`); the first that answers pays.
@@ -5520,7 +5576,11 @@ async function doResolution() {
   }
   // Our own entity is authoritative for ourselves — as my reveal carried it, when I sent one this action (myRevealState).
   {
-    const live = currentStateSnapshot(), rs = SELF_REVEAL_STATE && myRevealState?.action === hg.action ? myRevealState.state : null;
+    // P8 (swarm-0446 T40.R2): my reveal judged late → the others never saw its state; when I play the fallback the relay
+    // carried, its envelope's state is what they resolve me from (takeReveal put it in my view entry) — not my reveal's.
+    const myV = sealUsed?.a === hg.action ? sealUsed.vs.get(PEER_ID_STRING) : null, judgedLate = myV?.v === 'late';
+    const fbState = judgedLate && myV.env?.type === 'evt_fallback' ? (hg.tape.find(e => e._hash === myV.env._hash) || myV.env).state : null;
+    const live = currentStateSnapshot(), rs = judgedLate ? (fbState?.peer_id === PEER_ID_STRING ? fbState : null) : SELF_REVEAL_STATE && myRevealState?.action === hg.action ? myRevealState.state : null;
     if (rs) {
       const moved = ['tile_q', 'tile_r', 'life', 'permanents_csv', 'afflictions_json', 'perm_copies_json', 'lock_csv', 'shield_elems_csv'].filter(k => k in rs && String(rs[k]) !== String(live[k]));
       if (moved.length) console.log(`[${PEER_LABEL}] self state T${hg.turn}.R${hg.round + 1}: changed since my reveal (${moved.join(', ')}) — I resolve myself as my reveal showed me, like everyone else`);
@@ -5549,8 +5609,9 @@ async function doResolution() {
   // Buildings created during play (Animator / Priest, 2026-11-14): every peer folds the same view's world edits
   // into the features.js overlay before it resolves — featureAt / buildingBonusAt then see them everywhere.
   syncPlacedBuildings(view);
-  // Include our own reveal in case we didn't receive it from pubsub self-echo.
-  if (myLastReveal && !revealsThisTurn.find(r => r.actor === PEER_ID_STRING)) {
+  // Include our own reveal in case we didn't receive it from pubsub self-echo — never one the relay judged late (swarm-0446
+  // T36.R3: dropped by sealDrops, no fallback in the verdict, then re-added here: I moved, everyone else played my standing order).
+  if (myLastReveal && !revealsThisTurn.find(r => r.actor === PEER_ID_STRING) && !(sealUsed?.a === hg.action && sealUsed.vs.get(PEER_ID_STRING)?.v === 'late')) {
     revealsThisTurn.push({ pass: myLastReveal.pass === 1 && myLastReveal.code === 'EM', actor: PEER_ID_STRING, action: myLastReveal.code, target: wrapTarget(myLastReveal.target), skills: myLastReveal.skillIds || [], trance: myLastReveal.trance ? [...myLastReveal.trance] : null, salt: myLastReveal.salt, destroy: myLastReveal.destroy || null, relic: myLastReveal.relic || null, phylactery: myLastReveal.phylactery || null, proxy: myLastReveal.proxy ? { for: myLastReveal.proxy.for, action: myLastReveal.proxy.action, target: wrapTarget(myLastReveal.proxy.target) } : null, classAbility: myLastReveal.classAbility ? { id: myLastReveal.classAbility.id, target: wrapTarget(myLastReveal.classAbility.target), attach: myLastReveal.classAbility.attach || null, stat: myLastReveal.classAbility.stat || null } : null, bonus: bonusWire(myLastReveal.bonus), manipAlt: myLastReveal.manipAlt ? { code: myLastReveal.manipAlt.code, target: wrapTarget(myLastReveal.manipAlt.target) } : null, build: myLastReveal.build || null, siege: myLastReveal.siege || null, ...payloadRaceFields(myLastReveal.raceFields || myRaceFields()), effect: myLastReveal.effectId ? {
       effect_id: myLastReveal.effectId, name: myLastReveal.effectName, elements: myLastReveal.effectElements || [], types: myLastReveal.effectTypes || [],
       is_permanent: myLastReveal.effectPermanent, is_damage: myLastReveal.effectDamage, is_point_buy: myLastReveal.effectPointBuy, scope: myLastReveal.effectScope,
@@ -5588,6 +5649,11 @@ async function doResolution() {
       const so = prev?.payload?.standing;
       if (!so || so.action !== 'EM' || !Number.isInteger(so.target?.q) || !Number.isInteger(so.target?.r)) continue;
       if (Number(view.get(id)?.lost_actions) > 0) continue;   // a locked unit sits the action out (Lightning, Oblivion …) — no standing move
+      // Fix 5 (swarm-12111557 T29.R2): a standing order carries no state of its own, so its mover started from whichever
+      // statement of it gossip had brought (a86 on two nodes, a87 on four) — one hex apart. Every node that resolved it
+      // at the previous action holds the same result for it: that is where it starts.
+      { const was = lastStateHashes.get(hg.action - 1)?.region?.find(e => e.id === id);
+        if (was && view.has(id) && (view.get(id).tile_q !== was.tile[0] || view.get(id).tile_r !== was.tile[1])) view.set(id, { ...view.get(id), tile_q: was.tile[0], tile_r: was.tile[1] }); }
       revealsThisTurn.push({ actor: id, action: 'EM', target: { kind: 'tile', ref: { q: so.target.q, r: so.target.r } }, skills: [], trance: null, effect: null, salt: '', destroy: null, phylactery: null, proxy: null, classAbility: null, bonus: null, manipAlt: null, build: null, siege: null, standing: true, ...payloadRaceFields(prev.payload) });
       console.log(`[${PEER_LABEL}] standing order: ${id} T${hg.turn}.R${hg.round + 1} — no reveal in time, it plays its standing Empty Move toward (${so.target.q},${so.target.r})`);
     }
@@ -6182,7 +6248,7 @@ async function doResolution() {
   // this action; a drawback that forbids the declared card loses the action (an Empty Posture that emits nothing).
   // Outcome records (chargeOut) are applied by each unit's own peer after the run. No charges in bonus rounds.
   const chMemo = new Map();
-  const chOf = (id) => { if (!chMemo.has(id)) chMemo.set(id, parseCharges(id === PEER_ID_STRING ? chargesJson(myCharges) : view.get(id)?.charges_json)); return chMemo.get(id); };
+  const chOf = (id) => { if (!chMemo.has(id)) chMemo.set(id, parseCharges(view.has(id) ? view.get(id)?.charges_json : id === PEER_ID_STRING ? chargesJson(myCharges) : '')); return chMemo.get(id); };   // mine from my snapshot too, like every peer reads it (2026-12-11)
   const chargeOut = [];
   const chUse = new Map();   // actor → the item its declared card uses this action { cat, kind, id, n }
   const chUsed = (id, kind) => chUse.get(id)?.kind === kind;
@@ -6777,10 +6843,13 @@ async function doResolution() {
     let fz = fortressAt(MAP_SEED, bq, br, worldEditsNow);
     if (!fz) { const df = denFortress(MAP_SEED, bq, br); if (df && !denState(MAP_SEED, df, worldEditsNow.values(), hg.turn).broken) fz = df; }   // a Den / Lair / Hive (user 2026-12-10)
     const av = view.get(r.actor);   // near: from the fortress's nearest hex (a multi-hex building, 2026-12-08)
-    if (!fz || fz.stat !== stat || fortressDistance(fz, av.tile_q, av.tile_r) > FORTRESS.near) { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] fortress: no standing ${stat} fortress within ${FORTRESS.near} of me at (${bq},${br})`); return; }
+    if (!fz || fz.stat !== stat || fortressDistance(fz, av.tile_q, av.tile_r) > FORTRESS.near) {
+      if (r.actor === PEER_ID_STRING) { const why = !fz ? `nothing standing to stat-buy at (${bq},${br})` : fz.stat !== stat ? `it takes ${fz.stat}, not ${stat}` : `you stood ${fortressDistance(fz, av.tile_q, av.tile_r)} hexes from it at (${av.tile_q},${av.tile_r}) when the action resolved — within ${FORTRESS.near} needed`; log(`[${PEER_LABEL}] fortress: no standing ${stat} fortress within ${FORTRESS.near} of me at (${bq},${br}) — ${why}`); if (!quiet) fortressNote = `stat buy at (${bq},${br}) not banked: ${why}`; }
+      return;
+    }
     const mine = statOf(r.actor, stat);
     const step = fortressBankStep(fortressBankIn(r.actor), fz, mine, hg.turn, hg.action);
-    if (!step.ok) { if (r.actor === PEER_ID_STRING) log(`[${PEER_LABEL}] fortress ${fz.id}: ${step.why}`); return; }
+    if (!step.ok) { if (r.actor === PEER_ID_STRING) { log(`[${PEER_LABEL}] fortress ${fz.id}: ${step.why}`); if (!quiet) fortressNote = `stat buy on the ${fz.source}: ${step.why}`; } return; }
     const ptw = worldEditsNow.get(`made:${bq},${br}`)?.made?.bonus?.tower;   // 2026-11-30: a player tower (js/player-towers.js)
     const out = { actor: r.actor, owner: 'world', kind: 'building', id: fz.id, label: fz.source, stat, power: fz.value, bank: step.bank, add: mine, die: 0, dice: [], result: step.broken ? 'destroyed' : 'banked', ...(ptw?.owner ? { ptower: ptw.owner } : {}) };
     if (step.broken) { out.dice = rollDice(`${r.salt || ''}:fortress:${fz.id}:${hg.action}`, fortressBonusDice(fz.value), sha256Hex); out.bonus = fortressBonusOf(out.dice); out.die = out.bonus; }
@@ -6791,7 +6860,7 @@ async function doResolution() {
     const stat = r.destroy?.stat;
     if (!stat || !['vitality', 'world', 'matter', 'will'].includes(stat) || !view.get(r.actor)) continue;
     const emitsNow = ['P', 'EP'].includes(r.declared) || classHook('emits', classOf(r.actor), clCtx, { code: r.action, site: 'destroy' });   // C1 emits (Reaver A, Monk M)
-    if (!emitsNow) continue;
+    if (!emitsNow) { if (r.actor === PEER_ID_STRING && r.destroy.building && !quiet) fortressNote = `stat buy at (${r.destroy.building}) not banked: your action was ${r.declared}, it needs a Posture / Empty Posture`; continue; }
     const pb = pointBuy(statOf(r.actor, stat), `${r.salt || ''}:destroy:${hg.action}:${stat}`, sha256Hex);
     // --- my own class: recast from the archive / untap the ability (power 1 = any successful roll) ---
     if (r.destroy.recast || r.destroy.untap) {
@@ -8163,7 +8232,7 @@ async function doResolution() {
   // A channel of mine broke (I moved / attacked / emitted another element): the permanent falls.
   // Awake ∀ (paper "Permanent — combine both Awakes into one permanent"): only the Harmony channel ends; the permanent stays.
   for (const cb of channelsBroken) if (cb.owner === PEER_ID_STRING && everyOutlasts(cb.effect_id)) { entity.channels = entity.channels.filter(c => c.effect_id !== cb.effect_id); console.log(`[${PEER_LABEL}] ${cb.effect_id} channel ends (${cb.why || 'concentration lost'}) — the ∀ permanent stays${entity.awakeLend ? ` (+${JSON.stringify(entity.awakeLend.stats)})` : ''}`); }
-  for (const cb of channelsBroken) if (cb.owner === PEER_ID_STRING && entity.permanents.has(cb.effect_id) && !everyOutlasts(cb.effect_id)) { dropPermanent(cb.effect_id); console.log(`[${PEER_LABEL}] ${cb.effect_id} ${cb.why ? `dropped (${cb.why})` : 'channel broken (concentration lost)'}`); }
+  for (const cb of channelsBroken) if (cb.owner === PEER_ID_STRING && entity.permanents.has(cb.effect_id) && !everyOutlasts(cb.effect_id)) { dropPermanent(cb.effect_id); console.log(`[${PEER_LABEL}] ${cb.effect_id} ${cb.why ? `dropped (${cb.why})` : 'channel broken (concentration lost)'}`); if (IS_HUMAN && !IS_COMPANION) broadcastUI(handMsg({ notice: `⚠ ${data.effects[cb.effect_id]?.name || cb.effect_id} falls — its channel broke (${cb.why || 'you moved, attacked, blocked or emitted another element'})` })); }   // (2026-12-11: told on the HUD — "Awake … does not work")
   // My Earth obstacles wear down under enemy Matter; at 0 hp they are gone.
   for (const h of obstacleHits) {
     // A building wall (2026-12-01): the hitter records the hit; the one whose hit took its last hp records it gone.
@@ -9289,6 +9358,7 @@ function reshuffleIfEmpty() {
 // resolver judged useless (`returnedCardIds`) stay in hand (Rule 8 pc override).
 async function endRound() {
   mark('endRound');
+  if (vanishAt >= 0) vanishNow();   // the action I vanished in has resolved (vanish)
   // Autosave: an action has resolved — regardless of whether traps / tokens /
   // obstacles changed in this one, mark the state dirty so a quiet turn still
   // rolls to disk. The resolver's push / filter sites above also mark dirty
@@ -14693,8 +14763,28 @@ function questLogBase() {
   return questLog.map(e => {
     const q = questOf(e.id), v = e.v ? villageById(MAP_SEED, e.v) : null;
     if (!q) return null;
-    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: v?.q ?? null, r: v?.r ?? null, ready: questMet(q, { archive: items, deeds: questDeeds(v) }) };
+    // 2026-12-11 (user: "its guidance is pointing to their own city"): the pill pointed at the giver's village from the
+    // start — now at the objective until the quest is met (a den to clean / to catch a creature in, another village's
+    // people to slay), then back to the giver. A card ask has no place: no direction until it is met.
+    const ready = questMet(q, { archive: items, deeds: questDeeds(v) }), goal = ready ? null : questGoal(q, v);
+    const at = ready ? v : goal;
+    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: at?.q ?? null, r: at?.r ?? null, ready, ...(goal ? { goal: goal.name } : {}) };
   }).filter(Boolean);
+}
+// Where a quest's objective lies from here: { q, r, name } | null (UI only).
+function questGoal(q, v) {
+  if (!Number.isInteger(entity.tile?.q)) return null;
+  const s = JSON.stringify(q.need || {}), me = entity.tile;
+  if (/"player.deeds"/.test(s) && /"slay"/.test(s)) {
+    const o = villagesNear(MAP_SEED, me.q, me.r, 150).find(x => x.id !== v?.id);
+    return o ? { q: o.q, r: o.r, name: o.team || 'another village' } : null;
+  }
+  if ((/"player.deeds"/.test(s) && /"clean"/.test(s)) || /"creature"/.test(s)) {
+    const ed = ledgerEdits(villageLedgerWithMine());
+    const d = densNear(MAP_SEED, me.q, me.r, 60, { budgetMs: DEN_SCAN_BUDGET_MS }).find(x => { const st = denState(MAP_SEED, x, ed); return !st.broken && !st.cleared; });
+    return d ? { q: d.q, r: d.r, name: d.source || 'a den' } : null;
+  }
+  return null;
 }
 function completeQuest(q, qid, giver, v, opts = {}) {
   if (questLog.some(e => e.id === qid)) { questLog = questLog.filter(e => e.id !== qid); console.log(`[${PEER_LABEL}] quest log: − ${q.name || qid} (handed in)`); setTimeout(() => broadcastUI(handMsg()), 0); }
@@ -15045,8 +15135,8 @@ function inboxApply(env) {
     let n = 0; for (const b of env.payload.blocks) if (addMapBlock(b, `sync from ${env.actor_peer_id}`)) n++;
     if (n) console.log(`[${PEER_LABEL}] map sync from ${env.actor_peer_id}: +${n} blocks → ${dimMap.size()} hexes`);
   }
-  if (env.type === 'evt_action_commit') noteSeen(commitsSeen, env);
-  if (env.type === 'evt_action_reveal') { noteSeen(revealsSeen, env); noteLateReveal(env); }
+  if (env.type === 'evt_action_commit') { noteSeen(commitsSeen, env); actLast('c', env); }
+  if (env.type === 'evt_action_reveal') { noteSeen(revealsSeen, env); noteLateReveal(env); actLast('r', env); }
   if (battleRelay && (env.type === 'evt_action_reveal' || env.payload?.rl === 1)) noteFlag(env, env.payload?.rl === 1);   // P8
   if (env.payload?.fx_ref || env.payload?.effects?.[0]?.ref) fxPeer.onEnvelope(env);   // E4: start loading a foreign effect the moment it is committed
   if (env.payload?.sk_ref) skPeer.onEnvelope(env);   // S4: start loading a foreign skill the moment it is committed
@@ -15293,7 +15383,11 @@ function statBuyTargetStands(id, ed) {
   return !!fortressAt(MAP_SEED, q, r, ed);
 }
 // doResolution: my fortress stat-buy outcomes of this action (resolver `fortressStatBuy`) → my bank / my bonus.
+// A stat buy of mine the resolver turned away (2026-12-11 phone: the bandit-camp bank stood at 24/34 for 50 turns and
+// the player never learnt why — the reason was only in the node log): told on the HUD.
+var fortressNote = null, lastFortressNote = null;   // (the last one also in GET /lag)
 function applyFortressOutcomes(outcomes) {
+  if (fortressNote) { lastFortressNote = `T${hg.turn}.R${hg.round + 1}: ${fortressNote}`; if (IS_HUMAN && !IS_COMPANION) broadcastUI(handMsg({ notice: `⚠ ${fortressNote}` })); fortressNote = null; }
   let done = false;
   for (const d of outcomes) {
     if (d.kind !== 'building' || d.actor !== PEER_ID_STRING || done) continue;
@@ -15509,7 +15603,7 @@ async function tick() {
     }
     const expired = Date.now() >= phaseEndsAt;
     if (currentPhase === 'planning') {
-      if (!expired) return;
+      if (!expired || (!CLOCK_SCHEDULE && waitingOnSoloHero())) return;
       actMark('planEnd');
       await doPlanningEnd();
       enterPhase('reveal');
@@ -15606,9 +15700,15 @@ function catchUpClock() {
     // others after their window and its reveal is late everywhere (s7probe: the resumed villager's T5.R1).
     const land = scheduleEnds(due).planning - Date.now() < 1000 ? due + 1 : due;
     ref = { action: land, peer_id: 'the clock schedule', phase: 'planning' };
-  } else for (const p of clockPeers()) {
-    if (p.peer_id === PEER_ID_STRING || typeof p.action !== 'number') continue;
-    if (p.action > hg.action && (!ref || p.action > ref.action)) ref = p;
+  } else {
+    // Solo clock (2026-12-11, L20: foe-1 alone at its den ran 2 ahead, a villager by the hero caught up to it, the hero
+    // to the villager): in my hero's solo region a far unit of my own device is no evidence that I am behind.
+    const soloFar = SOLO_CLOCK && inSoloRegion() ? new Set(expectedMembers()) : null;
+    for (const p of clockPeers()) {
+      if (p.peer_id === PEER_ID_STRING || typeof p.action !== 'number') continue;
+      if (soloFar && p.device === DEVICE_ID && Number(p.human) !== 1 && !soloFar.has(p.peer_id)) continue;
+      if (p.action > hg.action && (!ref || p.action > ref.action)) ref = p;
+    }
   }
   if (!ref) return false;
   const skipped = ref.action - hg.action;
@@ -15687,6 +15787,7 @@ function catchUpClock() {
     if (typeof p.phase_ends_at === 'number' && p.phase_ends_at > latest) latest = p.phase_ends_at;
   }
   roundDeadline = CLOCK_SCHEDULE && clockEpoch !== null ? scheduleEnds(hg.action).planning : Math.max(latest, Date.now() + 2000);
+  lagCount.catchups++; lagCount.skipped += skipped;   // P5 /lag
   console.log(`[${PEER_LABEL}] clock catch-up: +${skipped} action(s) to turn ${hg.turn} round ${hg.round} (from ${ref.peer_id}, ref.phase=${ref.phase})`);
   return true;
 }
@@ -15842,6 +15943,15 @@ const uiHttp = http.createServer(async (req, res) => {
   }
   if (IS_COMPANION && req.url === '/summon-release') { res.writeHead(204); res.end(); vanish('the permanent that held me is gone'); return; }
   if (req.url.startsWith('/tts?')) { await ttsServe(req, res); return; }   // edge-tts (2026-12-07)
+  if (req.url === '/lag' || req.url.startsWith('/lag?')) {   // P5 (2026-12-11): the hero's lag record, read-only, display / measurement only
+    const n = Math.min(LAG_RING, Number(new URL(req.url, 'http://x').searchParams.get('n')) || LAG_RING);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ peer_id: PEER_ID_STRING, device: DEVICE_ID, turn: hg.turn, action: hg.action, phase: currentPhase, rec: LAG_REC,
+      counters: { ...lagCount, late_reveals: lateReveals, late_member_reveals: lateMemberReveals, divergences: divergenceCount, solo_waits: soloWaits, solo_hero_holds: soloHeroHolds,
+        solo: soloTurn === hg.turn ? 1 : 0, relay_turns: relayTurns, relay: battleRelay ? { ...battleRelay.stats(), ...relayStat } : null, siblings: SIBLINGS.size, fortress_note: lastFortressNote },
+      ring: lagRing.slice(-n) }));
+    return;
+  }
   if (req.url === '/status') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
