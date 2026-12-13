@@ -454,8 +454,10 @@ function tileStatOf(e, key) {
 // Cancel an in-progress multi-round journey. Called from any manual action the
 // user takes that doesn't fit the "keep walking to the destination" story
 // (slot pick, Space commit of something else, left-click a different tile).
+const JOURNEY_MAX_BLOCKS = 4;   // lost steps in a row before a journey gives up (each planning re-routes around the blocker)
 function cancelPathJourney(reason) {
   state.ui.chasePeerId = null;
+  state.ui.journeyBlocks = 0;
   if (!state.ui.destinationTile && !state.ui.pathPlan) return;
   state.ui.destinationTile = null;
   state.ui.pathPlan = null;
@@ -3827,7 +3829,13 @@ function connect() {
             // plan — otherwise next planning phase would auto-stage EM toward
             // the same contested tile and lose again.
             // (A chase re-routes to the enemy's new tile every action, so a lost step does not end it.)
-            if (j.actor === state.myPeerId && j.outcome === 'blocked' && !state.ui.chasePeerId) cancelPathJourney('blocked by Rule 8');
+            // (2026-12-13: only after JOURNEY_MAX_BLOCKS in a row — with 20+ units about, one tie with a villager ended every journey)
+            if (j.actor === state.myPeerId && j.outcome === 'complete') state.ui.journeyBlocks = 0;
+            if (j.actor === state.myPeerId && j.outcome === 'blocked' && !state.ui.chasePeerId && state.ui.pathPlan) {
+              state.ui.journeyBlocks = (state.ui.journeyBlocks || 0) + 1;
+              if (state.ui.journeyBlocks >= JOURNEY_MAX_BLOCKS) cancelPathJourney(`blocked ${state.ui.journeyBlocks}× in a row`);
+              else logUI(`journey: step blocked (${state.ui.journeyBlocks}/${JOURNEY_MAX_BLOCKS}) — I go around`, 'phase');
+            }
           }
           if (state._loggedJourney.size > 500) state._loggedJourney = new Set([...state._loggedJourney].slice(-100));
           // Per-actor action icons for every revealer — heroes, allies and

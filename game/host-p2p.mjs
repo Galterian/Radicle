@@ -16,10 +16,48 @@
 // A standalone peer gets the same view of a node of its own (one unit), so both paths run the same code.
 const reg = () => (globalThis.__chaosHostP2P ??= new Map());
 
-function entryOf(node) {
-  const e = { node, users: [], topics: new Map(), protos: new Map() };
+// Process lane (lag program P6b, 2026-12-11 L20 CPU profile: ~2/3 of the CPU went to socket writes, Noise and gossipsub
+// between ONE device's own nodes). On the phone the hero (main thread) and its team hosts (workers) are isolates of one
+// process, each with its own node, linked over loopback TCP. Every node now also posts its own publishes on a
+// BroadcastChannel per dimension and hands what the other isolates post to its units as from the wire; a hello every
+// 5 s tells each node which libp2p peers live in its process (laneMates) — peer.mjs neither dials nor keeps links to
+// them. A desktop's processes do not share the channel: nothing changes there. On by default (2026-12-13 phone-sim A/B,
+// one core, 14 villagers: commit-wait median 0.2-0.4 s vs 0.6-1.0 s, reveal-wait 0.1 s vs 0.2-0.4 s); P2P_LANE=0: off.
+const P2P_LANE = process.env.P2P_LANE !== '0';
+let LaneBC = globalThis.BroadcastChannel || null;
+if (!LaneBC) { try { LaneBC = (await import('node:worker_threads')).BroadcastChannel; } catch { LaneBC = null; } }
+const LANE_FRESH_MS = 20_000;
+
+function entryOf(node, key) {
+  const e = { node, users: [], topics: new Map(), protos: new Map(), lane: null, laneTimer: null, laneMates: new Map() };
   node.services.pubsub.addEventListener('message', (ev) => { for (const u of e.users.slice()) u.deliver(ev); });
+  if (P2P_LANE && LaneBC) {
+    try {
+      const pid = node.peerId.toString();
+      e.lanePid = pid;
+      e.lane = new LaneBC(`chaosd6-p2p:${key}`);
+      e.lane.onmessage = (ev) => {
+        const m = ev?.data;
+        if (!m || !m.pid || m.pid === pid) return;
+        e.laneMates.set(m.pid, Date.now());
+        if (m.ask) { try { e.lane?.postMessage({ pid }); } catch {} }   // a new node asks who is there
+        if (!m.topic) return;   // a hello
+        const data = m.data instanceof Uint8Array ? m.data : new Uint8Array(m.data);
+        for (const u of e.users.slice()) if (u.topics.has(m.topic)) u.deliver({ detail: { topic: m.topic, data, local: true, lane: true } });
+      };
+      e.lane.unref?.();
+      const hello = () => { try { e.lane?.postMessage({ pid }); } catch {} };
+      try { e.lane.postMessage({ pid, ask: 1 }); } catch {}
+      e.laneSettled = new Promise(r => setTimeout(r, 300).unref?.());   // the answers are in by then
+      hello(); e.laneTimer = setInterval(hello, 5_000); e.laneTimer.unref?.();
+    } catch { e.lane = null; }
+  }
   return e;
+}
+function closeLane(e) {
+  clearInterval(e.laneTimer); e.laneTimer = null;
+  try { e.lane?.close(); } catch {}
+  e.lane = null;
 }
 
 // → the unit's libp2p view. make(): a started node (called by the host's first unit only); port: my libp2p port
@@ -29,7 +67,7 @@ export async function unitLibp2p({ key, selfId, hosted, make, port }) {
   if (!e) {
     e = { ready: null };
     if (hosted) reg().set(key, e);
-    e.ready = (async () => { const node = await make(); Object.assign(e, entryOf(node), { port }); return e; })();
+    e.ready = (async () => { const node = await make(); Object.assign(e, entryOf(node, key), { port }); return e; })();
     e.ready.catch(() => { if (reg().get(key) === e) reg().delete(key); });
   }
   await e.ready;
@@ -54,6 +92,7 @@ function viewOf(e, key, selfId, hosted) {
     u.msgFns.clear();
     if (e.users.length) return;
     if (reg().get(key) === e) reg().delete(key);
+    closeLane(e);
     try { await node.stop(); } catch {}
   };
   const psView = {
@@ -62,6 +101,7 @@ function viewOf(e, key, selfId, hosted) {
     async publish(topic, data, opts) {
       // siblings first-hand (the node never hands its own publish back), as from the wire: a later task, not in my stack
       for (const s of e.users) if (s !== u && s.topics.has(topic)) setImmediate(() => s.deliver({ detail: { topic, data, local: true } }));
+      if (e.lane) { try { e.lane.postMessage({ pid: e.lanePid, topic, data }); } catch {} }   // P6b: the other isolates of my process
       return ps.publish(topic, data, opts);
     },
     addEventListener(type, fn, opts) { if (type === 'message') u.msgFns.add(fn); else { ps.addEventListener(type, fn, opts); u.psListeners.push([type, fn]); } },
@@ -71,6 +111,9 @@ function viewOf(e, key, selfId, hosted) {
   const view = {
     announcePort: e.port,
     hosted,
+    // P6b: libp2p peer ids of the nodes in my process heard on the lane lately (none without a lane)
+    laneSettled() { return e.laneSettled || Promise.resolve(); },
+    laneMates() { const now = Date.now(), out = new Set(); for (const [p, t] of e.laneMates) { if (now - t <= LANE_FRESH_MS) out.add(p); else e.laneMates.delete(p); } return out; },
     services: new Proxy(node.services, { get: (t, p) => (p === 'pubsub' ? pubsub : t[p]) }),
     async start() {},
     stop: release,

@@ -78,7 +78,18 @@ const LOCAL_LANE = process.env.LOCAL_LANE === '0' ? 'off' : process.env.LOCAL_LA
 const LOCAL_TYPES = new Set(['env', 'state', 'clock']);
 const REALM = Math.random().toString(36).slice(2, 12);
 let LocalBC = globalThis.BroadcastChannel || null;
-if (!LocalBC) { try { LocalBC = (await import('node:worker_threads')).BroadcastChannel; } catch { LocalBC = null; } }
+let WT = null; try { WT = await import('node:worker_threads'); } catch { WT = null; }
+if (!LocalBC) LocalBC = WT?.BroadcastChannel || null;
+// Device hub (lag program P7, 2026-12-13): one transport per DEVICE, not per isolate. The main thread serves it on
+// HUB_CH; a worker registers per dimension tag (its isolate id = its reply channel) and hands every item over; the
+// main thread's transport bundles them with its own and sends what the relays bring to each worker's channel.
+// Items the P6 lane already carried between isolates (env / state / clock, flagged laned) are not echoed across
+// isolates a second time — exactly the copies each isolate got before. NOSTR_DEVICE_HUB=0: every isolate its own.
+const DEVICE_HUB = process.env.NOSTR_DEVICE_HUB !== '0';
+const IS_MAIN = !WT || WT.isMainThread !== false;
+const ISOLATE = (globalThis.__chaosIsolateId ??= Math.random().toString(36).slice(2, 10));
+const HUB_CH = 'chaosd6-nostr-device-hub';
+const HUB_WAIT_MS = 1500;
 
 const utf8 = new TextEncoder();
 
@@ -266,8 +277,8 @@ function createTransport(relays) {
     },
     // An item from bus `from` (null = from outside, e.g. a hub client): to the other buses of this tag now, to the
     // relays with the next flush. Returns how many relays are open (the old publish() result).
-    enqueue(from, dTag, item) {
-      for (const b of buses) if (b !== from && b.dTag === dTag && b.local !== false) b.deliver(item, { from: item.from, pubkey: pk, relay: 'local', created_at: Math.floor(Date.now() / 1000), sent_at: item.sent_at }, 0);
+    enqueue(from, dTag, item, opts = {}) {
+      if (!opts.echoed) for (const b of buses) if (b !== from && b.dTag === dTag && b.local !== false && !(opts.laned && (b.proxy || null) !== (from?.proxy || null))) b.deliver(item, { from: item.from, pubkey: pk, relay: 'local', created_at: Math.floor(Date.now() / 1000), sent_at: item.sent_at }, 0);
       const n = openSlots().length;
       if (!n) return 0;
       if (BATCH && typeof item.iid !== 'string') item.iid = `${pk.slice(0, 10)}:${(++iidSeq).toString(36)}`;
@@ -338,6 +349,93 @@ function hubTransport(url, relays) {
   return t;
 }
 
+// P7 server: the main thread's side of the device hub (once per process).
+function startDeviceHub() {
+  if (globalThis.__chaosNostrDeviceHub || !LocalBC) return;
+  let up; try { up = new LocalBC(HUB_CH); } catch { return; }
+  up.unref?.();
+  const clients = new Map();   // `${iso}|${dTag}` -> { b, tr }
+  const downs = new Map();     // iso -> reply channel
+  const downOf = (iso) => { let d = downs.get(iso); if (!d) { d = new LocalBC(`${HUB_CH}:${iso}`); d.unref?.(); downs.set(iso, d); } return d; };
+  const post = (iso, m) => { try { downOf(iso).postMessage(m); } catch {} };
+  up.onmessage = (ev) => {
+    const m = ev?.data;
+    if (!m || typeof m.iso !== 'string' || typeof m.dTag !== 'string') return;
+    const k = `${m.iso}|${m.dTag}`;
+    let c = clients.get(k);
+    if (m.op === 'reg') {
+      if (!c) {
+        const tr = sharedTransport(Array.isArray(m.relays) && m.relays.length ? m.relays : DEFAULT_RELAYS);
+        const b = { dTag: m.dTag, proxy: m.iso, log: () => {}, warn: (x) => console.warn(`[nostr-device-hub] ${x}`),
+          deliver: (item, meta, bytes) => post(m.iso, { op: 'ev', dTag: m.dTag, item, meta, bytes }),
+          opened: (url) => post(m.iso, { op: 'open', dTag: m.dTag, url }) };
+        c = { b, tr }; clients.set(k, c); tr.register(b);
+      }
+      post(m.iso, { op: 'hello', dTag: m.dTag, pubkey: c.tr.pubkey });
+    } else if (m.op === 'unreg') { if (c) { c.tr.unregister(c.b); clients.delete(k); } }
+    else if (m.op === 'pub' && c && m.item) c.tr.enqueue(c.b, m.dTag, m.item, { laned: !!m.laned });
+  };
+  const timer = setInterval(() => { for (const [k, c] of clients) post(k.split('|')[0], { op: 'stats', dTag: c.b.dTag, stats: c.tr.stats() }); }, 2000);
+  timer.unref?.();
+  globalThis.__chaosNostrDeviceHub = { clients };
+}
+if (DEVICE_HUB && IS_MAIN && LocalBC && !process.env.NOSTR_HUB_URL) startDeviceHub();
+
+// P7 client: a worker isolate's transport — the main thread's, through the channel (own transport if it never answers).
+function deviceHubTransport(relays) {
+  const reg = (globalThis.__chaosNostrDeviceClients ??= new Map());
+  const key = relays.join(',');
+  if (reg.has(key)) return reg.get(key);
+  const buses = new Set(), helloed = new Set();
+  let fallback = null, hubPk = null, stats = null, lastOpen = [];
+  const pending = [];   // [from, dTag, item, opts] until the hub answers (or replayed into my own transport)
+  const up = new LocalBC(HUB_CH), down = new LocalBC(`${HUB_CH}:${ISOLATE}`);
+  up.unref?.(); down.unref?.();
+  const send = (m) => { try { up.postMessage({ ...m, iso: ISOLATE }); } catch {} };
+  const toFallback = (why) => {
+    if (fallback) return;
+    fallback = sharedTransport(relays);
+    for (const b of buses) { b.warn(`nostr device hub ${why} — using my own relay connections`); fallback.register(b); }
+    for (const [from, dTag, item, opts] of pending.splice(0)) fallback.enqueue(from, dTag, item, { ...opts, echoed: true });
+    try { up.close(); down.close(); } catch {}
+  };
+  const timer = setTimeout(() => { if (!helloed.size) toFallback(`did not answer in ${HUB_WAIT_MS} ms`); }, HUB_WAIT_MS);
+  timer.unref?.();
+  down.onmessage = (ev) => {
+    const m = ev?.data;
+    if (!m || fallback) return;
+    if (m.op === 'hello') {
+      hubPk = m.pubkey;
+      if (!helloed.size) for (const b of buses) b.log(`nostr: relays via the main thread (device hub)`);
+      helloed.add(m.dTag);
+      for (let i = 0; i < pending.length;) { const p = pending[i]; if (p[1] === m.dTag) { send({ op: 'pub', dTag: p[1], item: p[2], laned: !!p[3].laned }); pending.splice(i, 1); } else i++; }
+    } else if (m.op === 'ev') { for (const b of buses) if (b.dTag === m.dTag) b.deliver(m.item, m.meta, m.bytes || 0); }
+    else if (m.op === 'open') { lastOpen.push(m.url); for (const b of buses) if (b.dTag === m.dTag) b.opened(m.url); }
+    else if (m.op === 'stats') stats = m.stats;
+  };
+  const t = {
+    get pubkey() { return fallback ? fallback.pubkey : hubPk; }, relays: [...relays],
+    register(b) { buses.add(b); if (fallback) return fallback.register(b); send({ op: 'reg', dTag: b.dTag, relays }); },
+    unregister(b) {
+      buses.delete(b);
+      if (fallback) return fallback.unregister(b);
+      if (![...buses].some(x => x.dTag === b.dTag)) { send({ op: 'unreg', dTag: b.dTag }); helloed.delete(b.dTag); }
+    },
+    enqueue(from, dTag, item, opts = {}) {
+      if (fallback) return fallback.enqueue(from, dTag, item, opts);
+      // my isolate's other buses at once, as the shared transport does
+      for (const b of buses) if (b !== from && b.dTag === dTag) b.deliver(item, { from: item.from, pubkey: hubPk, relay: 'local', created_at: Math.floor(Date.now() / 1000), sent_at: item.sent_at }, 0);
+      if (helloed.has(dTag)) send({ op: 'pub', dTag, item, laned: !!opts.laned });
+      else pending.push([from, dTag, item, opts]);
+      return stats?.open ?? 1;
+    },
+    openCount() { return fallback ? fallback.openCount() : (stats?.open ?? (helloed.size ? 1 : 0)); },
+    stats() { return fallback ? fallback.stats() : { ...(stats || { open: 0, events: 0, dropped: 0, relays: {}, lat_ms: null, lat_n: 0 }), device_hub: true }; },
+  };
+  reg.set(key, t);
+  return t;
+}
+
 // `meter(dir, type, envType, bytes)` (optional, telemetry only): called once per published item with its
 // length × relays, and once per received item (duplicates across relays → type 'dup').
 // `onOpen(url)` (optional): a relay socket just opened and subscribed — the first moment a publish can go out
@@ -345,7 +443,7 @@ function hubTransport(url, relays) {
 export function createNostrBus({ relays = DEFAULT_RELAYS, dimId, label = 'peer', onEvent, onOpen = null, log = console.log, warn = console.warn, meter = null }) {
   const dTag = `${TAG_PREFIX}${dimId}`;
   const hub = process.env.NOSTR_HUB_URL || '';
-  const tr = hub ? hubTransport(hub, relays) : sharedTransport(relays);
+  const tr = hub ? hubTransport(hub, relays) : (DEVICE_HUB && !IS_MAIN && LocalBC) ? deviceHubTransport(relays) : sharedTransport(relays);
   const counts = { sent: 0, received: 0, local: 0 };
   let closed = false;
   const me = {
@@ -379,7 +477,7 @@ export function createNostrBus({ relays = DEFAULT_RELAYS, dimId, label = 'peer',
     publish(type, payload) {
       if (closed) return 0;
       const item = { type, payload, from: label, sent_at: Date.now() };
-      const n = tr.enqueue(me, dTag, item);
+      const n = tr.enqueue(me, dTag, item, { laned: !!(bc && LOCAL_TYPES.has(type)) });
       if (n) { counts.sent++; meter?.('out', type, payload?.type, JSON.stringify(payload ?? null).length * n); }
       if (bc && LOCAL_TYPES.has(type)) { try { bc.postMessage({ realm: REALM, item }); } catch {} }   // P6 same-process lane
       return n;

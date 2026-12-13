@@ -25,7 +25,12 @@ export RADICLE_DIMS_RID="${RADICLE_DIMS_RID:-code}"
 export NOGUN="${NOGUN:-0}"
 # Phase C: every hero starts with a few effect cards in its archive (peer.mjs SWARM_TRADE_ARCHIVE) so the bots can trade.
 export SWARM_TRADE_ARCHIVE="${SWARM_TRADE_ARCHIVE:-3}"
-ps -eo pid,comm,args | grep -E '^ *[0-9]+ +node +.*\.mjs' | grep -v bash | awk '{print $1}' | xargs -r kill 2>/dev/null || true
+# Only this checkout's node processes (2026-12-12: the old pattern took every `node *.mjs` on the box — another
+# project's demo server (crypto-anarchy ca.mjs serve) too).
+HERE_ROOT="$(cd .. && pwd -P)"
+for pid in $(ps -eo pid,comm,args | grep -E '^ *[0-9]+ +node +.*\.mjs' | grep -v bash | awk '{print $1}'); do
+  case "$(readlink "/proc/$pid/cwd" 2>/dev/null)" in "$HERE_ROOT"|"$HERE_ROOT"/*) kill "$pid" 2>/dev/null || true;; esac
+done
 sleep 1
 node --check peer.mjs
 setsid nohup node start-all.mjs < /dev/null > /tmp/chaos-A.log 2>&1 &

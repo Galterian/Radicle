@@ -709,7 +709,10 @@ console.log(`[${PEER_LABEL}] bound ${BIND_HOST}:${PEER_PORT_LIBP2P}; advertising
 // Dial bootstrap peers — all at once, 6 s each (2026-11-27: one by one, a phone joining a Door with ~15 unreachable
 // LAN / loopback addresses waited 10 s on each before its UI port opened — "waiting for the game on :7401 — 167 s").
 // Whoever is missed here is re-dialled later (dialPeerAddrs / healMesh).
+// P6b: the nodes of my own process answer on the lane within ~300 ms — no bootstrap link to them
+if (typeof libp2p.laneSettled === 'function') await libp2p.laneSettled();
 await Promise.allSettled(BOOTSTRAP_MADDRS.map(async (addr) => {
+  if (typeof libp2p.laneMates === 'function' && libp2p.laneMates().has(addr.split('/p2p/').at(-1))) return;
   try { await libp2p.dial(multiaddr(addr), { signal: AbortSignal.timeout(6_000) }); console.log(`[${PEER_LABEL}] dialed ${addr}`); }
   catch (e) { console.warn(`[${PEER_LABEL}] dial ${addr} failed: ${e.message}`); }
 }));
@@ -812,12 +815,20 @@ const addrsOf = new Map();      // libp2p peer id string -> { peerId (label), ad
 // LIBP2P_DIAL=0: test only (tools/out/_gun_live.sh partition check) — never dial anyone, so with an
 // unreachable PEER_PUBLIC_IP and NOSTR_ENABLED=0 this peer hears the others through Gun alone.
 const LIBP2P_DIAL_OFF = ENV.LIBP2P_DIAL === '0';
+// P6b (host-p2p.mjs process lane): a node in my own process hears my publishes on the lane — no libp2p link to it.
+let laneCache = { t: 0, set: new Set() };
+function laneMate(pid) {
+  if (typeof libp2p.laneMates !== 'function') return false;
+  if (Date.now() - laneCache.t > 1000) laneCache = { t: Date.now(), set: libp2p.laneMates() };
+  return laneCache.set.has(pid);
+}
 async function dialPeerAddrs(peerId, addrs, force = false) {
   if (LIBP2P_DIAL_OFF) return;
   for (const addr of addrs) {
     const theirPid = addr.split('/p2p/').at(-1);
     if (!theirPid || theirPid === libp2p.peerId.toString()) continue;
     addrsOf.set(theirPid, { peerId, addr });
+    if (laneMate(theirPid)) continue;   // P6b
     const last = dialled.get(theirPid) || 0;
     if (!force && Date.now() - last < DIAL_RETRY_MS) continue;
     if (!force && libp2p.getConnections().some(c => c.remotePeer.toString() === theirPid && c.status === 'open')) continue;
@@ -854,7 +865,7 @@ async function healMesh() {
   const pubsubPeers = new Set(libp2p.services.pubsub.getPeers().map(p => p.toString()));
   const myPid = libp2p.peerId.toString();
   for (const [pid, { peerId, addr }] of addrsOf) {
-    if (pubsubPeers.has(pid)) continue;
+    if (pubsubPeers.has(pid) || laneMate(pid)) continue;   // P6b: a lane mate needs no link
     const member = peersPublic.get(peerId);
     if (!member || Date.parse(member.last_seen || 0) < Date.now() - 60_000) continue;  // gone, not broken
     if (!linkWanted(peerId)) continue;   // S4: outside my link budget — gossip reaches it through the others
@@ -892,12 +903,13 @@ async function rttProbe(conn) {
   } catch (e) { try { s.abort(e); } catch {} throw e; }
   return performance.now() - t0;
 }
-let linkWantedSet = null, linkTicks = 0;
+let linkWantedSet = null, linkTicks = 0, lanePruned = 0;
 const linkPrunedAt = new Map();   // libp2p peer id → when I closed it; one that is back within 5 min wants me: it stays   // app peer ids I want a direct link to (null = no ranking yet: dial everyone)
 function rankLinks() {
   const now = Date.now(), me = { tile_q: entity.tile.q, tile_r: entity.tile.r };
   const rows = [];
   for (const [pid, { peerId }] of addrsOf) {
+    if (laneMate(pid)) continue;   // P6b: the budget goes to other devices
     const p = peersPublic.get(peerId);
     if (!p || now - Date.parse(p.last_seen || 0) > 60_000) continue;
     const d = Number.isInteger(p.tile_q) ? hexDistance(me, p) : 50;
@@ -922,6 +934,10 @@ setInterval(async () => { try {   // try: the first ticks may come before the st
     catch { /* an old peer without the protocol: its distance alone ranks it */ }
   }
   const ranked = rankLinks();
+  // P6b: links to nodes of my own process carry nothing the lane does not — hang them up (counted once per tick)
+  { const mates = [...byPid.keys()].filter(laneMate);
+    for (const pid of mates) { dialled.set(pid, Date.now()); try { await libp2p.hangUp(byPid.get(pid).remotePeer); } catch {} byPid.delete(pid); }
+    if (mates.length) { lanePruned += mates.length; if (lanePruned <= 20 || lanePruned % 50 === 0) console.log(`[${PEER_LABEL}] process lane: closed ${mates.length} libp2p link(s) to nodes in my own process (${lanePruned} so far)`); } }
   if (++linkTicks % 4 === 1) { const r = [...rttOf.values()].sort((x, y) => x - y); console.log(`[${PEER_LABEL}] link budget: ${byPid.size} open, ${linkWantedSet.size}/${ranked.length} wanted (cap ${LINK_CAP}, prune past ${LINK_PRUNE_AT}), rtt median ${r.length ? Math.round(r[r.length >> 1]) : '?'} ms`); }
   if (byPid.size <= LINK_PRUNE_AT) return;
   const extra = [...byPid.keys()].filter(pid => { const who = addrsOf.get(pid)?.peerId; return who && !linkWanted(who) && Date.now() - (linkPrunedAt.get(pid) || 0) > 300_000; })
@@ -1485,12 +1501,14 @@ let ownerHint = null;            // companion: { tile_q, tile_r, life, at } off 
 // Life 0 waits until the action I am in has resolved (swarm-1702 T40.R3: five raiders vanished mid-planning; each one's
 // own resolver dropped its fallback move — lifeOf(me) reads entity.life — while every other peer, holding their alive
 // snapshots, played it: two contested hexes, opposite outcomes). endRound (or a 15 s safety timer) finishes it.
-let vanishAt = -1;
+// …and a commit of this action that already named a standing order keeps me one action longer: the others would play
+// that order on the next action from whatever statement of me they hold, alive or dead (phone-sim 1213-0316, 28 div).
+let vanishAt = -1, standingSentAt = -1;
 function vanish(why) {
   if (vanishing) return;
-  vanishing = true; vanishAt = hg.action;
+  vanishing = true; vanishAt = standingSentAt === hg.action ? hg.action + 1 : hg.action;
   console.log(`[${PEER_LABEL}] ${why} — I vanish`);
-  setTimeout(vanishNow, 15_000).unref?.();
+  setTimeout(vanishNow, vanishAt > hg.action ? 25_000 : 15_000).unref?.();
 }
 function vanishNow() {
   if (vanishAt === -2) return;
@@ -4462,6 +4480,26 @@ function waitingOnSoloHero() {
   return true;
 }
 let soloHeroHolds = 0;
+// A member with no reveal plays its published fallback — or, where a node does not hold that, its standing order / idle
+// (swarm-1757 T35.R1: villager w0, a phase behind, sent its fallback as P-Agent5 was already resolving — foe-1 played the
+// fallback toward (1,14), P-Agent5 the standing order toward (0,14), one hex apart). The fallback goes out early in its
+// sender's planning, so a live member's is normally a moment away: past my reveal deadline I give it FALLBACK_WAIT_MS more.
+// Not near a battle relay: there the verdict carries the fallback.
+const FALLBACK_WAIT_MS = Math.max(0, Number(ENV.FALLBACK_WAIT_MS ?? 1500));
+let fallbackWaits = 0;
+function waitingOnFallback(map) {
+  if (!FALLBACK_WAIT_MS || Date.now() > phaseEndsAt + FALLBACK_WAIT_MS || relayHeroNear(hg.turn, 2 * COMMITTER_RADIUS)) return false;
+  const seen = map.get(hg.action) || new Set();
+  for (const id of expectedMembers('reveal')) {
+    if (id === PEER_ID_STRING || seen.has(id)) continue;
+    const p = peersPublic.get(id);
+    if (!p || (p.life ?? 1) <= 0 || Date.parse(p.last_seen || 0) < Date.now() - 15_000) continue;
+    if (hg.tape.some(e => e.type === 'evt_fallback' && e.actor_peer_id === id && e.turn === hg.turn && e.round === hg.round)) continue;
+    if (waitingOnFallback.last !== hg.action) { waitingOnFallback.last = hg.action; fallbackWaits++; }
+    return true;
+  }
+  return false;
+}
 function waitingOnBusOnly(map, phase) {
   if (!BUS_WAIT_MS || !bus) return false;
   const seen = map.get(hg.action) || new Set();
@@ -4701,7 +4739,7 @@ function actReport() {
     solo: inSoloRegion() ? 1 : 0, relay: sealUsed?.a === hg.action ? sealUsed.vs.size : 0 });
   if (lagRing.length > LAG_RING) lagRing.splice(0, lagRing.length - LAG_RING);
   if (!ACT_PROF) return;
-  console.log(`[${PEER_LABEL}] [actprof] T${hg.turn}.R${hg.round + 1} plan ${d('plan', 'planEnd')} · commit-wait ${d('planEnd', 'revealed')} (${m('commit')}) · reveal-wait ${d('revealed', 'resolve')} (${m('reveal')}) · resolve ${d('resolve', 'resolved')} · members ${mem ? mem.size : '?'} (sib ${sib}, hosted here ${SIBLINGS.size}) · late ${actProf.late.sib} sib / ${actProf.late.far} far${inSoloRegion() ? ` · SOLO (waits ${soloWaits})` : ''}${soloHeroHolds ? ` · held for hero ${soloHeroHolds}` : ''}${sealUsed?.a === hg.action ? ` · RELAY ${sealUsed.vs.size} verdicts` : ''}`);
+  console.log(`[${PEER_LABEL}] [actprof] T${hg.turn}.R${hg.round + 1} plan ${d('plan', 'planEnd')} · commit-wait ${d('planEnd', 'revealed')} (${m('commit')}) · reveal-wait ${d('revealed', 'resolve')} (${m('reveal')}) · resolve ${d('resolve', 'resolved')} · members ${mem ? mem.size : '?'} (sib ${sib}, hosted here ${SIBLINGS.size}) · late ${actProf.late.sib} sib / ${actProf.late.far} far${inSoloRegion() ? ` · SOLO (waits ${soloWaits})` : ''}${soloHeroHolds ? ` · held for hero ${soloHeroHolds}` : ''}${fallbackWaits ? ` · fallback waits ${fallbackWaits}` : ''}${sealUsed?.a === hg.action ? ` · RELAY ${sealUsed.vs.size} verdicts` : ''}`);
 }
 function noteLateReveal(env) {
   const k = actionKey(env.turn, env.round);
@@ -4743,7 +4781,7 @@ function targetTag(t) {
 // it was — no action. Only EM: no card, no damage, no cast.
 let lastMoveAim = null;   // { q, r, from: {q, r}, action } — my latest move's tile target and the hex it left from (bots)
 function standingOrder() {
-  if (casting || entity.life <= 0 || !myLastReveal || myLastReveal.effectId) return null;
+  if (vanishing || casting || entity.life <= 0 || !myLastReveal || myLastReveal.effectId) return null;
   if (IS_HUMAN) return standingTarget ? { action: 'EM', target: { q: standingTarget.q, r: standingTarget.r } } : null;
   const t = myLastReveal.target;
   if ((myLastReveal.code === 'EM' || myLastReveal.code === 'M') && t && typeof t === 'object' && Number.isInteger(t.q) && Number.isInteger(t.r)) lastMoveAim = { q: t.q, r: t.r, from: { q: entity.tile.q, r: entity.tile.r }, action: hg.action };
@@ -5288,7 +5326,7 @@ async function doPlanningEnd() {
   await emitEnvelope({
     type: 'evt_action_commit',
     ...(LEAN_COMMIT ? { state: clockFrame(currentStateSnapshot(true), CLOCK_KEYS).rec } : {}),
-    payload: { commitment: commitHash, empty_move_announced: code === 'EM', ...myRaceFields(), ...((so => so ? { standing: so } : {})(standingOrder())), ...(myLastReveal.effectFx ? { fx_ref: myLastReveal.effectFx } : {}), ...(myLastReveal.skillRefs?.length ? { sk_ref: myLastReveal.skillRefs } : {}), ...(myLastReveal.clRef ? { cl_ref: myLastReveal.clRef } : {}) },   // S4 sk_ref; CH cl_ref
+    payload: { commitment: commitHash, empty_move_announced: code === 'EM', ...myRaceFields(), ...((so => so ? (standingSentAt = hg.action, { standing: so }) : {})(standingOrder())), ...(myLastReveal.effectFx ? { fx_ref: myLastReveal.effectFx } : {}), ...(myLastReveal.skillRefs?.length ? { sk_ref: myLastReveal.skillRefs } : {}), ...(myLastReveal.clRef ? { cl_ref: myLastReveal.clRef } : {}) },   // S4 sk_ref; CH cl_ref
   });
   if (DISCOVERY_URL) await postJson(`${DISCOVERY_URL}/commit`, { dimension_id: DIM_ID, peer_id: PEER_ID_STRING, turn: hg.action, commitment: commitHash });
 }
@@ -5652,8 +5690,11 @@ async function doResolution() {
       // Fix 5 (swarm-12111557 T29.R2): a standing order carries no state of its own, so its mover started from whichever
       // statement of it gossip had brought (a86 on two nodes, a87 on four) — one hex apart. Every node that resolved it
       // at the previous action holds the same result for it: that is where it starts.
-      { const was = lastStateHashes.get(hg.action - 1)?.region?.find(e => e.id === id);
-        if (was && view.has(id) && (view.get(id).tile_q !== was.tile[0] || view.get(id).tile_r !== was.tile[1])) view.set(id, { ...view.get(id), tile_q: was.tile[0], tile_r: was.tile[1] }); }
+      // …and one I resolved dead there plays nothing (swarm-1233 T44.R2: M-Foe4 fell at T44.R1, P-Agent3 lacked its
+      // corpse statement and walked it on — the phantom move let r6 through where 26 peers had a contest).
+      const was = lastStateHashes.get(hg.action - 1)?.region?.find(e => e.id === id);
+      if (was && was.life <= 0) continue;
+      { if (was && view.has(id) && (view.get(id).tile_q !== was.tile[0] || view.get(id).tile_r !== was.tile[1])) view.set(id, { ...view.get(id), tile_q: was.tile[0], tile_r: was.tile[1] }); }
       revealsThisTurn.push({ actor: id, action: 'EM', target: { kind: 'tile', ref: { q: so.target.q, r: so.target.r } }, skills: [], trance: null, effect: null, salt: '', destroy: null, phylactery: null, proxy: null, classAbility: null, bonus: null, manipAlt: null, build: null, siege: null, standing: true, ...payloadRaceFields(prev.payload) });
       console.log(`[${PEER_LABEL}] standing order: ${id} T${hg.turn}.R${hg.round + 1} — no reveal in time, it plays its standing Empty Move toward (${so.target.q},${so.target.r})`);
     }
@@ -9358,7 +9399,7 @@ function reshuffleIfEmpty() {
 // resolver judged useless (`returnedCardIds`) stay in hand (Rule 8 pc override).
 async function endRound() {
   mark('endRound');
-  if (vanishAt >= 0) vanishNow();   // the action I vanished in has resolved (vanish)
+  if (vanishAt >= 0 && hg.action >= vanishAt) vanishNow();   // the action I vanished in has resolved (vanish)
   // Autosave: an action has resolved — regardless of whether traps / tokens /
   // obstacles changed in this one, mark the state dirty so a quiet turn still
   // rolls to disk. The resolver's push / filter sites above also mark dirty
@@ -10028,7 +10069,7 @@ const alignGap = (h) => NPC_DEF ? Math.abs((Number.isFinite(h?.alignment_pct) ? 
 const thankedQuests = new Set();
 // A villager's raid (R6): the open raid whose party (or allied contingent) holds me, with its phase — read from the
 // ledger once an action.
-let raidCache = { action: -1, raid: null }, raidWasIn = false, raidSaid = '';
+let raidCache = { action: -1, raid: null }, raidWasIn = false, raidWasOut = false, raidSaid = '';
 function myRaidNow() {
   if (!NPC_DEF || IS_FOLLOWER || !VILLAGE_ID || !GAMEMODELS) return null;
   if (raidCache.action === hg.action) return raidCache.raid;
@@ -11770,7 +11811,9 @@ if (NPC_DEF && !IS_FOLLOWER) setInterval(() => {
     villagerHeroAt = Date.now();   // a raider marches on, hero or no hero (R6)
     raidWasIn = true;
     const hv = !raid.ally && villageById(MAP_SEED, VILLAGE_ID);
-    if (hv?.wall && _hd(me, hv) <= hv.wall.radius) { villageLeaving = true; vanish(`raid #${raid.n}: I go to the muster outside the gate`); return; }
+    // (one that was out already — mustered at the gate, then its agenda walked it back in — marches out on foot)
+    if (hv?.wall && _hd(me, hv) > hv.wall.radius) raidWasOut = true;
+    if (hv?.wall && !raidWasOut && _hd(me, hv) <= hv.wall.radius) { villageLeaving = true; vanish(`raid #${raid.n}: I go to the muster outside the gate`); return; }
   } else if (raidWasIn) { villageLeaving = true; vanish(`the raid is over — I walk home to ${villageById(MAP_SEED, VILLAGE_ID)?.team || VILLAGE_ID}`); return; }
   if (recruited || Date.now() - villagerHeroAt > 90_000) { villageLeaving = true; vanish(recruited ? 'I leave the village to follow a hero' : 'no hero near — I walk back into the village'); return; }
   // a posted siege engine (2026-11-29: out only for a war party or while the village is attacked) rolls back in once
@@ -15648,7 +15691,7 @@ async function tick() {
       }
       if (battleWaitVerdicts()) return;   // P8: on a battle turn every relay unit of my region resolves by the relay's verdict
       if (!allIn(revealsSeen)) await pullFromDiscovery('reveals', revealsSeen);
-      if (!allIn(revealsSeen) && (!expired || (!CLOCK_SCHEDULE && (waitingOnBusyMember(revealsSeen, 'reveal') || waitingOnCommitter() || waitingOnBusOnly(revealsSeen, 'reveal') || waitingOnSoloMember(revealsSeen, 'reveal'))))) return;
+      if (!allIn(revealsSeen) && (!expired || (!CLOCK_SCHEDULE && (waitingOnBusyMember(revealsSeen, 'reveal') || waitingOnCommitter() || waitingOnBusOnly(revealsSeen, 'reveal') || waitingOnSoloMember(revealsSeen, 'reveal') || waitingOnFallback(revealsSeen))))) return;
       if (bootRevealPending()) return;   // my first actions: every committed unit's reveal too (bounded by HANDSHAKE_HARD_CAP_MS)
       actMissing('reveal', revealsSeen, 'reveal'); actMark('resolve');
       await doResolution();
@@ -15947,7 +15990,7 @@ const uiHttp = http.createServer(async (req, res) => {
     const n = Math.min(LAG_RING, Number(new URL(req.url, 'http://x').searchParams.get('n')) || LAG_RING);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ peer_id: PEER_ID_STRING, device: DEVICE_ID, turn: hg.turn, action: hg.action, phase: currentPhase, rec: LAG_REC,
-      counters: { ...lagCount, late_reveals: lateReveals, late_member_reveals: lateMemberReveals, divergences: divergenceCount, solo_waits: soloWaits, solo_hero_holds: soloHeroHolds,
+      counters: { ...lagCount, late_reveals: lateReveals, late_member_reveals: lateMemberReveals, divergences: divergenceCount, solo_waits: soloWaits, solo_hero_holds: soloHeroHolds, fallback_waits: fallbackWaits,
         solo: soloTurn === hg.turn ? 1 : 0, relay_turns: relayTurns, relay: battleRelay ? { ...battleRelay.stats(), ...relayStat } : null, siblings: SIBLINGS.size, fortress_note: lastFortressNote },
       ring: lagRing.slice(-n) }));
     return;
