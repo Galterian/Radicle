@@ -90,6 +90,7 @@ const IS_MAIN = !WT || WT.isMainThread !== false;
 const ISOLATE = (globalThis.__chaosIsolateId ??= Math.random().toString(36).slice(2, 10));
 const HUB_CH = 'chaosd6-nostr-device-hub';
 const HUB_WAIT_MS = 1500;
+const HUB_STALL_MS = Math.max(1000, Number(process.env.NOSTR_HUB_STALL_MS || 2000));   // main thread silent that long → own transport
 
 const utf8 = new TextEncoder();
 
@@ -129,6 +130,7 @@ function createTransport(relays) {
   const subs = new Map();                  // dTag -> subId
   const buses = new Set();                 // registered bus instances { dTag, deliver(item, meta), opened(url), note(...) }
   const seen = new Set(), seenOrder = [];  // event ids already delivered (dedupe across relays)
+  const RATE_REST_MS = Math.max(1000, Number(process.env.NOSTR_RATE_REST_MS || 30_000));
   const sockets = new Map();               // url -> { ws, open, backoff, timer }
   const queue = new Map();                 // dTag -> items (public relays)
   const fastQueue = new Map();             // dTag -> items (our own relays, FAST_RELAYS)
@@ -182,7 +184,14 @@ function createTransport(relays) {
       }
     } else if (m[0] === 'OK' && m[2] === false) {
       stats.dropped++;
+      const sl = sockets.get(url);
+      if (sl && /rate.?limit|too many/i.test(String(m[3] || '')) && !(sl.restUntil > Date.now())) {
+        sl.rest = Math.min(300_000, sl.rest ? sl.rest * 2 : RATE_REST_MS); sl.restUntil = Date.now() + sl.rest; stats.rests = (stats.rests || 0) + 1;
+        warn(`nostr ${url} rate-limits me — no events to it for ${Math.round(sl.rest / 1000)} s (still reading it; rest #${stats.rests})`);
+      }
       if (stats.dropped <= 3 || stats.dropped % 50 === 0) warn(`nostr ${url} rejected event (#${stats.dropped}): ${m[3]}`);
+    } else if (m[0] === 'OK' && m[2] === true) {
+      const sl = sockets.get(url); if (sl?.rest && !(sl.restUntil > Date.now())) sl.rest = 0;   // took one again: the next rest starts short
     } else if (m[0] === 'NOTICE') {
       warn(`nostr ${url} notice: ${String(m[1]).slice(0, 120)}`);
     } else if (m[0] === 'CLOSED') {
@@ -219,7 +228,13 @@ function createTransport(relays) {
     slot.backoff = Math.min(slot.backoff * 2, 30_000);
   }
   const openSlots = () => [...sockets.values()].filter(s => s.open && s.ws?.readyState === 1);
-  const openOf = (fast) => [...sockets.entries()].filter(([u, s]) => fastUrls.has(u) === fast && s.open && s.ws?.readyState === 1).map(([, s]) => s);
+  const openOf = (fast) => {
+    const all = [...sockets.entries()].filter(([u, s]) => fastUrls.has(u) === fast && s.open && s.ws?.readyState === 1).map(([, s]) => s);
+    const awake = all.filter(s => !(s.restUntil > Date.now()));
+    if (awake.length || fast) return awake.length ? awake : all;
+    // every public relay resting: the fast lane carries it alone; with no fast lane open, use them anyway
+    return openOf(true).length ? [] : all;
+  };
   function sendEvent(slots, dTag, kindTag, content) {
     const now = Math.floor(Date.now() / 1000);
     const ev = signEvent(sk, pk, { kind: CHAOS_KIND, created_at: now, tags: [['d', dTag], ['t', kindTag], ['expiration', String(now + 300)]], content });
@@ -377,6 +392,8 @@ function startDeviceHub() {
   };
   const timer = setInterval(() => { for (const [k, c] of clients) post(k.split('|')[0], { op: 'stats', dTag: c.b.dTag, stats: c.tr.stats() }); }, 2000);
   timer.unref?.();
+  const beat = setInterval(() => { for (const iso of downs.keys()) post(iso, { op: 'beat', dTag: '' }); }, 500);   // liveness for the workers
+  beat.unref?.();
   globalThis.__chaosNostrDeviceHub = { clients };
 }
 if (DEVICE_HUB && IS_MAIN && LocalBC && !process.env.NOSTR_HUB_URL) startDeviceHub();
@@ -389,6 +406,8 @@ function deviceHubTransport(relays) {
   const buses = new Set(), helloed = new Set();
   let fallback = null, hubPk = null, stats = null, lastOpen = [];
   const pending = [];   // [from, dTag, item, opts] until the hub answers (or replayed into my own transport)
+  const recent = [];    // [at, from, dTag, item, opts] handed to the hub lately — re-sent if it turns out to be frozen
+  let hubAt = Date.now(), tickAt = Date.now();
   const up = new LocalBC(HUB_CH), down = new LocalBC(`${HUB_CH}:${ISOLATE}`);
   up.unref?.(); down.unref?.();
   const send = (m) => { try { up.postMessage({ ...m, iso: ISOLATE }); } catch {} };
@@ -397,13 +416,25 @@ function deviceHubTransport(relays) {
     fallback = sharedTransport(relays);
     for (const b of buses) { b.warn(`nostr device hub ${why} — using my own relay connections`); fallback.register(b); }
     for (const [from, dTag, item, opts] of pending.splice(0)) fallback.enqueue(from, dTag, item, { ...opts, echoed: true });
+    for (const [, from, dTag, item, opts] of recent.splice(0)) fallback.enqueue(from, dTag, item, { ...opts, echoed: true });
+    clearInterval(watch);
     try { up.close(); down.close(); } catch {}
   };
+  const watch = setInterval(() => {
+    const now = Date.now(), late = now - tickAt > 1000;   // my own loop was frozen: the hub's messages may still be queued
+    tickAt = now;
+    if (late) { hubAt = now; return; }
+    while (recent.length && recent[0][0] < now - HUB_STALL_MS - 1000) recent.shift();
+    if (helloed.size && now - hubAt > HUB_STALL_MS) toFallback(`(the main thread) silent for ${now - hubAt} ms`);
+  }, 250);
+  watch.unref?.();
   const timer = setTimeout(() => { if (!helloed.size) toFallback(`did not answer in ${HUB_WAIT_MS} ms`); }, HUB_WAIT_MS);
   timer.unref?.();
   down.onmessage = (ev) => {
     const m = ev?.data;
     if (!m || fallback) return;
+    hubAt = Date.now();
+    if (m.op === 'beat') return;
     if (m.op === 'hello') {
       hubPk = m.pubkey;
       if (!helloed.size) for (const b of buses) b.log(`nostr: relays via the main thread (device hub)`);
@@ -425,7 +456,7 @@ function deviceHubTransport(relays) {
       if (fallback) return fallback.enqueue(from, dTag, item, opts);
       // my isolate's other buses at once, as the shared transport does
       for (const b of buses) if (b !== from && b.dTag === dTag) b.deliver(item, { from: item.from, pubkey: hubPk, relay: 'local', created_at: Math.floor(Date.now() / 1000), sent_at: item.sent_at }, 0);
-      if (helloed.has(dTag)) send({ op: 'pub', dTag, item, laned: !!opts.laned });
+      if (helloed.has(dTag)) { send({ op: 'pub', dTag, item, laned: !!opts.laned }); recent.push([Date.now(), from, dTag, item, opts]); }
       else pending.push([from, dTag, item, opts]);
       return stats?.open ?? 1;
     },

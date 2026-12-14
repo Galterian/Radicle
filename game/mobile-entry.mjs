@@ -76,6 +76,14 @@ const { isMainThread } = await import('node:worker_threads');
   process.env.TMPDIR = tmp;
   os.tmpdir = () => tmp;
 }
+// Phone log (2026-12-14, phone-log.mjs): every unit's console in <user data>/logs/game.log — logcat rotates within hours,
+// this keeps a finished game readable (adb exec-out run-as … cat files/data/logs/game.log). PHONE_LOG=0: off.
+if (isMainThread && process.env.PHONE_LOG !== '0' && process.env.CHAOSD6_USER_DATA_DIR) {
+  try {
+    const path = await import('node:path');
+    (await import('./phone-log.mjs')).startPhoneLog(path.join(process.env.CHAOSD6_USER_DATA_DIR, 'logs'));
+  } catch (e) { console.error(`[mobile] phone log not started (${e.message})`); }
+}
 // Node 22's global WebSocket (nostr-bus.mjs dials relays with it; without it
 // the bus silently retries forever: "bus: 0/3 relays"). `ws` is the same
 // package peer.mjs already uses for its UI socket.

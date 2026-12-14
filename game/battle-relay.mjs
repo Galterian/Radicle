@@ -19,7 +19,7 @@ let WSImpl = globalThis.WebSocket;
 if (typeof WSImpl !== 'function') { try { WSImpl = (await import('ws')).default; } catch { WSImpl = null; } }
 
 export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log = console.log, warn = console.warn }) {
-  let ws = null, ok = false, wantUntil = 0, nextTry = 0, backoff = 2000, opens = 0;
+  let ws = null, ok = false, wantUntil = 0, nextTry = 0, backoff = 2000, opens = 0, lateMs = 3000;   // lateMs: the relay's LATE_MS (CHAOS_SEQ_OK)
   const verdicts = new Map();   // action → Map(actor → { v, env })
   const stats = { sent: 0, in: 0, late: 0, asks: 0, drops: 0 };
   const WS = WSImpl;
@@ -31,7 +31,7 @@ export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log =
     me.onmessage = (e) => {
       let m; try { m = JSON.parse(typeof e.data === 'string' ? e.data : e.data.toString()); } catch { return; }
       if (!Array.isArray(m) || m[1] !== dimId) return;
-      if (m[0] === 'CHAOS_SEQ_OK') { if (!ok) { ok = true; opens++; backoff = 2000; log(`[${label}] battle relay up (${url}, late after ${m[2]} ms)`); } }
+      if (m[0] === 'CHAOS_SEQ_OK') { if (Number(m[2]) > 0) lateMs = Number(m[2]); if (!ok) { ok = true; opens++; backoff = 2000; log(`[${label}] battle relay up (${url}, late after ${m[2]} ms)`); } }
       else if (m[0] === 'CHAOS_V' && Number.isInteger(m[2]) && typeof m[3] === 'string' && (m[4] === 'in' || m[4] === 'late')) {
         let vs = verdicts.get(m[2]);
         if (!vs) {
@@ -57,6 +57,7 @@ export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log =
   return {
     get up() { return ok && !!ws && ws.readyState === 1; },
     get engaged() { return Date.now() <= wantUntil; },
+    get lateMs() { return lateMs; },
     engage() { wantUntil = Date.now() + IDLE_MS; if (!ws && Date.now() >= nextTry) connect(); },
     // kind 'c' commit (no env), 'r' reveal, 'f' fallback; a = actionKey(turn, round)
     send(kind, a, env) { const r = sendRaw(['CHAOS_SEQ', dimId, a, kind, env.actor_peer_id, ...(kind === 'c' ? [] : [env])]); if (r) stats.sent++; return r; },

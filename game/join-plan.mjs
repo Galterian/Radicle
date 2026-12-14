@@ -7,7 +7,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hexDistance } from './js/hex.js';
-import { createKnownMap, initialBlock, seedForDimension, hash32 } from './js/map.js';
+import { createKnownMap, initialBlock, seedForDimension, hash32, isBlock } from './js/map.js';
 import { biomeFor } from './js/biome.js';
 import { isLabyrinthWallAt, setFeatureCatalog, featuresReady } from './js/features.js';
 import { setBigFeatureCatalog, bigFeaturesReady } from './js/bigfeature.js';
@@ -407,9 +407,29 @@ export function doorTileKeys(seed, p) {
   if (!blocks.length) return null;
   const k = doorMemoKey(seed, p);
   if (_doorKeys.has(k)) return _doorKeys.get(k);
-  const set = new Set();
-  for (const t of createKnownMap(seed, blocks).tiles()) set.add(t.key);
+  const set = blockKeySet(blocks);
   return memoPut(_doorKeys, k, set.size ? set : null);
+}
+// The hexes of a block list, as createKnownMap(…).tiles() gives them (invalid blocks skipped, the first block of an id
+// counts) — merged row by row first: a Door's ~200 radius-10 journey discs overlap ~16× (2026-12-13: 1615 Doors 13.1 s →
+// 1.8 s; the phone menu's prefetch froze the hero's main thread ~40 s at the start of a slow-phone game).
+export function blockKeySet(blocks) {
+  const rows = new Map(), ids = new Set();   // r → flat [lo, hi, lo, hi, …]
+  const span = (r, lo, hi) => { let a = rows.get(r); if (!a) rows.set(r, a = []); a.push(lo, hi); };
+  for (const b of blocks || []) {
+    if (!isBlock(b) || ids.has(b.id)) continue;
+    ids.add(b.id);
+    if (b.kind === 'rect') for (let r = b.r; r < b.r + b.h; r++) span(r, b.q, b.q + b.w - 1);
+    else { const R = b.radius; for (let dr = -R; dr <= R; dr++) span(b.r + dr, b.q + Math.max(-R, -dr - R), b.q + Math.min(R, R - dr)); }
+  }
+  const set = new Set();
+  for (const [r, a] of rows) {
+    const iv = []; for (let i = 0; i < a.length; i += 2) iv.push([a[i], a[i + 1]]);
+    iv.sort((x, y) => x[0] - y[0]);
+    let q = -Infinity;   // the next q of this row not added yet
+    for (const [lo, hi] of iv) for (let x = Math.max(lo, q); x <= hi; x++) { set.add(`${x},${r}`); q = x + 1; }
+  }
+  return set;
 }
 const interSize = (a, b) => { const [s, l] = a.size <= b.size ? [a, b] : [b, a]; let n = 0; for (const k of s) if (l.has(k)) n++; return n; };
 const ratio = (n, of) => of > 0 ? Math.round((n / of) * 1000) / 1000 : null;

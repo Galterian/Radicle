@@ -143,8 +143,13 @@ async function listDimensionsDefault({ limit = 30, mines = null, include = [] } 
       try { const d = await jp.fetchDimensionFromHttpd({ seedHost, rid, dimensionName: name }); if (d) raw.push(d); } catch { /* skip that one */ }
     }
   }
-  const now = Date.now();
-  return (raw || []).map(d => (typeof jp.describeDimension === 'function' ? jp.describeDimension(d, now, { mine: mines?.get(jp.dimIdOf(d)) || null, sketch: false }) : describeLocal(jp, d, now)));
+  const now = Date.now(), out = [];
+  // one dimension per event-loop turn: the prefetch can finish while a game already runs on this thread (the hero)
+  for (const d of raw || []) {
+    out.push(typeof jp.describeDimension === 'function' ? jp.describeDimension(d, now, { mine: mines?.get(jp.dimIdOf(d)) || null, sketch: false }) : describeLocal(jp, d, now));
+    await new Promise(r => setImmediate(r));
+  }
+  return out;
 }
 
 function randomEntryId(dataDir, file, fallback) {
