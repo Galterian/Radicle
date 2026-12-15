@@ -1,0 +1,71 @@
+# The chaosD6 iOS app compiled and tested on a GitHub macOS runner (user 2026-12-15: "make a gitrunner for iOS package";
+# no Mac, no iPhone here). The chaosD6-GameModels definitions (the stage script needs its main) are cloned without keys
+# from the Radicle seed's radicle-httpd. Builds the simulator app (_tools/ios/build.sh), runs it in an iPhone simulator
+# (_tools/ios/sim-test.sh), packages it (_tools/ios/package-ios.mjs) and keeps the zip, version.json, screenshots and
+# logs as the run's artifact chaosD6-ios-<run> — _tools/release.sh downloads it from there.
+name: iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feature/godot-use]
+    paths: ['ios/**', '_tools/ios/**', '_tools/native/**', '_tools/stage-bundle.sh', 'game/**', 'data/*.json',
+            'assets/gamemodels/**', 'editor/**', 'godot/export_presets.cfg', '.github/workflows/ios.yml']
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    # macos-15: macos-14 is refused ("The configuration 'macos-14-arm64-us-default' is not supported", cryptoAnarchy 2026-12-15)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      # only what the bundle is built from (the sprite tree is fetched by the app from the OCI pack, not shipped)
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /game/
+            !/game/tools/out/
+            /data/*.json
+            /assets/gamemodels/
+            /assets/features/feature_table.json
+            /assets/terrain_bigfeatures/bigfeature_table.json
+            /editor/
+            /editor.html
+            /ios/
+            /_tools/
+            /godot/export_presets.cfg
+      - name: chaosD6-GameModels (Radicle seed, read-only)
+        run: |
+          git clone -q "https://92-5-138-121.sslip.io/z48usa3nUHDWMc67TYwiFzL8DixbC.git" "$RUNNER_TEMP/chaosd6-gamemodels"
+          git -C "$RUNNER_TEMP/chaosd6-gamemodels" branch -f main HEAD 2>/dev/null || true
+          git -C "$RUNNER_TEMP/chaosd6-gamemodels" log -1 --format='GameModels main %h %s'
+          echo "CHAOSD6_GAMEMODELS_DIR=$RUNNER_TEMP/chaosd6-gamemodels" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: The node bundle under --jitless (as on iOS)
+        run: |
+          bash _tools/stage-bundle.sh ios/nodejs-project ios
+          cd ios/nodejs-project && node --jitless -e "import('./node_modules/@chainsafe/libp2p-noise/dist/src/index.js').then(() => console.log('noise loads without WebAssembly'))"
+      - name: Build (simulator, unsigned)
+        run: |
+          xcodebuild -version
+          CHAOSD6_IOS_BUILD=${{ github.run_number }} bash _tools/ios/build.sh
+      - name: Run in an iPhone simulator
+        run: bash _tools/ios/sim-test.sh --out dist/ios/sim-test
+      - name: Package
+        if: always()
+        run: '[ -d dist/ios/chaosD6-simulator.app ] && node _tools/ios/package-ios.mjs --from-app dist/ios/chaosD6-simulator.app || true'
+      - name: Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaosD6-ios-${{ github.run_number }}
+          path: |
+            dist/ios/chaosd6-ios-simulator.zip
+            dist/ios/version.json
+            dist/ios/sim-test/
+            ios/build/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 14

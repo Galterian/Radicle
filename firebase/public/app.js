@@ -589,3 +589,15 @@ $("#q")?.addEventListener("keydown", (ev) => {
 });
 
 route();
+
+// The download buttons' versions (2026-12-15): each release button names its version json (data-version, written by
+// _tools/release.sh beside the file); a missing json or a blocked cross-origin read keeps the static text.
+for (const a of document.querySelectorAll(".btn-app[data-version]")) {
+  fetch(a.dataset.version, { cache: "no-store" }).then(r => (r.ok ? r.json() : null)).then(v => {
+    if (!v?.name) return;
+    const sub = a.querySelector(".btn-sub"), mb = v.size ? ` · ${(v.size / 1048576).toFixed(0)} MB` : "";
+    sub.textContent = ` ${mb}${v.built_at ? ` · ${String(v.built_at).slice(0, 10)}` : ""}`;
+    const ver = document.createElement("span"); ver.className = "ver"; ver.textContent = `v${v.name}`;
+    sub.prepend(ver);
+  }).catch(() => {});
+}

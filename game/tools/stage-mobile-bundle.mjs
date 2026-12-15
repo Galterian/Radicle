@@ -17,6 +17,7 @@
 //
 //   node tools/stage-mobile-bundle.mjs            # stage
 //   node tools/stage-mobile-bundle.mjs --check    # only report what is stale / missing, change nothing
+//   node tools/stage-mobile-bundle.mjs --dest <dir>   # another place (iOS / Windows builds, _tools/stage-bundle.sh)
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +27,9 @@ import { execFileSync } from 'node:child_process';
 
 const GAME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = path.resolve(GAME, '..');
-const DEST = path.join(ROOT, 'godot/android/plugins/nodejs_mobile/src/main/assets/nodejs-project');
+const destArg = process.argv.indexOf('--dest');
+const DEST = destArg > 0 && process.argv[destArg + 1] ? path.resolve(process.argv[destArg + 1])
+  : path.join(ROOT, 'godot/android/plugins/nodejs_mobile/src/main/assets/nodejs-project');
 const CHECK_ONLY = process.argv.includes('--check');
 const DATA_DIRS = ['effects-data', 'skills-data', 'classes-data'];
 

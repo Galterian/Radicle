@@ -121,6 +121,7 @@ pre.pre { background: var(--bg-elev); border: 1px solid var(--border); border-ra
 .btn-app .btn-lead { font-weight: 600; }
 .btn-app .btn-sub { color: var(--muted); font-size: 11px; }
 .btn-app.play .btn-sub { color: #d59a3f; }
+.btn-app .btn-sub .ver { color: var(--text); }
 .footer-fine { max-width: 1100px; margin: 16px auto 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 
 /* --- "Show more" paging under explore lists --- */

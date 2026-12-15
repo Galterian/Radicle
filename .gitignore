@@ -187,3 +187,9 @@ data/dimensions/dim-inftest-*
 data/dimensions/dim-raidt-*
 data/dimensions/dim-uitest-*
 data/dimensions/dim-l20-*
+# release builds (2026-12-15: _tools/release.sh, _tools/ios, _tools/windows)
+/dist/
+/ios/nodejs-project/
+/ios/Frameworks/
+/ios/build/
+/ios/chaosD6.xcodeproj/

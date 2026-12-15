@@ -30,14 +30,29 @@
     <div class="footer-inner">
       <div class="get-the-app">
         <strong>Get the app</strong>
-        <span class="get-sub">Run the game as a peer on your phone.</span>
+        <span class="get-sub">Run the game as a peer on your phone or PC.</span>
       </div>
+      <!-- data-version: the release's version json beside it (_tools/release.sh); app.js shows its version + size -->
       <div class="app-buttons">
-        <a class="btn-app apk" href="https://92-5-138-121.sslip.io/downloads/chaosd6-release.apk" download>
+        <a class="btn-app apk" href="https://92-5-138-121.sslip.io/downloads/chaosd6-release.apk" data-version="https://92-5-138-121.sslip.io/downloads/version-android.json" download>
           <span class="btn-ico">⬇</span>
           <span class="btn-txt">
             <span class="btn-lead">Download APK</span>
             <span class="btn-sub">Direct install (sideload)</span>
+          </span>
+        </a>
+        <a class="btn-app win" href="https://92-5-138-121.sslip.io/downloads/chaosd6-windows-x64.msi" data-version="https://92-5-138-121.sslip.io/downloads/version-windows.json" download>
+          <span class="btn-ico">⊞</span>
+          <span class="btn-txt">
+            <span class="btn-lead">Windows installer</span>
+            <span class="btn-sub">MSI, per user, no admin</span>
+          </span>
+        </a>
+        <a class="btn-app ios" href="https://92-5-138-121.sslip.io/downloads/chaosd6-ios-simulator.zip" data-version="https://92-5-138-121.sslip.io/downloads/version-ios.json" download>
+          <span class="btn-ico">📱</span>
+          <span class="btn-txt">
+            <span class="btn-lead">iOS (simulator)</span>
+            <span class="btn-sub">Xcode Simulator / appetize.io</span>
           </span>
         </a>
         <a class="btn-app play" href="https://play.google.com/store/apps/details?id=io.chaosd6.dimensions" target="_blank" rel="noreferrer noopener">
@@ -51,6 +66,8 @@
     </div>
     <div class="footer-fine">
       APK is signed by chaosD6. Install from untrusted sources must be enabled once in Android settings.
+      The Windows installer is not code-signed yet: SmartScreen asks once ("More info" → "Run anyway").
+      iOS has no App Store build yet: the zip is the simulator app (drag it onto an Xcode Simulator, or upload it to appetize.io).
       The app runs its own Radicle node to seed dimensions — no account, no telemetry.
     </div>
   </footer>

@@ -8,6 +8,7 @@
 #   bash _tools/build_and_deploy.sh --release        # release build + install (bumps minor)
 #   bash _tools/build_and_deploy.sh --no-install     # build only
 #   bash _tools/build_and_deploy.sh --no-build       # skip build, just install the existing apk
+#   NO_BUMP=1 NO_OCI_UPLOAD=1 … --release --no-install  # what _tools/release.sh runs (it bumps and publishes)
 #
 # --release also bumps version/code (+1) and version/name (minor +1, patch -> 0)
 # in godot/export_presets.cfg before building, so each release is strictly
@@ -91,7 +92,7 @@ fi
 # -- 1b. On release: bump version/code (+1) and version/name (minor +1, patch -> 0)
 # across both export presets, so Play Store and side-loaded installs always get
 # a strictly newer artifact. Dev/debug builds don't bump — they'd churn git.
-if [[ "$MODE" == "release" && $DO_BUILD -eq 1 ]]; then
+if [[ "$MODE" == "release" && $DO_BUILD -eq 1 && "${NO_BUMP:-0}" != "1" ]]; then   # NO_BUMP=1: _tools/release.sh bumped once for all
   PRESETS=godot/export_presets.cfg
   CUR_CODE="$(grep -E '^version/code=' "$PRESETS" | head -1 | sed -E 's/.*=([0-9]+).*/\1/')"
   CUR_NAME="$(grep -E '^version/name=' "$PRESETS" | head -1 | sed -E 's/.*="([^"]+)".*/\1/')"

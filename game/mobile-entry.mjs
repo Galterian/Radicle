@@ -57,6 +57,40 @@ if (!globalThis.crypto?.getRandomValues) {
   const { webcrypto } = await import('node:crypto');
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true, writable: true });
 }
+// iOS allows no JIT: the node runs --jitless, V8 has no WebAssembly, and Node 18's fetch (undici) parses HTTP with
+// WebAssembly (cryptoAnarchy's iOS runner log 2026-12-14: every fetch() failed). Then fetch is node:http / node:https:
+// method, headers, a text body, signal, redirects; ok / status / headers.get / text / json / arrayBuffer, body as a stream.
+// A newer Node keeps the WebAssembly object but cannot compile, so the test is compiling the empty module.
+const wasmWorks = (() => { try { return !!new globalThis.WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); } catch { return false; } })();
+if (!wasmWorks) {
+  // required, not imported: a newer Node's ESM node:http has a WebSocket getter that loads undici (WebAssembly again)
+  const { createRequire } = await import('node:module');
+  const need = createRequire(import.meta.url), http = need('node:http'), https = need('node:https');
+  const plainHeaders = (h) => (!h ? {} : typeof h.entries === 'function' ? Object.fromEntries(h.entries()) : Array.isArray(h) ? Object.fromEntries(h) : { ...h });
+  const request = (url, init, hops) => new Promise((resolve, reject) => {
+    const u = new URL(String(url?.url ?? url)), method = String(init.method || 'GET').toUpperCase();
+    const body = init.body == null ? null : typeof init.body === 'string' || init.body instanceof Uint8Array ? init.body : String(init.body);
+    const headers = plainHeaders(init.headers);
+    if (body != null && !Object.keys(headers).some(k => k.toLowerCase() === 'content-length')) headers['content-length'] = Buffer.byteLength(body);
+    const req = (u.protocol === 'https:' ? https : http).request(u, { method, headers, signal: init.signal }, (res) => {
+      const loc = res.headers.location;
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && loc && init.redirect !== 'manual' && hops < 5) {
+        res.resume();
+        const keep = res.statusCode === 307 || res.statusCode === 308;
+        return resolve(request(new URL(loc, u), keep ? init : { ...init, method: 'GET', body: null }, hops + 1));
+      }
+      let used = false;
+      const bytes = async () => { if (used) throw new TypeError('body used already'); used = true; const parts = []; for await (const c of res) parts.push(c); return Buffer.concat(parts); };
+      resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, statusText: res.statusMessage || '', url: u.href, redirected: hops > 0,
+        headers: { get: (k) => { const v = res.headers[String(k).toLowerCase()]; return v == null ? null : Array.isArray(v) ? v.join(', ') : String(v); }, has: (k) => String(k).toLowerCase() in res.headers },
+        body: res, text: async () => (await bytes()).toString('utf8'), json: async () => JSON.parse((await bytes()).toString('utf8')),
+        arrayBuffer: async () => { const b = await bytes(); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } });
+    });
+    req.on('error', (e) => reject(e?.name === 'AbortError' && init.signal?.reason ? init.signal.reason : e));
+    req.end(body ?? undefined);
+  });
+  globalThis.fetch = (url, init = {}) => request(url, init, 0);
+}
 // Android has no usable /tmp (absent on the emulator, present-but-unwritable on
 // HyperOS), and os.tmpdir() falls back to it (peer.mjs puts GUN's store there).
 // Always use <app filesDir>/tmp, next to nodejs-project/; cleared each launch.
@@ -70,7 +104,8 @@ const { isMainThread } = await import('node:worker_threads');
 {
   const fs = await import('node:fs');
   const { default: os } = await import('node:os');
-  const tmp = new URL('../tmp', import.meta.url).pathname;
+  // iOS (read-only app bundle) and Windows (/C:/… pathname) set CHAOSD6_TMP; fileURLToPath for the drive letter
+  const tmp = process.env.CHAOSD6_TMP || (await import('node:url')).fileURLToPath(new URL('../tmp', import.meta.url));
   if (isMainThread) fs.rmSync(tmp, { recursive: true, force: true });
   fs.mkdirSync(tmp, { recursive: true });
   process.env.TMPDIR = tmp;
