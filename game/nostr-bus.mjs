@@ -51,7 +51,11 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 // identities. Every publish there used to spit a "Policy violated and pubkey
 // is not in our web of trust" line into the log. The remaining three relays
 // accept us without a trust graph.
+// BUS_WS=ws: the `ws` package rather than the global WebSocket (Node 22's undici one failed on some relays from WSL)
+const WebSocketImpl = process.env.BUS_WS === 'ws' || typeof globalThis.WebSocket !== 'function' ? (await import('ws')).default : globalThis.WebSocket;
 const splitList = (s) => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
+// a WebSocket error event's reason (undici ErrorEvent .error.cause / .message; the ws package: an Error)
+export const wsErrText = (e) => { const x = e?.error ?? e; const c = x?.cause; return [x?.message || e?.message || String(x?.type || e?.type || 'error'), c?.code || x?.code, c?.message].filter(Boolean).join(' · ').slice(0, 200); };
 export const FAST_RELAYS = splitList(process.env.NOSTR_FAST_RELAYS ?? 'wss://92-5-138-121.sslip.io/nostr');
 export const DEFAULT_RELAYS = process.env.NOSTR_RELAYS ? splitList(process.env.NOSTR_RELAYS)
   : [...new Set([...FAST_RELAYS, 'wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net'])];
@@ -204,7 +208,7 @@ function createTransport(relays) {
     const slot = sockets.get(url) || { ws: null, open: false, backoff: 1000, timer: null };
     sockets.set(url, slot);
     let ws;
-    try { ws = new WebSocket(url); } catch (e) { return scheduleReconnect(url, slot); }
+    try { ws = new WebSocketImpl(url); } catch (e) { return scheduleReconnect(url, slot); }
     slot.ws = ws;
     ws.onopen = () => {
       slot.open = true; slot.backoff = 1000; stats.open++;
@@ -214,7 +218,12 @@ function createTransport(relays) {
       for (const b of buses) b.opened(url);
     };
     ws.onmessage = (e) => handleFrame(url, typeof e.data === 'string' ? e.data : e.data.toString());
-    ws.onerror = () => { stats.relays[url] = 'error'; };
+    ws.onerror = (e) => {
+      stats.relays[url] = 'error';
+      // the reason, once per relay (+ every 20th): a relay that never opens said only "error" in the bus line
+      slot.errs = (slot.errs || 0) + 1;
+      if (slot.errs === 1 || slot.errs % 20 === 0) warn(`nostr ${url} socket error #${slot.errs}: ${wsErrText(e)}`);
+    };
     ws.onclose = () => {
       if (sockets.get(url) !== slot) return;   // closed on purpose (idle transport)
       if (slot.open) stats.open--;
@@ -329,7 +338,7 @@ function hubTransport(url, relays) {
     for (const b of buses) { b.warn(`nostr hub ${url} ${why} — using my own relay connections`); fallback.register(b); }
   };
   const connect = () => {
-    try { ws = new WebSocket(url); } catch (e) { toFallback(`unreachable (${e.message})`); return; }
+    try { ws = new WebSocketImpl(url); } catch (e) { toFallback(`unreachable (${e.message})`); return; }
     const timer = setTimeout(() => { if (!up) { try { ws.close(); } catch {} toFallback('did not answer in 3 s'); } }, 3000);
     ws.onopen = () => { up = true; clearTimeout(timer); for (const b of buses) ws.send(JSON.stringify({ op: 'reg', dTag: b.dTag, relays })); for (const p of pending.splice(0)) ws.send(p); };
     ws.onmessage = (e) => {

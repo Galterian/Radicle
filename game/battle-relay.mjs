@@ -19,14 +19,23 @@ const KEEP_ACTIONS = 16;
 const UNREACHABLE_MS = Math.max(500, Number(globalThis.process?.env?.BATTLE_RELAY_UNREACHABLE_MS || 3000));
 // Node < 22 (the phone's nodejs-mobile, a worker isolate there) has no global WebSocket — the `ws` package then, as
 // mobile-entry.mjs does for the main thread
-let WSImpl = globalThis.WebSocket;
+let WSImpl = globalThis?.process?.env?.BUS_WS === 'ws' ? null : globalThis.WebSocket;   // BUS_WS=ws: the ws package (see nostr-bus.mjs)
 if (typeof WSImpl !== 'function') { try { WSImpl = (await import('ws')).default; } catch { WSImpl = null; } }
 
 export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log = console.log, warn = console.warn }) {
   let ws = null, ok = false, wantUntil = 0, nextTry = 0, backoff = 2000, opens = 0, lateMs = 3000;   // lateMs: the relay's LATE_MS (CHAOS_SEQ_OK)
   let downSince = 0;   // wanted and not up since (0 = up, or not wanted)
+  let errs = 0;
   const verdicts = new Map();   // action → Map(actor → { v, env })
-  const stats = { sent: 0, in: 0, late: 0, asks: 0, drops: 0 };
+  const verdictsOf = (a) => {
+    let vs = verdicts.get(a);
+    if (!vs) {
+      verdicts.set(a, vs = new Map());
+      if (verdicts.size > KEEP_ACTIONS) for (const k of [...verdicts.keys()].sort((x, y) => x - y).slice(0, verdicts.size - KEEP_ACTIONS)) verdicts.delete(k);
+    }
+    return vs;
+  };
+  const stats = { sent: 0, in: 0, late: 0, asks: 0, drops: 0, adopted: 0 };
   const WS = WSImpl;
   function connect() {
     if (!WS || !url) return;
@@ -38,18 +47,17 @@ export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log =
       if (!Array.isArray(m) || m[1] !== dimId) return;
       if (m[0] === 'CHAOS_SEQ_OK') { if (Number(m[2]) > 0) lateMs = Number(m[2]); if (!ok) { ok = true; downSince = 0; opens++; backoff = 2000; log(`[${label}] battle relay up (${url}, late after ${m[2]} ms)`); } }
       else if (m[0] === 'CHAOS_V' && Number.isInteger(m[2]) && typeof m[3] === 'string' && (m[4] === 'in' || m[4] === 'late')) {
-        let vs = verdicts.get(m[2]);
-        if (!vs) {
-          verdicts.set(m[2], vs = new Map());
-          if (verdicts.size > KEEP_ACTIONS) for (const k of [...verdicts.keys()].sort((a, b) => a - b).slice(0, verdicts.size - KEEP_ACTIONS)) verdicts.delete(k);
-        }
-        if (vs.has(m[3])) return;   // a verdict is final (a re-asked copy)
+        const vs = verdictsOf(m[2]);
+        if (vs.has(m[3]) && !vs.get(m[3]).seal) return;   // a verdict is final (a re-asked copy) — a seal's stub gives way to the relay's own (same verdict, its envelope)
         const env = m[5] && typeof m[5] === 'object' ? m[5] : null;
-        vs.set(m[3], { v: m[4], env }); stats[m[4]]++;
+        const wasSeal = vs.has(m[3]);
+        vs.set(m[3], { v: m[4], env }); if (!wasSeal) stats[m[4]]++;
         try { onVerdict?.(m[2], m[3], m[4], env); } catch (err) { warn(`[${label}] battle relay verdict handler: ${err.message}`); }
       }
     };
-    me.onerror = () => {};
+    me.onerror = (e) => {   // the reason, on the first failure and every 20th (2026-12-15: WSL never got up — why was nowhere)
+      errs++; if (errs === 1 || errs % 20 === 0) { const x = e?.error ?? e, c = x?.cause; warn(`[${label}] battle relay socket error #${errs} (${url}): ${[x?.message || e?.message || 'error', c?.code || x?.code, c?.message].filter(Boolean).join(' · ').slice(0, 200)}`); }
+    };
     me.onclose = () => {
       if (ws === me) { ws = null; if (ok) log(`[${label}] battle relay closed`); ok = false; nextTry = Date.now() + backoff; backoff = Math.min(30_000, backoff * 2); }
     };
@@ -70,6 +78,9 @@ export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log =
     send(kind, a, env) { const r = sendRaw(['CHAOS_SEQ', dimId, a, kind, env.actor_peer_id, ...(kind === 'c' ? [] : [env])]); if (r) stats.sent++; return r; },
     ask(a, ids) { stats.asks++; return sendRaw(['CHAOS_SEQ_ASK', dimId, a, ids.slice(0, 200)]); },
     verdicts(a) { return verdicts.get(a) || new Map(); },
+    // a verdict passed on over gossip by a follower (peer.mjs evt_relay_seal) — final like the relay's own; env = the judged
+    // envelope or a { _hash, type } stub of it. Returns true when it was new here.
+    adopt(a, id, v, env) { const vs = verdictsOf(a); if (vs.has(id)) return false; vs.set(id, { v, env: env || null, seal: true }); stats.adopted++; return true; },
     stats() { return { ...stats, up: ok, opens }; },
     close() { clearInterval(tidy); if (ws) try { ws.close(); } catch {} ws = null; ok = false; },
   };

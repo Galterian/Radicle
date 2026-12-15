@@ -2654,6 +2654,18 @@ const HUMAN_PULL = ENV.HUMAN_PULL !== '0';   // enterPhase: the human hero pulls
 // the phone hero jump +2 to a desktop's villager 9 hexes off, 5 times — the hero then ran ahead of its own cohort, which
 // caught up +1 to it); the far lead beyond is glided. 0 = off (A/B).
 const GLIDE_TO_REGION = ENV.GLIDE_TO_REGION !== '0';
+// Hold for the human (2026-12-15, Fight2-1215: 3 teams round the phone hero, 21 of 84 relay asks closed the hero while it
+// was still planning; its own rival / dens glided to 0.8 s windows behind the desktop fight and ran ahead of it — 14 hero
+// catch-ups, ~33 actions lost): an NPC never ends its planning before a human member of its strong region still planning
+// this action (the glide trim came after the trail and undid it), and no peer asks the relay to close a member still
+// inside its planning window. HOLD_FOR_HUMAN=0 / ASK_BUSY=0: off (A/B).
+const HOLD_FOR_HUMAN = ENV.HOLD_FOR_HUMAN !== '0';
+const ASK_BUSY = ENV.ASK_BUSY !== '0';
+const STANDING_STALE_ABSTAIN = ENV.STANDING_STALE_ABSTAIN !== '0';   // see standingStaleA
+// Relay seal (2026-12-15, user "Yes do it"): see publishSeal / adoptSeal. SEAL_GOSSIP=0: off (A/B).
+const SEAL_GOSSIP = ENV.SEAL_GOSSIP !== '0';
+const SEAL_SOURCE_MS = 30_000;   // a seal heard this recently = a follower is around: a blind node waits for seals
+const stillPlanning = (id) => { const p = peersPublic.get(id); return !!p && p.action === hg.action && p.phase === 'planning' && typeof p.phase_ends_at === 'number' && p.phase_ends_at + 400 > Date.now(); };
 const GLIDE_TRIM_MS = 1000;
 let glides = 0;
 const WORLD_CARRY = 6;
@@ -4232,6 +4244,7 @@ function enterPhase(name) {
     // only), I open a full window and stay a phase behind; catchUpClock fires only once they are at N+1. Not a
     // human's unit: close this window at once (fallback / pre-plan ready) — this one card is late either way, and my
     // next window opens with theirs. A human keeps the 2 s floor. BEHIND_CLOSE=0: off (A/B).
+    let behindClosed = false;
     if (BEHIND_CLOSE && !IS_HUMAN) {
       const strong = new Set(expectedMembers());
       let past = 0, planningToo = 0;
@@ -4240,7 +4253,7 @@ function enterPhase(name) {
         if (p.phase === 'reveal' || p.phase === 'resolution') past++; else if (p.phase === 'planning') planningToo++;
       }
       if (past && past > planningToo && roundDeadline > Date.now() + 300) {
-        roundDeadline = Date.now() + 300;
+        roundDeadline = Date.now() + 300; behindClosed = true;
         const n = (enterPhase.behind = (enterPhase.behind || 0) + 1);
         if (n <= 5 || n % 20 === 0) console.log(`[${PEER_LABEL}] phase behind: ${past} strong peer(s) already past planning T${hg.turn}.R${hg.round + 1} (${planningToo} still in it) — closing my window now (#${n})`);
       }
@@ -4278,6 +4291,19 @@ function enterPhase(name) {
         roundDeadline = Math.max(floor, roundDeadline - GLIDE_TRIM_MS);
         const n = ++glides;
         if (n <= 5 || n % 50 === 0) console.log(`[${PEER_LABEL}] clock glide: ${lead} action(s) behind far units — planning T${hg.turn}.R${hg.round + 1} cut by ${was - roundDeadline}ms (#${n})`);
+      }
+    }
+    if (HOLD_FOR_HUMAN && !IS_HUMAN && !behindClosed) {
+      const strong = new Set(expectedMembers());
+      let hold = null;
+      for (const p of clockPeers()) {
+        if (p.peer_id === PEER_ID_STRING || Number(p.human) !== 1 || !strong.has(p.peer_id) || p.action !== hg.action || p.phase !== 'planning') continue;
+        if (typeof p.phase_ends_at === 'number' && p.phase_ends_at > roundDeadline && p.phase_ends_at < maxLag && (!hold || p.phase_ends_at > hold.phase_ends_at)) hold = p;
+      }
+      if (hold) {
+        const n = (enterPhase.holds = (enterPhase.holds || 0) + 1);
+        if (n <= 5 || n % 50 === 0) console.log(`[${PEER_LABEL}] hold for human: planning T${hg.turn}.R${hg.round + 1} ends with ${hold.peer_id}'s, ${hold.phase_ends_at - roundDeadline} ms later (#${n})`);
+        roundDeadline = hold.phase_ends_at;
       }
     }
     phaseEndsAt = roundDeadline;
@@ -4704,7 +4730,7 @@ function battleWaitVerdicts() {
   if (!need.length) return false;
   battleRelay.engage();
   const vs = battleRelay.verdicts(hg.action);
-  const missing = need.filter(id => !vs.has(id));
+  const missing = need.filter(id => !verdictHeld(vs.get(id)));
   if (missing.length) {
     if (relayWait.a !== hg.action) { relayWait.a = hg.action; relayWait.t0 = Date.now(); }
     relayWait.ids = missing;
@@ -4712,26 +4738,64 @@ function battleWaitVerdicts() {
     // blind (2026-12-15, Crowd-1215): my socket cannot reach the relay (battle-relay.mjs unreachable) — no verdict can
     // come, so no SEAL_WAIT_MS: those units from gossip now, as after the wait (no state hash for it: relay abstain)
     const blind = !battleRelay.up && battleRelay.unreachable;
+    // …unless a follower passes the verdicts on (relay seal): wait for those as a follower waits for the relay's
+    if (blind && SEAL_GOSSIP && Date.now() - sealSeenAt < SEAL_SOURCE_MS && late < SEAL_WAIT_MS) { if (sealStat.waitA !== hg.action) { sealStat.waitA = hg.action; sealStat.waited++; } return true; }
     if (!blind) {
       if (!battleRelay.up && late < SEAL_WAIT_MS) return true;
-      if (late >= ASK_GRACE_MS && (sealAskA !== hg.action || Date.now() - sealAskAt >= 1000)) { sealAskA = hg.action; sealAskAt = Date.now(); battleRelay.ask(hg.action, missing); relayAskLog(missing); }
+      if (late >= ASK_GRACE_MS && (sealAskA !== hg.action || Date.now() - sealAskAt >= 1000)) {
+        const askable = ASK_BUSY ? missing.filter(id => !stillPlanning(id)) : missing;   // (still planning: wait, do not close it)
+        if (askable.length) { sealAskA = hg.action; sealAskAt = Date.now(); battleRelay.ask(hg.action, askable); relayAskLog(askable); }
+      }
       if (late < SEAL_WAIT_MS) return true;
     }
     if (sealMissed !== hg.action) {
       sealMissed = hg.action; relayStat.misses++;
-      if (blind) { relayStat.blind = (relayStat.blind || 0) + 1; if (relayStat.blind <= 3 || relayStat.blind % 50 === 0) console.warn(`[${PEER_LABEL}] battle relay unreachable from here: ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) from gossip without waiting (#${relayStat.blind})`); }
+      if (blind) { relayStat.blind = (relayStat.blind || 0) + 1; if (relayStat.blind <= 3 || relayStat.blind % 50 === 0) console.warn(`[${PEER_LABEL}] battle relay unreachable from here: ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) from gossip ${Date.now() - sealSeenAt < SEAL_SOURCE_MS ? `— no seal for them after ${late} ms` : 'without waiting (no seal source)'} (#${relayStat.blind})`); }
       else console.warn(`[${PEER_LABEL}] battle relay: no verdict for ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) after ${late} ms — those from gossip`);
     }
   }
   if (!sealUsed) relayStat.used++;
   if (!sealUsed && relayWait.a === hg.action && Date.now() - relayWait.t0 > 1000 && ++relayWait.logs <= 8) relayAskLog(relayWait.ids, 'waited ' + (Date.now() - relayWait.t0) + ' ms, last missing');
   sealUsed = { a: hg.action, vs };
+  publishSeal(hg.action, vs);
   let seen = revealsSeen.get(hg.action);
   if (!seen) revealsSeen.set(hg.action, seen = new Set());
   for (const [id, x] of vs) if (x.v === 'late' && id !== PEER_ID_STRING && !seen.has(id)) { seen.add(id); relayStat.out++; }
   return false;
 }
 var relayAsks = 0, relayWait = { a: -1, t0: 0, ids: [], logs: 0 }, relayAbstainSaid = -1;
+var standingStaleA = -1, standingStaleN = 0;
+var sealSeenAt = 0, sealSentA = -1, sealStat = { sent: 0, seals: 0, adopted: 0, waited: 0 };
+// a verdict I can resolve by: the relay's own carry the envelope; a seal's stub needs the judged copy in my tape
+const verdictHeld = (x) => !!x && (!x.seal || !x.env || !!x.env.payload || hg.tape.some(e => e._hash === x.env._hash));
+// Follower side: one seal per action from a human hero whose socket is up — every verdict it holds for the action, the
+// judged fallbacks in full (fallbacks travel libp2p only; a bus-only node would never hold them).
+function publishSeal(a, vs) {
+  if (!SEAL_GOSSIP || sealSentA === a || !(IS_HUMAN && !IS_COMPANION) || !battleRelay?.up || !vs.size) return;
+  sealSentA = a;
+  const v = [], fb = [];
+  for (const [id, x] of vs) { if (x.seal) continue; v.push([id, x.v, x.env?._hash || null]); if (x.v === 'late' && x.env?.type === 'evt_fallback' && x.env.payload) fb.push(x.env); }
+  if (!v.length) return;
+  sealStat.sent++;
+  emitEnvelope({ type: 'evt_relay_seal', payload: { a, v, fb }, viaBus: true }).catch(e => console.warn(`[${PEER_LABEL}] relay seal: ${e.message}`));
+}
+// Blind side: adopt (battle-relay.mjs adopt — a verdict is final, the first copy wins; relay verdicts always come first
+// on a node whose socket is up)
+function adoptSeal(env) {
+  if (!SEAL_GOSSIP || !battleRelay || !Number.isInteger(env.payload?.a) || !Array.isArray(env.payload.v)) return;
+  sealSeenAt = Date.now();
+  if (battleRelay.up) return;   // my socket brings the relay's own verdicts (with their envelopes) — seals are for nodes without one
+  const a = env.payload.a, fbs = new Map();
+  for (const f of Array.isArray(env.payload.fb) ? env.payload.fb : []) if (f?.type === 'evt_fallback' && f._hash && f.dimension_id === DIM_ID) { receiveEnvelope(f, 'seal'); fbs.set(f._hash, f); }
+  let n = 0;
+  for (const e of env.payload.v) {
+    if (!Array.isArray(e) || typeof e[0] !== 'string' || (e[1] !== 'in' && e[1] !== 'late')) continue;
+    const h = typeof e[2] === 'string' ? e[2] : null;
+    if (battleRelay.adopt(a, e[0], e[1], h ? (fbs.get(h) || { _hash: h, type: e[1] === 'in' ? 'evt_action_reveal' : 'evt_fallback' }) : null)) n++;
+  }
+  sealStat.seals++; sealStat.adopted += n;
+  if (n && (sealStat.seals <= 3 || sealStat.seals % 50 === 0)) console.log(`[${PEER_LABEL}] relay seal from ${env.actor_peer_id}: ${n} verdict(s) of a${a} adopted (#${sealStat.seals}, ${sealStat.adopted} in all)`);
+}   // an action with a standing order from a stale statement (no state hash)
 function relayAskLog(missing, tag = '') {
   if (!tag && ++relayAsks > 12) return;
   const x = flaggedAt.get(hg.action), why = (id) => id === PEER_ID_STRING ? 'me' : x?.f.has(id) ? 'flagged' : 'relay_a ' + peersPublic.get(id)?.relay_a + ' (a ' + hg.action + ')';
@@ -4747,6 +4811,7 @@ function sealDrops(e) {
 }
 if (battleRelay) setInterval(() => {
   const b = battleRelay.stats();
+  if (sealStat.sent || sealStat.seals) console.log(`[${PEER_LABEL}] relay seals: sent ${sealStat.sent} heard ${sealStat.seals} adopted ${sealStat.adopted} waited ${sealStat.waited}`);
   if (!b.sent && !b.in && !b.late) return;
   console.log(`[${PEER_LABEL}] battle relay: ${b.up ? 'up' : 'down'}, sent ${b.sent}, verdicts in ${b.in} / late ${b.late}, actions judged ${relayStat.used}, members late ${relayStat.out}, dropped ${relayStat.skipped}, no-verdict ${relayStat.misses}, asks ${b.asks}`);
 }, 60_000).unref?.();
@@ -5774,6 +5839,9 @@ async function doResolution() {
       const was = lastStateHashes.get(hg.action - 1)?.region?.find(e => e.id === id);
       if (was && was.life <= 0) continue;
       { if (was && view.has(id) && (view.get(id).tile_q !== was.tile[0] || view.get(id).tile_r !== was.tile[1])) view.set(id, { ...view.get(id), tile_q: was.tile[0], tile_r: was.tile[1] }); }
+      // …not resolved by me at the previous action and my statement of it older than that: where it starts is a guess
+      // (2026-12-15 phone sim T11.R3, snap a-1 → one hex off on 3 nodes) — resolved, but no state hash for this action
+      if (!was && !(Number(view.get(id)?.resolved_action) >= hg.action - 1)) standingStaleA = hg.action;
       revealsThisTurn.push({ actor: id, action: 'EM', target: { kind: 'tile', ref: { q: so.target.q, r: so.target.r } }, skills: [], trance: null, effect: null, salt: '', destroy: null, phylactery: null, proxy: null, classAbility: null, bonus: null, manipAlt: null, build: null, siege: null, standing: true, ...payloadRaceFields(prev.payload) });
       console.log(`[${PEER_LABEL}] standing order: ${id} T${hg.turn}.R${hg.round + 1} — no reveal in time, it plays its standing Empty Move toward (${so.target.q},${so.target.r})`);
     }
@@ -9351,7 +9419,9 @@ async function doResolution() {
     const p = view.get(r.actor), aim = tileOf(r.target), to = nextTiles.get(r.actor);
     return [r.actor, `${p ? `from (${p.tile_q},${p.tile_r}) snap a${p.resolved_action ?? '?'}` : 'not in view'} ${r.moveAs || r.action || r.declared || '?'}${aim ? ` aim (${aim.q},${aim.r})` : ''}${to ? ` moved to (${to.q},${to.r})` : ' no move'}${vetoed.has(r.actor) ? ` vetoed: ${vetoed.get(r.actor)}` : ''}`];
   }));
-  const relayAbstain = sealMissed === hg.action;   // P8: resolved without some of the relay's verdicts (from gossip) — not the cohort's
+  const standingStale = STANDING_STALE_ABSTAIN && standingStaleA === hg.action;
+  if (standingStale && (++standingStaleN <= 5 || standingStaleN % 50 === 0)) console.log(`[${PEER_LABEL}] standing order from a stale statement in T${hg.turn}.R${hg.round + 1} — no state hash (#${standingStaleN})`);
+  const relayAbstain = sealMissed === hg.action || standingStale;   // P8: resolved without some of the relay's verdicts (from gossip) — not the cohort's
   if (relayAbstain && relayAbstainSaid !== hg.action) { relayAbstainSaid = hg.action; console.log(`[${PEER_LABEL}] battle relay: T${hg.turn}.R${hg.round + 1} resolved without all verdicts — no state hash`); }
   if (!relayAbstain && !fxRes?.abstain && !skRes?.abstain /* S4 */ && !clRes?.abstain /* CH */ && !clVer.abstain /* phase 6 */ && !fxVer.abstain /* F9 */ && !skVer.abstain /* SV */) lastStateHashes.set(hg.action, { hash: stateHash, region: regionState, why: regionWhy });   // E4: abstain = a foreign def I could not load
   if (lastStateHashes.size > 8) lastStateHashes.delete(Math.min(...lastStateHashes.keys()));
@@ -15273,6 +15343,7 @@ function checkStateHash(env) {
 
 function inboxApply(env) {
   if (env.type === 'evt_state_hash') checkStateHash(env);
+  if (env.type === 'evt_relay_seal') adoptSeal(env);
   if (env.type === 'evt_map_extend' && env.payload?.block) addMapBlock(env.payload.block, 'envelope');
   if (env.type === 'evt_map_sync' && Array.isArray(env.payload?.blocks) && env.payload.seed === MAP_SEED) {
     let n = 0; for (const b of env.payload.blocks) if (addMapBlock(b, `sync from ${env.actor_peer_id}`)) n++;
@@ -15886,8 +15957,10 @@ function catchUpClock() {
   // CATCHUP_GLIDE: a small lead held by far units only — enterPhase shortens my windows instead of a jump.
   if (!CLOCK_SCHEDULE && CATCHUP_GLIDE && skipped >= 2 && skipped <= CATCHUP_GLIDE) {
     const strong = new Set(expectedMembers());
+    // (not a unit that only just joined — see the one-behind rule below; 2026-12-15 Crowd-1215: 7 hero jumps while 21 joined)
+    const freshJ = (p) => { const j = Date.parse(p.joined_at || ''); return Number.isFinite(j) && j > Date.parse(JOINED_AT) && Date.now() - j < (BOOT_WIDE_ACTIONS + 1) * ROUND_SEC * 1000; };
     let top = null;
-    for (const p of livePeers()) if (p.peer_id !== PEER_ID_STRING && strong.has(p.peer_id) && typeof p.action === 'number' && p.action > hg.action && (!top || p.action > top.action)) top = p;
+    for (const p of livePeers()) if (p.peer_id !== PEER_ID_STRING && strong.has(p.peer_id) && typeof p.action === 'number' && p.action > hg.action && !(GLIDE_TO_REGION && freshJ(p)) && (!top || p.action > top.action)) top = p;
     if (!top) return false;
     if (GLIDE_TO_REGION && top.action < ref.action) { ref = top; skipped = ref.action - hg.action; }   // the 1-behind rules below apply again
   }
