@@ -126,3 +126,70 @@ godot/android/plugins/nodejs_mobile/src/main/resources/META-INF/services/org.god
 godot/android/plugins/webview_hud/src/main/resources/META-INF/services/org.godotengine.godot.plugin.GodotPlugin
 godot/android/plugins/webview_hud/gradle/wrapper/gradle-wrapper.jar
 godot/android/plugins/nodejs_mobile/gradle/wrapper/gradle-wrapper.jar
+godot/android/plugins/radicle_node/gradle/wrapper/gradle-wrapper.jar
+
+# heartwood checkout cloned by godot/android/radicle-node/build.sh
+godot/android/radicle-node/src/
+# git source downloaded by godot/android/radicle-node/build_git.sh
+godot/android/radicle-node/git-src/
+# Rust wrapper, if ever built standalone (build.sh builds it inside the heartwood checkout)
+godot/android/radicle-node/ffi/target/
+
+# Godot 4.5 export output: the install-time asset pack is regenerated on every
+# export (4.3 called it assetPacks/installTime). Its build.gradle stays tracked.
+godot/android/build/assetPackInstallTime/build/
+godot/android/build/assetPackInstallTime/src/main/assets/
+
+_tools/chaosd6-release.aab
+godot/android/build/libs/debug/godot-lib.template_debug.aar
+godot/android/build/libs/release/godot-lib.template_release.aar
+godot/android/build/libs/debug/godot-lib.template_debug.aar
+godot/android/build/libs/debug/godot-lib.template_debug.aar
+godot/android/build/libs/release/godot-lib.template_release.aar
+godot/android/build/libs/debug/godot-lib.template_debug.aar
+godot/android/build/libs/release/godot-lib.template_release.aar
+godot/android/build/libs/debug/godot-lib.template_debug.aar
+godot/android/build/libs/release/godot-lib.template_release.aar
+# scratch from local test runs (Gun radata etc.)
+tmp/
+
+# Media live in chaosD6-Resources (game/asset-root.mjs, tools/asset_root.py); the catalogue JSONs stay tracked.
+/assets/**
+!/assets/**/
+!/assets/**/*.json
+/warlords3_screenshots/
+
+data/dimensions/dim-gentest-*
+data/dimensions/dim-ringtest-*
+game/.msys0000*
+data/dimensions/dim-villagetest-*
+data/dimensions/dim-parley*
+data/dimensions/dim-occ*
+data/dimensions/dim-trap*
+data/dimensions/dim-builder*
+data/dimensions/dim-charge*
+data/dimensions/dim-stash*
+data/dimensions/dim-swarm*
+data/dimensions/dim-boottest*
+data/dimensions/dim-ashfall*
+data/dimensions/dim-joinrace*
+data/dimensions/dim-wiztrap*
+data/dimensions/dim-wallst-*
+data/dimensions/dim-jyt-*
+data/dimensions/dim-t2d-*
+data/dimensions/dim-uht-*
+data/dimensions/dim-uit-*
+data/dimensions/dim-nwltest-a-*
+data/dimensions/dim-mindtest-a-*
+data/dimensions/dim-v5look-*
+data/dimensions/dim-gqtest-*
+data/dimensions/dim-inftest-*
+data/dimensions/dim-raidt-*
+data/dimensions/dim-uitest-*
+data/dimensions/dim-l20-*
+# release builds (2026-12-15: _tools/release.sh, _tools/ios, _tools/windows)
+/dist/
+/ios/nodejs-project/
+/ios/Frameworks/
+/ios/build/
+/ios/chaosD6.xcodeproj/

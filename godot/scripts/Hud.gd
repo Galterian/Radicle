@@ -47,6 +47,10 @@ var _slot_code: Array[Label] = []
 var _slot_name: Array[Label] = []
 var _slot_desc: Array[Label] = []
 var _slot_icon: Array[TextureRect] = []    # real skill-card icon when the slot holds a skill_* id
+var _slot_chg: Array[PanelContainer] = []  # phase E: the charged item badge (picture + charges left), top right
+var _slot_chg_pic: Array[TextureRect] = []
+var _slot_chg_lbl: Array[Label] = []
+var _slot_chg_nm: Array[Label] = []   # 2026-12-05: the charged item's name over the action (main.js .chg-nm)
 var _lock_btn: Button
 var _class_ability_btn: Button = null
 var _log: RichTextLabel
@@ -171,6 +175,13 @@ var _mobile_commit_btn: Button = null
 # rect and lands off-screen top-left (visible symptom: only the top-left
 # portrait panel renders; hand bar, log, END TURN, roster all missing).
 var _root: Control = null
+## Proposal votes (game/js/proposal_vote_ui.js parity): Test votes button + panel + first-time popup. Game.gd feeds it
+## the peer's messages (on_message) and sends what it asks for (send_requested).
+const ProposalVotesScript := preload("res://scripts/ProposalVotes.gd")   # preload: no class-cache dependency
+var pv: ProposalVotesScript = null
+const ChargeBadgeScript := preload("res://scripts/ChargeBadge.gd")   # phase E: the Smith charge over an action card
+const ParleyScript := preload("res://scripts/Parley.gd")   # Phase C talk card: my followers' commands, friendly heroes' parley
+var parley: ParleyScript = null
 # How many pixels of extra bottom padding to add on Android so the hand bar
 # clears the system gesture/nav area. Measured on a Pixel-class phone — the
 # bar's lower edge was ~40 px below the usable rect without this lift.
@@ -324,6 +335,38 @@ func _ready() -> void:
 		stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		stack.add_theme_constant_override("separation", 0)
 		b.add_child(stack)
+		# phase E: the Smith charge badge — anchored to the slot's top-right corner (anchors, not .position)
+		var cb := PanelContainer.new()
+		cb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		cb.offset_left = -56; cb.offset_right = -2; cb.offset_top = 2; cb.offset_bottom = 30
+		cb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cb.add_theme_stylebox_override("panel", _box(Color(0.04, 0.05, 0.07, 0.85)))
+		cb.visible = false
+		var cbr := HBoxContainer.new()
+		cbr.add_theme_constant_override("separation", 2)
+		cbr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cb.add_child(cbr)
+		var cpic := TextureRect.new()
+		cpic.custom_minimum_size = Vector2(26, 26)
+		cpic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		cpic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		cpic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cbr.add_child(cpic)
+		var clb := _label("", 11, Color(0.95, 0.83, 0.55))
+		clb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cbr.add_child(clb)
+		b.add_child(cb)
+		var cnm := _label("", 9, Color(0.95, 0.83, 0.55))
+		cnm.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		cnm.offset_left = 4; cnm.offset_right = -4; cnm.offset_top = 31; cnm.offset_bottom = 55
+		cnm.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		cnm.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART   # the whole name, wrapped — never cut
+		cnm.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+		cnm.add_theme_constant_override("outline_size", 3)
+		cnm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cnm.visible = false
+		b.add_child(cnm)
+		_slot_chg.append(cb); _slot_chg_pic.append(cpic); _slot_chg_lbl.append(clb); _slot_chg_nm.append(cnm)
 		# Real skill-card icon (from data/skills.json resources.sprites.icon). Hidden
 		# unless the slot carries a skill_* id and the texture loaded.
 		var si := TextureRect.new()
@@ -568,6 +611,22 @@ func _ready() -> void:
 	_roster_toggle.visible = false
 	_roster_toggle.pressed.connect(_toggle_roster)
 	root.add_child(_roster_toggle)
+
+	# Proposal votes: reads the same hello / hand / peers payloads this HUD keeps.
+	pv = ProposalVotesScript.new()
+	pv.name = "ProposalVotes"
+	pv.hand_provider = func() -> Dictionary: return _server_hand
+	pv.peers_provider = func() -> Array: return _server_peers
+	pv.my_peer_id_provider = func() -> String: return _my_peer_id
+	root.add_child(pv)
+
+	# Phase C talk card (followers' commands / friendly heroes) + the parley popups (raid invite, trade).
+	parley = ParleyScript.new()
+	parley.name = "Parley"
+	parley.peers_provider = func() -> Array: return _server_peers
+	parley.my_peer_id_provider = func() -> String: return _my_peer_id
+	parley.log_requested.connect(func(t: String): log_line(t, Color(1.0, 0.9, 0.6)))
+	root.add_child(parley)
 
 	# Reflow when the window resizes OR the device rotates. Called once here
 	# to apply the initial layout for whatever orientation we start in.
@@ -822,6 +881,10 @@ func _apply_layout() -> void:
 	if _mobile_commit_btn != null:
 		_mobile_commit_btn.visible = portrait or mobile
 		_anchored(_mobile_commit_btn, Vector2(-(96 + 56 + 12), -(SLOT_SIZE.y + 20) - safe_bottom - 76))
+	if pv != null:
+		pv.relayout(vp, portrait or mobile, safe_bottom)
+	if parley != null:
+		parley.relayout(vp, portrait or mobile, safe_bottom)
 	# Mobile log font bump — the 12-pt default is unreadable on a phone and
 	# collides visually with the roster. Keep desktop at 12.
 	if _log != null:
@@ -1172,6 +1235,7 @@ func set_hand(hand: Array, chosen: int, locked: bool, targets: Dictionary) -> vo
 	for i in range(_slots.size()):
 		var b := _slots[i]
 		if i >= hand.size():
+			_set_charge_badge(i, "")
 			_slot_code[i].text = "-"
 			_slot_name[i].text = ""
 			_slot_desc[i].text = ""
@@ -1225,11 +1289,38 @@ func set_hand(hand: Array, chosen: int, locked: bool, targets: Dictionary) -> vo
 			short = code
 		_slot_desc[i].text = short
 		b.tooltip_text = full
+		_set_charge_badge(i, code)
 		b.disabled = locked
 		var col: Color = CODE_COLORS.get(code, Color("#b58ad6") if is_skill else Color.WHITE)
 		b.modulate = col.lightened(0.35) if i == chosen else col.darkened(0.15)
+		# 2026-11-30: a card a charged item forbids this action — greyed, not clickable, the reason in its tooltip
+		var ban: String = ChargeBadgeScript.ban(_server_hand.get("banned", null), code)
+		if ban != "":
+			b.disabled = true
+			b.tooltip_text = "⛔ Not this action — %s\n\n%s" % [ban, b.tooltip_text]
+			b.modulate = Color(0.55, 0.55, 0.55, 0.6)
 	_lock_btn.disabled = locked
 	_lock_btn.text = "LOCKED" if locked else "LOCK\n[Space]"
+
+
+## phase E: the charged item over an Attack / Block / Move / Posture slot (ChargeBadge.gd; nothing when uncharged).
+func _set_charge_badge(i: int, code: String) -> void:
+	if i >= _slot_chg.size():
+		return
+	var bd: Dictionary = ChargeBadgeScript.badge(_server_hand.get("charges", null), code)
+	_slot_chg[i].visible = not bd.is_empty()
+	if i < _slot_chg_nm.size():
+		_slot_chg_nm[i].visible = not bd.is_empty()
+		_slot_chg_nm[i].text = String(bd.get("name", ""))
+		_slot_chg_nm[i].add_theme_color_override("font_color", Color(1, 0.35, 0.35) if bool(bd.get("broken", false)) else Color(0.95, 0.83, 0.55))
+	if bd.is_empty():
+		return
+	_slot_chg_lbl[i].text = String(bd.get("text", ""))
+	_slot_chg_lbl[i].add_theme_color_override("font_color", Color(1, 0.35, 0.35) if bool(bd.get("broken", false)) else Color(0.95, 0.83, 0.55))
+	var pic := String(bd.get("pic", ""))
+	_slot_chg_pic[i].texture = Assets.load_texture(pic) if pic != "" else null
+	_slot_chg_pic[i].visible = _slot_chg_pic[i].texture != null
+	_slots[i].tooltip_text += "\n\n" + String(bd.get("tip", ""))
 
 
 ## Show the object info card for a map feature / scatter / landmark on hex `h`.
@@ -1308,6 +1399,15 @@ func show_unit_hover(e: Entity) -> void:
 	if wbc_race != "":
 		sub_bits.append("(%s)" % wbc_race)
 	_hover_sub.text = " ".join(sub_bits) if not sub_bits.is_empty() else e.kind
+	# The village ruler's crown (2026-12-06, main.js roster ros-builder): snapshot ruler_of "Governor of X; …".
+	_hover_sub.tooltip_text = ""
+	var pid := _peer_id_for_entity(e)
+	for raw in _server_peers:
+		if typeof(raw) == TYPE_DICTIONARY and String(raw.get("peer_id", "")) == pid and pid != "" and String(raw.get("ruler_of", "")) != "":
+			var titles := String(raw.get("ruler_of", ""))
+			_hover_sub.text = "👑 %s · %s" % [titles.split("; ")[0].split(" of ")[0], _hover_sub.text]
+			_hover_sub.tooltip_text = "%s (chosen at 90 %% relationship)" % titles
+			break
 	_hover_hp.text = "hp %d/%d · %s%s" % [e.life, e.life_max, e.faction, " · dead" if not e.alive else ""]
 	_hover_hp.add_theme_color_override("font_color", Color(0.9, 0.4, 0.4) if not e.alive else Color(0.65, 0.9, 0.65))
 	# V/W/M/Wi stat strip. The browser renders four little pills; the Godot
@@ -1713,6 +1813,17 @@ func _make_perm_card(card_id: String, full_desc: bool, owner_peer_id: String = "
 	ds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ds.custom_minimum_size = Vector2(260, 0)
 	col.add_child(ds)
+	# Proposal votes: a foreign (player-branch) card reopens its vote from here.
+	if pv != null and pv.can_vote(card_id):
+		var mv: Variant = pv.my_vote(card_id)
+		var vb := Button.new()
+		vb.name = "PvVote"
+		vb.text = ("your vote %s" % ProposalVotesScript.fmt_val(int((mv as Dictionary).get("value", 0)))) if typeof(mv) == TYPE_DICTIONARY else "Vote"
+		vb.tooltip_text = "player-made card in testing — vote −6 … +6"
+		vb.add_theme_font_size_override("font_size", 10)
+		vb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		vb.pressed.connect(func(): pv.open_for(card_id, entry_name))
+		col.add_child(vb)
 	return card
 
 

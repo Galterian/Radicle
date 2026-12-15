@@ -101,7 +101,8 @@ sudo -u rad -H bash -c "
     | .node.externalAddresses = [\$host + \":8776\"]
     | .node.policy = \"allow\"
     | .node.scope = \"all\"
-    | .node.seedingPolicy = { default: \"allow\", scope: \"all\" }
+    | .node.seedingPolicy = { default: \"block\" }
+    | .node.peers = { type: \"dynamic\" }   # a seed must accept players; privacy = block policy + rad seed only ours
     | .preferredSeeds = []
   ' config.json > \"\$tmp\" && mv \"\$tmp\" config.json
 "
@@ -171,6 +172,8 @@ $HOST {
   }
   @options method OPTIONS
   respond @options 204
+  # chaosd6-bus-relay: the game bus (tools/oci/bus-relay.mjs, service from tools/oci/bus-relay-deploy.sh), wss://HOST/nostr
+  reverse_proxy /nostr* 127.0.0.1:7447
   reverse_proxy 127.0.0.1:8080
 }
 EOF

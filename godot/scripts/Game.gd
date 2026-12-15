@@ -53,6 +53,11 @@ var bigfeatures_layer: BigFeatureLayer
 var features_layer: FeatureLayer
 var ents_root: Node2D
 var fx: FxPlayer
+const TradeMarksScript := preload("res://scripts/TradeMarks.gd")
+var trade_marks: Node2D = null
+const VillageTrapsScript := preload("res://scripts/VillageTraps.gd")   # phase D village traps (2026-11-29)
+const PTowerCardScript := preload("res://scripts/PTowerCard.gd")   # hired Builder towers (2026-11-30)
+var village_traps: Node2D = null
 var cam: CameraRig
 var hud: Hud
 var net: NetBridge
@@ -103,6 +108,11 @@ func _ready() -> void:
 	# still run and bring up the peer + WebView independently.)
 	if OS.get_name() == "Android":
 		print("[Game] mobile — scene build skipped (WebView renders the UI)")
+		# Nothing Godot draws is ever seen (the WebView covers the screen), yet it redrew an empty scene every frame:
+		# its GL thread was ~12 % CPU on the start menu (2026-11-27). Low-processor mode redraws only when something
+		# changes; the main loop (autoloads, HTTP downloads, the peer bridge) still runs, ~60 times a second.
+		OS.low_processor_usage_mode = true
+		OS.low_processor_usage_mode_sleep_usec = 16000
 		return
 	rng.randomize()
 	dl.load_all()
@@ -154,6 +164,15 @@ func _ready() -> void:
 	fx.setup(dl)
 	add_child(fx)
 
+	# Phase C trade marks over the trading heroes (TradeMarks.gd, parity of renderer.js drawTradeMarks).
+	trade_marks = TradeMarksScript.new()
+	trade_marks.name = "TradeMarks"
+	add_child(trade_marks)
+	# Phase D: the village traps my peer lets me see (VillageTraps.gd, parity of main.js villageTrapsIn + renderer.js).
+	village_traps = VillageTrapsScript.new()
+	village_traps.name = "VillageTraps"
+	add_child(village_traps)
+
 	cam = CameraRig.new()
 	cam.name = "Camera"
 	add_child(cam)
@@ -196,6 +215,16 @@ func _ready() -> void:
 	net.evt_received.connect(_on_net_evt)
 	net.peek_received.connect(_on_net_peek)
 	net.radicle_received.connect(_on_net_radicle)
+	# Proposal votes (Hud ProposalVotes): the peer's proposal_votes / proposal_vote_saved / *_source messages in,
+	# proposal_vote / gm_met out — the browser's WS messages.
+	net.message_received.connect(func(m: Dictionary): hud.pv.on_message(m))
+	hud.pv.send_requested.connect(func(kind: String, payload: Dictionary): net.send_cmd(kind, payload))
+	# Phase C talk / parley (Hud Parley): talk menus, parley_ask popups, balloons in; talk / parley_reply out.
+	net.message_received.connect(func(m: Dictionary): hud.parley.on_message(m))
+	net.message_received.connect(trade_marks.on_message)   # Phase C trade marks (TradeMarks.gd)
+	net.message_received.connect(village_traps.on_message)   # phase D village traps (VillageTraps.gd)
+	village_traps.log_line = func(t: String) -> void: hud.log_line(t, Color(0.75, 0.85, 1.0))
+	hud.parley.send_requested.connect(func(kind: String, payload: Dictionary): net.send_cmd(kind, payload))
 	net.connected.connect(func(): hud.log_line("peer: connected", Color(0.6, 0.9, 0.6)))
 	net.disconnected.connect(func(): hud.log_line("peer: disconnected", Color(0.9, 0.6, 0.6)))
 
@@ -209,10 +238,13 @@ func _ready() -> void:
 	# player entity to the resolved spawn hex and switch its faction to the
 	# chosen door's alliance so we land as an ally of that peer right next
 	# to their unit — matches the user's "join nearby chosen unit" ask.
-	if typeof(DimensionLauncher) == TYPE_OBJECT and "pending_join" in DimensionLauncher:
-		_apply_pending_join(DimensionLauncher.pending_join)
+	# Looked up by node path, not the autoload identifier: under `godot -s` (smoke_test.gd) autoload
+	# names are not declared at compile time, and the bare identifier failed to compile Game.gd.
+	var launcher := get_node_or_null("/root/DimensionLauncher")
+	if launcher != null and "pending_join" in launcher:
+		_apply_pending_join(launcher.pending_join)
 		# Deep-link joins resolve after the radicle-httpd fetches, i.e. after _ready.
-		DimensionLauncher.join_resolved.connect(_apply_pending_join)
+		launcher.join_resolved.connect(_apply_pending_join)
 	var p := player_entity()
 	if p != null:
 		gen.reveal_around(p.hex, REVEAL_RADIUS, "genesis")
@@ -248,7 +280,9 @@ func _apply_pending_join(pj: Variant) -> void:
 	hud.log_line("joined dimension %s as %s near %s" % [
 		String(pj.get("dim_name", "?")), alliance, Hex.key_of(landing)
 	], Color(0.65, 0.95, 0.75))
-	DimensionLauncher.pending_join = {}
+	var launcher := get_node_or_null("/root/DimensionLauncher")
+	if launcher != null:
+		launcher.pending_join = {}
 
 
 # ------------------------------------------------------------------ entities
@@ -1033,6 +1067,10 @@ func interrupt_channel() -> void:
 func object_at(h: Vector2i) -> Dictionary:
 	if not gen.has(h):
 		return {}
+	# a hired Builder's tower (2026-11-30): the peer's `ptowers` list names it — element, owner, HP
+	var pt: Dictionary = PTowerCardScript.card(hud._server_hand.get("ptowers", null), h.x, h.y) if hud != null else {}
+	if not pt.is_empty():
+		return pt
 	var obj: Dictionary = gen.feature_at(h.x, h.y)
 	if obj.is_empty() and gen.bigfeature != null and gen.biome != null:
 		obj = gen.bigfeature.big_feature_at(h.x, h.y, gen.biome)
@@ -1080,6 +1118,10 @@ func _on_hex_clicked(h: Vector2i, button: int) -> void:
 			_update_reach()
 			_refresh_hand()
 		return
+	# A click on a proposed NPC's hex = the browser's talk: its first-time vote popup (Hud ProposalVotes).
+	hud.pv.met_at(h)
+	# Phase C: a villager / a unit I lead / a friendly hero on the hex opens its talk card (main.js talkableUnit).
+	hud.parley.talk_at(h)
 	if not gen.has(h):
 		hud.hide_object_card()
 		return
@@ -1266,6 +1308,11 @@ func _on_net_evt(env: Dictionary, from_peer: bool) -> void:
 	if t == "evt_action_reveal":
 		var payload: Variant = env.get("payload", {})
 		if typeof(payload) == TYPE_DICTIONARY:
+			# AI skirmish (game/llm-brain.mjs): the unit's line rides on its reveal. The webview HUD draws the
+			# balloon; here it is a HUD log line.
+			var say := String((payload as Dictionary).get("say", "")).strip_edges().left(60)
+			if say != "":
+				hud.log_line("💬 %s: %s" % [String(env.get("actor_peer_id", "?")).substr(0, 14), say], Color(0.95, 0.92, 0.75))
 			var d: Variant = (payload as Dictionary).get("destroy", null)
 			if typeof(d) == TYPE_DICTIONARY and String((d as Dictionary).get("stat", "")) != "":
 				var actor := String(env.get("peer_id", "?"))

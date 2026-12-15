@@ -28,6 +28,7 @@
 //
 // Only node built-ins are used. No new npm deps.
 
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +37,8 @@ import { blockTiles } from '../js/map.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
-export const DIMENSIONS_DIR = path.join(REPO_ROOT, 'data', 'dimensions');
+// CHAOSD6_DIMENSIONS_DIR: test launchers only (a temp dir instead of the real saves).
+export const DIMENSIONS_DIR = ENV.CHAOSD6_DIMENSIONS_DIR || path.join(REPO_ROOT, 'data', 'dimensions');
 
 export const SCHEMA_VERSION = 'chaosd6-tmj-1';
 export const CHUNK = 16;
@@ -63,6 +65,30 @@ function flatProps(obj) {
 }
 const propsOf = (o) => Object.fromEntries(((o && o.properties) || []).map(p => [p.name, p.value]));
 
+// A hex's tile GID is a pure function of (seed, q, r), so it is computed once per hex and kept (stall hunt 2026-12-02,
+// swarm-1456: every flush re-ran the biome noise over the whole known map — ~1.7 s frozen per hero per minute, 38× the
+// top stall). One seed at a time; prefillBiomes() fills the new hexes in short slices before a flush.
+let _gidSeed = null, _gids = new Map();
+function gidCache(seed) { if (_gidSeed !== seed) { _gidSeed = seed; _gids = new Map(); } return _gids; }
+function gidAt(seed, biome, q, r) {
+  const cache = gidCache(seed), key = `${q},${r}`;
+  let gid = cache.get(key);
+  if (gid === undefined) { const idx = BIOMES.indexOf(biome.biomeAt(q, r)); gid = idx >= 0 ? idx + 1 : 0; cache.set(key, gid); }
+  return gid;
+}
+// Compute the GIDs not cached yet, yielding to the event loop every `sliceMs` so a big first save never freezes the peer.
+export async function prefillBiomes(snap, sliceMs = 8) {
+  const seed = String(snap.seed ?? ''), biome = biomeFor(seed), cache = gidCache(seed);
+  let t0 = Date.now();
+  for (const b of Array.isArray(snap.blocks) ? snap.blocks : []) {
+    for (const t of blockTiles(b)) {
+      if (cache.has(`${t.q},${t.r}`)) continue;
+      gidAt(seed, biome, t.q, t.r);
+      if (Date.now() - t0 >= sliceMs) { await new Promise(r => setImmediate(r)); t0 = Date.now(); }
+    }
+  }
+}
+
 // Pure: snapshot → Tiled v1.10 compatible JSON object.
 export function tmjFromSnapshot(snap) {
   const seed = String(snap.seed ?? '');
@@ -80,10 +106,8 @@ export function tmjFromSnapshot(snap) {
       if (!data) { data = new Array(CHUNK * CHUNK).fill(0); buckets.set(key, data); }
       const lx = t.q - cq * CHUNK;
       const ly = t.r - cr * CHUNK;
-      const biomeName = biome.biomeAt(t.q, t.r);
-      const biomeIdx = BIOMES.indexOf(biomeName);
       // GID 0 = unknown. GID 1..N = biome index into the tileset.
-      data[ly * CHUNK + lx] = biomeIdx >= 0 ? biomeIdx + 1 : 0;
+      data[ly * CHUNK + lx] = gidAt(seed, biome, t.q, t.r);
     }
   }
   const chunks = [...buckets.entries()]
@@ -130,6 +154,8 @@ export function tmjFromSnapshot(snap) {
     tokens_json: JSON.stringify(snap.tokens || []),
     traps_json:  JSON.stringify(snap.traps  || []),
     bounds_json: JSON.stringify(snap.bounds || null),
+    // World-edit ledger (2026-11-18): every author's map edits ({ ...edit, by }) — moved / made buildings etc.
+    world_ledger_json: JSON.stringify(snap.world_ledger || []),
   });
 
   return {
@@ -215,6 +241,7 @@ export async function loadTmj(filepath) {
     obstacles,
     tokens: safeParse(props.tokens_json, []),
     traps:  safeParse(props.traps_json, []),
+    worldLedger: safeParse(props.world_ledger_json || '[]', []),
     entities,
     meta: {
       schema_version: sv,
@@ -238,18 +265,39 @@ export async function listSavedDimensions(baseDir = DIMENSIONS_DIR) {
   catch { return out; }
   for (const d of entries) {
     if (!d.isDirectory()) continue;
+    const priv = await readPrivateMark(path.join(baseDir, d.name));
     for (const kind of ['autosave', 'hard']) {
       const fp = path.join(baseDir, d.name, `map_${kind}.tmj`);
       let raw; try { raw = await fs.readFile(fp, 'utf8'); } catch { continue; }
       let map;  try { map = JSON.parse(raw); } catch { continue; }
       const p = propsOf(map);
       if (!String(p.schema_version || '').startsWith('chaosd6-tmj-')) continue;
+      // Hexes revealed = non-zero GIDs of the terrain chunks (GID 0 = unknown).
+      let hexes = 0;
+      for (const ch of ((map.layers || []).find(l => l.name === 'terrain')?.chunks || [])) for (const g of ch.data || []) if (g) hexes++;
+      let mtime = null;
+      try { mtime = (await fs.stat(fp)).mtime.toISOString(); } catch {}
+      // The save's author (props.peer_id, else the first human hero) — the launcher UI greys "Load old Dimension"
+      // when that character is alive in ANOTHER dimension (one dimension at a time, user ruling 2026-11-15).
+      const ents = ((map.layers || []).find(l => l.name === 'entities')?.objects || []).map(o => ({ name: o.name, p: propsOf(o) }));
+      const myId = String(p.peer_id || (p.peer_label ? `peer:${p.peer_label}` : ''));
+      const heroEnt = (myId && ents.find(e => e.p.peer_id === myId && String(e.p.source_id || '').startsWith('char_')))
+        || ents.find(e => ['player', 'player_c', 'player_d'].includes(String(e.p.alliance || '')) && String(e.p.source_id || '').startsWith('char_'));
+      const hero = heroEnt ? { character_id: String(heroEnt.p.source_id), name: String(heroEnt.name || heroEnt.p.name || '') } : null;
       out.push({
+        hero,
         dim_id:   String(p.dim_id   || d.name),
         dim_name: String(p.dim_name || d.name),
         path: fp, kind,
         saved_at: String(p.saved_at || ''),
         seed:     String(p.seed || ''),
+        dir: d.name,
+        turn: Number(p.turn) || 0,
+        round: Number(p.round) || 0,
+        hexes,
+        file_bytes: Buffer.byteLength(raw),
+        mtime,
+        ...(priv ? { private: true, test: true, test_mode: String(priv.mode || 'test') } : {}),
       });
     }
   }
@@ -259,7 +307,21 @@ export async function listSavedDimensions(baseDir = DIMENSIONS_DIR) {
 }
 
 // Tiny controller: owns the dirty flag, the timer and the write lock.
-export function start({ dimensionId, dimensionName, mapSeed, intervalMs = 60_000, getSnapshot, baseDir }) {
+// Private test games (user 2026-11-16, "test games to be local and private"): `<dir>/private.json` marks the
+// dimension local-only — Load old Dimension tags it "test"; it never joins the published Dimensions list.
+export const PRIVATE_FILE = 'private.json';
+export async function markPrivateDimension(dimensionId, info = {}, baseDir = DIMENSIONS_DIR) {
+  const dir = path.join(baseDir, dimensionId);
+  await fs.mkdir(dir, { recursive: true });
+  const doc = { private: true, test: true, mode: String(info.mode || 'test'), dim_name: String(info.dimensionName || ''), at: new Date().toISOString() };
+  await fs.writeFile(path.join(dir, PRIVATE_FILE), JSON.stringify(doc));
+  return doc;
+}
+export async function readPrivateMark(dir) {
+  try { const j = JSON.parse(await fs.readFile(path.join(dir, PRIVATE_FILE), 'utf8')); return j?.private === true ? j : null; } catch { return null; }
+}
+
+export function start({ dimensionId, dimensionName, mapSeed, intervalMs = 60_000, getSnapshot, baseDir, privateGame = null }) {
   if (!dimensionId) throw new Error('autosave.start: dimensionId required');
   if (typeof getSnapshot !== 'function') throw new Error('autosave.start: getSnapshot callback required');
   const dir = path.join(baseDir || DIMENSIONS_DIR, dimensionId);
@@ -277,6 +339,7 @@ export function start({ dimensionId, dimensionName, mapSeed, intervalMs = 60_000
   async function ensureDir() {
     if (_ensured) return;
     await fs.mkdir(dir, { recursive: true });
+    if (privateGame) { try { await markPrivateDimension(dimensionId, { dimensionName, ...privateGame }, baseDir || DIMENSIONS_DIR); } catch {} }
     _ensured = true;
   }
   async function writeAtomic(target, obj) {
@@ -291,6 +354,7 @@ export function start({ dimensionId, dimensionName, mapSeed, intervalMs = 60_000
     _writing = true;
     const snap = getSnapshot();
     try {
+      await prefillBiomes(snap);
       const tmj = tmjFromSnapshot(snap);
       await writeAtomic(autosavePath, tmj);
       _dirty = false;      // only clear after the rename lands

@@ -19,7 +19,7 @@ extends Node
 ##   radicle   — Door push status
 ##
 ## Client → server (we send via send_cmd(kind, extra)):
-##   queue, target, lock, bonus, destroy, link, elem, rebless,
+##   queue, target, lock, bonus, destroy, link, elem, rebless, perm_cast,
 ##   phylactery, class_ability, attach, discard, archive, unarchive, uilog
 
 signal connected()
@@ -32,6 +32,9 @@ signal phase_received(payload: Dictionary)
 signal map_received(payload: Dictionary)
 signal peek_received(payload: Dictionary)
 signal radicle_received(payload: Dictionary)
+## Every parsed message, after the kind-specific signal (proposal_votes / proposal_vote_saved / *_source notices →
+## Hud ProposalVotes.on_message; the browser's main.js reads the same kinds).
+signal message_received(payload: Dictionary)
 
 var peer_id := ""
 var dimension_id := ""
@@ -160,6 +163,7 @@ func _on_message(text: String) -> void:
 			# Unknown kinds are forwarded verbatim — a newer peer may add fields
 			# before the client learns about them, but we never silently drop.
 			pass
+	message_received.emit(m)
 
 
 ## Public API — intent commands matching peer.mjs line 4376 dispatcher.
@@ -218,6 +222,11 @@ func set_elem(elem: String) -> void:
 
 func rebless(card_id: String) -> void:
 	send_cmd("rebless", {"card_id": card_id})
+
+
+## Cast the effect held under a permanent (Blessing, a doubled Confusion — 2026-12-05) without spending its card; toggle.
+func perm_cast(holder: String) -> void:
+	send_cmd("perm_cast", {"holder": holder})
 
 
 func phylactery(peer_id_val: String, perm: String) -> void:

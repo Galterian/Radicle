@@ -49,16 +49,18 @@
     {
       "id": "effects",
       "file": "effects.json",
+      "definitions": "game/effects-data/effects",
       "entries": 66,
-      "writes": "vote-driven",
-      "purpose": "paper rules"
+      "writes": "chaosD6-Effects",
+      "purpose": "paper rules; since effect isolation F9 (2026-11-22) the cards are the definitions' card blocks; effects.json was deleted 2026-11-22 (git history keeps it) — `file` is only the served name /data/effects.json, built from the definitions (author effects in chaosD6-Effects)"
     },
     {
       "id": "skills",
       "file": "skills.json",
+      "definitions": "game/skills-data/skills",
       "entries": 14,
-      "writes": "vote-driven",
-      "purpose": "paper rules"
+      "writes": "chaosD6-Skills",
+      "purpose": "paper rules; since skill isolation (2026-11-22) the cards are the definitions' card blocks — skills.json is a frozen record (no new versions; author skills in chaosD6-Skills)"
     },
     {
       "id": "classes",
@@ -77,9 +79,11 @@
     {
       "id": "creatures",
       "file": "creatures.json",
+      "catalog": "gamemodels/catalog.json",
+      "catalog_key": "creatures",
       "entries": 29,
-      "writes": "vote-driven",
-      "purpose": "paper rules"
+      "writes": "chaosD6-GameModels",
+      "purpose": "paper rules; since split A (2026-11-25) the monster cards are chaosD6-GameModels monsters/<id>.json (chaosd6.monster/2 card blocks), compiled into assets/gamemodels/catalog.json `creatures` — there is no data file (deleted 2026-11-25; its version history is in git) — `file` is only the served name /data/creatures.json, built from the catalog"
     },
     {
       "id": "terrain_items",

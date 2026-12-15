@@ -284,7 +284,7 @@
           <li>Relays that pass the burst test: primal, snort, nostr.net, bitcoiner.social</li>
           <li>Signatures are stubs; keys ephemeral per process</li></ul></div>
     <div class="card"><h3><i class="dot" style="background:var(--peer)"></i>E · Round engine</h3>
-      <p>Lives in <code>game/peer.mjs</code>, one process per entity. Fixed 6 s rounds, 3 rounds per turn, commit → reveal → deterministic resolve.</p>
+      <p>Lives in <code>game/peer.mjs</code>, one process per entity. Fixed 4 s rounds, 3 rounds per turn, commit → reveal → deterministic resolve.</p>
       <ul><li>Silent peer = Empty Posture; laggards jump to the max clock</li>
           <li>Each peer applies only its own tile and life, then publishes a state hash</li>
           <li>Standoff keeps ticking so late joiners can resume</li></ul></div>
@@ -337,10 +337,10 @@
     <text x="34" y="82" font-size="11.5" class="t-dim">pick card + target · NPC npcPlan() · deadline trails the slowest same-action peer (cap +12 s)</text>
     <rect x="706" y="44" width="130" height="46" rx="8" fill="#152633" stroke="#7fd4ff"/>
     <text x="718" y="64" font-size="13" font-weight="600" fill="#7fd4ff">reveal</text>
-    <text x="718" y="82" font-size="11" class="t-dim">≤ 0.8 s · commits in</text>
+    <text x="718" y="82" font-size="11" class="t-dim">≤ 0.4 s · commits in</text>
     <rect x="842" y="44" width="170" height="46" rx="8" fill="#17291f" stroke="#85e89d"/>
     <text x="854" y="64" font-size="13" font-weight="600" fill="#85e89d">resolution</text>
-    <text x="854" y="82" font-size="11.5" class="t-dim">≤ 1.5 s · reveals in · resolve</text>
+    <text x="854" y="82" font-size="11.5" class="t-dim">≤ 1.2 s · reveals in · resolve</text>
     <rect x="1018" y="44" width="122" height="46" rx="8" fill="#1e2433" stroke="#8da0bd"/>
     <text x="1030" y="64" font-size="13" font-weight="600">endRound</text>
     <text x="1030" y="82" font-size="11.5" class="t-dim">discard played card</text>
@@ -518,7 +518,7 @@
       <tr><td>Join near a friend / at an unsynced frontier, adopt live clock</td><td><span class="pill ok">implemented</span></td><td><code>placeFromDoors</code>, <code>syncClockFromMesh</code></td></tr>
       <tr><td>MapExtend from the root seed</td><td><span class="pill ok">implemented</span> <span class="pill part">uncommitted</span></td><td><code>js/map.js</code>, Gun + bus + Door</td></tr>
       <tr><td>Serverless transport that works behind NAT</td><td><span class="pill ok">implemented</span></td><td>Nostr kind 29517 on public relays; measured 60–160 ms</td></tr>
-      <tr><td>6 s in-combat heartbeat, 10 s out-of-combat planning</td><td><span class="pill part">partial</span></td><td>fixed <code>ROUND_SEC=6</code>; heartbeat is a HUD flag at adjacency ≤ 1</td></tr>
+      <tr><td>6 s in-combat heartbeat, 10 s out-of-combat planning</td><td><span class="pill part">partial</span></td><td>fixed <code>ROUND_SEC=4</code> (was 6 until 2026-12-03); heartbeat is a HUD flag at adjacency ≤ 1</td></tr>
       <tr><td>Strong (2-tile) / reachable / far region tiers with promotion</td><td><span class="pill part">partial</span></td><td>one gossip topic for the whole Dimension; radius 2 only for random placement</td></tr>
       <tr><td>Hourly push by lottery pusher, 5-minute git poll</td><td><span class="pill part">partial</span></td><td><code>electPusher</code> exists, unused; every peer pushes every 60 s; only the launcher polls</td></tr>
       <tr><td>3 actions per round; 15–20 card decks</td><td><span class="pill part">partial</span></td><td>1 action per round; character decks 20–26</td></tr>

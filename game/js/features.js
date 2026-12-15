@@ -16,8 +16,11 @@
 // The catalog comes from /assets/features/feature_table.json (loaded over
 // fetch, cached once). Until the fetch resolves `featureAt` returns null and
 // listeners are notified when the catalog arrives so the renderer can repaint.
+import { cleanSprite } from './sprite-clean.js';
 import { hash32 } from './map.js';
 import { biomeFor } from './biome.js';
+import { villageHexAt, villageFeatureAt, villageWallFeature, onVillagesChanged } from './villages.js';
+import { landmarkAt, onBigFeaturesChanged } from './bigfeature.js';
 
 // ---------------------------------------------------------------------------
 // Labyrinth walls (user ruling 2026-10-30; long connected runs 2026-11-12).
@@ -41,7 +44,7 @@ const LAB_DIRS = [[+1, 0], [+1, -1], [0, -1], [-1, 0], [-1, +1], [0, +1]];
 const LAB_TURNS = [-1, 0, 0, +1];
 // WBC3 wall sprites reused verbatim from feature_table.json (`kind: "wall"`).
 // Picked deterministically per wall hex so the run isn't a repeating texture.
-const LAB_WALL_PATHS = [
+export const LAB_WALL_PATHS = [
   'assets/Sprites/Buildings/Shared/Walls (neutral, 2x2 joint)/Walls (neutral, 2x2 joint) - base [BWN0].png',
   'assets/Sprites/Buildings/Shared/Walls (neutral, 2x1 horizontal)/Walls (neutral, 2x1 horizontal) - base [BWN1].png',
   'assets/Sprites/Buildings/Shared/Walls (neutral, 1x2 vertical)/Walls (neutral, 1x2 vertical) - base [BWN2].png',
@@ -106,6 +109,15 @@ function labChunk(seed, cq, cr, bAt) {
 // Returns {path, label, kind:"wall", desc, blocking:true, id, biome} if (q, r)
 // is a labyrinth-wall hex for the given seed, else null. Pure.
 export function labyrinthWallAt(seed, q, r, biomeAt = null) {
+  // Awake moves labyrinth walls (user ruling 2026-11-18): the placed overlay (world edits) wins over the seed.
+  const key = `${q},${r}`;
+  if (_vacant.has(key)) return null;
+  const moved = _placed.get(key);
+  if (moved) return moved.kind === 'wall' ? moved : null;
+  const vh = villageHexAt(seed, q, r);   // a village clears its disc, but for its own wall ring (js/villages.js)
+  if (vh) return vh.wall ? villageWallFeature(seed, q, r, vh) : null;
+  const lm = landmarkFeatureAt(seed, q, r);   // ~v5 landmarks (js/bigfeature.js): impassable like a wall, on every hex of them
+  if (lm) return lm;
   const bAt = biomeAt || biomeFor(seed).biomeAt;
   // Anchors whose run can reach (q, r) lie within LAB_MAX_LEN + 3 < LAB_CHUNK
   // hexes, so the 3×3 chunks around (q, r)'s own chunk hold all of them.
@@ -129,6 +141,16 @@ function _labWallFeature(seed, sq, sr, k, biomeType) {
   };
 }
 
+// A ~v5 landmark piece as a feature (2026-12-08): kind 'wall' + blocking, so every blocking rule (the resolver's
+// labyrinthBlocks, the bots, join-plan, the browser's pathfinder) walks around it; the anchor carries the sprite and
+// `hexes` (its footprint), every other hex `part` = the anchor and no sprite (the renderer draws it once, native size).
+export function landmarkFeatureAt(seed, q, r) {
+  const lm = landmarkAt(seed, q, r);
+  if (!lm) return null;
+  return { path: lm.part ? '' : lm.path, label: lm.label, kind: 'wall', biome: '', blocking: true, landmark: true, id: `landmark:${lm.anchor.q},${lm.anchor.r}`,
+    desc: 'Old ruins — impassable; walk around them.', ...(lm.body && !lm.part ? { body: lm.body } : {}), ...(lm.part ? { part: { ...lm.anchor } } : { hexes: lm.hexes }) };
+}
+
 // Boolean predicate variant for pathfinding call sites that only need yes/no.
 export function isLabyrinthWallAt(seed, q, r, biomeAt = null) {
   return !!labyrinthWallAt(seed, q, r, biomeAt);
@@ -139,6 +161,8 @@ let loading = null;
 const listeners = new Set();
 export function onFeaturesChanged(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function notify() { for (const fn of listeners) { try { fn(); } catch { /* ignore */ } } }
+onVillagesChanged(() => notify());   // the village catalog arrived: repaint, drop the building-bonus memo
+onBigFeaturesChanged(() => notify());   // the landmarks (~v5) live in the big-feature catalog
 
 // Client-local "stepped on, picked up" bookkeeping. featureAt early-returns
 // null for a hex marked consumed so the renderer stops drawing the sprite and
@@ -273,10 +297,86 @@ function themedBuilding(seedHex, q, r, bt) {
 }
 const mix32 = (h) => { h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16; return h >>> 0; };
 
+// ---- Buildings created during play (user rulings 2026-11-14: Animator copies a nearby building, Priest raises
+// a Shrine). They travel as world edits `{ id: 'made:q,r', q, r, made: {...}, at }` in the CREATOR's
+// world_edits_json; every peer (resolver: from its resolution view, browser: from the roster) folds them into
+// this overlay, and featureAt answers them first — so building-bonus.js, the renderer and the object cards see
+// a placed building exactly like a generated one. NOT part of the pure (seed, q, r) contract (Features.gd has no
+// overlay; the mobile HUD draws with this file).
+const _placed = new Map();   // "q,r" → feature record
+const _vacant = new Set();   // "q,r" a building was moved away from (Awake) — no feature there
+let _placedKey = '';
+// A hex whose building or wall was moved away or broken (a siege ram breaks wall hexes, 2026-11-25).
+export const isVacantHex = (q, r) => _vacant.has(`${q},${r}`);
+// The real (catalogue) building a feature record stands for — what an Animator may copy.
+const NOT_BUILDING = /\btree\b|tree of|grove|thorns|gravestone|faerie ring/i;
+export const isBuildingFeature = (f) => !!f && (f.kind || 'building') === 'building' && !f.blocking && !NOT_BUILDING.test(f.label || '');
+// World edits of every unit → the placed-building list (first `at` per hex wins, then the creator id).
+// `units` = [{ peer_id, world_edits_json }].
+// Awake (user request 2026-11-17) moves a building: its mover records `{ id: 'moved:q,r', q, r, vacated: true, at }`
+// for the hex it left (a world building or a placed one disappears there) plus `made:` for the hex it went to.
+// Per hex the edits replay in (at, creator id, made before vacated) order: a `made` stands when the hex is empty,
+// a `vacated` empties it — so without any `vacated` this is "first `at`, then creator id wins" as before.
+// A hex left empty by a `vacated` comes back as `{ q, r, vacated: true, by }` (featureAt answers null there).
+// `back(edit)` (optional): a `vacated` edit undone by time — a village tower risen again (js/villages.js towerRespawned).
+export function placedBuildingsFrom(units, back = null) {
+  const evts = new Map();
+  for (const u of units || []) {
+    let list = []; try { list = JSON.parse(u?.world_edits_json || '[]'); } catch { list = []; }
+    for (const e of Array.isArray(list) ? list : []) {
+      if (!e || e.gone || !Number.isInteger(e.q) || !Number.isInteger(e.r)) continue;
+      const made = !!e.made && e.id === `made:${e.q},${e.r}`, vacated = e.vacated === true && e.id === `moved:${e.q},${e.r}`;
+      if (!made && !vacated) continue;
+      if (vacated && back && back(e)) continue;
+      const k = `${e.q},${e.r}`;
+      if (!evts.has(k)) evts.set(k, []);
+      evts.get(k).push({ e, at: e.at ?? 0, by: String(u?.peer_id || ''), made });
+    }
+  }
+  const out = [];
+  for (const list of evts.values()) {
+    list.sort((a, b) => a.at - b.at || (a.by < b.by ? -1 : a.by > b.by ? 1 : 0) || (a.made === b.made ? 0 : a.made ? -1 : 1));
+    let cur = null, emptied = null;
+    for (const x of list) { if (x.made) { if (!cur) cur = x; } else { cur = null; emptied = x; } }
+    if (cur) out.push({ ...cur.e.made, q: cur.e.q, r: cur.e.r, by: cur.by });
+    else if (emptied) out.push({ q: emptied.e.q, r: emptied.e.r, vacated: true, by: emptied.by });
+  }
+  return out.sort((a, b) => a.q - b.q || a.r - b.r);
+}
+// Replace the overlay. Returns true when it changed (listeners notified: renderer, building-bonus memo).
+export function setPlacedBuildings(list) {
+  const key = JSON.stringify(list || []);
+  if (key === _placedKey) return false;
+  _placedKey = key; _placed.clear(); _vacant.clear();
+  for (const b of list || []) if (Number.isInteger(b.q) && Number.isInteger(b.r) && b.vacated) _vacant.add(`${b.q},${b.r}`);
+  for (const b of list || []) if (Number.isInteger(b.q) && Number.isInteger(b.r) && !b.vacated) _placed.set(`${b.q},${b.r}`, {
+    path: b.path || '', label: b.label || 'Building', kind: b.kind === 'wall' ? 'wall' : 'building', ...(b.kind === 'wall' ? { blocking: true } : {}), biome: b.biome || '', id: `made:${b.q},${b.r}`, desc: b.desc || '',
+    ...(b.theme ? { theme: b.theme } : {}), ...(b.copy_of ? { copy_of: { q: b.copy_of.q, r: b.copy_of.r } } : {}), ...(b.bonus ? { bonus: b.bonus } : {}),
+    placed: true, by: b.by || null, made_by: b.made_by || null,
+    ...(b.village_wall ? { village: { id: b.village_wall, wall: true } } : {}),   // a wall hex the village mason mended: drawn with the ring
+  });
+  notify();
+  return true;
+}
+export const placedBuildingAt = (q, r) => _placed.get(`${q},${r}`) || null;
+// A catalogue sprite whose label matches `re` (deterministic: the first one in biome / list order) — for a
+// created building that has no source to copy (the Priest's Shrine).
+export function catalogSpriteFor(re) {
+  if (!catalog) return null;
+  for (const b of Object.keys(catalog.by_biome).sort()) for (const c of catalog.by_biome[b]) if ((c.kind || 'building') === 'building' && re.test(c.label || '')) return { path: c.path, label: c.label, desc: c.desc || '' };
+  return null;
+}
+
 // Returns {path, label, kind, biome, id} or null. `seedHex` is the dim seed
 // used by biome.js (`state.map.seed`). If a biome function isn't passed, we
 // derive it from biomeFor(seedHex).
 export function featureAt(seedHex, q, r, biomeAt = null) {
+  const made = _placed.get(`${q},${r}`);
+  if (made) return made;
+  if (_vacant.has(`${q},${r}`)) return null;
+  // Named villages (chaosD6-GameModels, 2026-11-24): their buildings, and nothing else inside the cleared disc.
+  const vf = villageFeatureAt(seedHex, q, r);
+  if (vf) return vf.clear ? null : vf;
   // Buildings stay where they are (user ruling 2026-11-12): stepping on one
   // gives its bonus while you stand there, it is never picked up / consumed.
   const bAt = biomeAt || biomeFor(seedHex).biomeAt;
@@ -323,7 +423,7 @@ export function featureImage(path) {
     // and build a second Image, orphaning the one that actually loaded.
     _imgs.set(path, t);
     const url = '/' + String(path).replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
-    t.img.onload = () => { t.ready = true; notify(); };
+    t.img.onload = () => { t.img = cleanSprite(t.img, { fringe: true }); t.ready = true; notify(); };   // js/sprite-clean.js: the red shadow fringe
     t.img.onerror = () => { t.failed = true; console.warn('[features] image failed to load:', url); };
     t.img.src = url;
   }

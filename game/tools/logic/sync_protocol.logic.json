@@ -149,7 +149,7 @@
       ]
     },
     "sync_handshake_per_action": {
-      "description": "Governs the five-phase commit / reveal / instants / evaluate / finalize handshake every strong-region action goes through. Tunables: handshake_timeout_s (30) is how long a member may stay silent before it is deemed to play Empty Posture and marked lagging; max_retries (2) bounds dispute replays; phases[].all_members_required says which phases block on the whole strong set. Dice are specified as 1 + (sha256(concat(all members' salts) + roll_index) mod 6). The runtime deviates: peer.mjs runs three phases (planning -> reveal -> resolution); instants, point-buy destroys and class abilities ride inside evt_action_reveal, and finalize is just an evt_state_hash whose mismatch is logged, never disputed. The caps are COMMIT_WAIT_MS 800 / REVEAL_WAIT_MS 1500 with a hard cap of 2 x ROUND_SEC (12 s), not 30 s; a member still inside its own planning window is never timed out. Dice are derived from the ACTING peer's own salt only (effects.mjs rollDice over sha256(salt:purpose:action)), the signature is a stub string, the envelope carries extra state and _hash fields, and a reveal is never checked against its commitment. Context assumed: phase, elapsed_s, attempt, region.strong (ids), seen (ids), commits_seen, reveal.recomputed_commitment, commit.commitment, salt_digest_int, clock.round_seconds.",
+      "description": "Governs the five-phase commit / reveal / instants / evaluate / finalize handshake every strong-region action goes through. Tunables: handshake_timeout_s (30) is how long a member may stay silent before it is deemed to play Empty Posture and marked lagging; max_retries (2) bounds dispute replays; phases[].all_members_required says which phases block on the whole strong set. Dice are specified as 1 + (sha256(concat(all members' salts) + roll_index) mod 6). The runtime deviates: peer.mjs runs three phases (planning -> reveal -> resolution); instants, point-buy destroys and class abilities ride inside evt_action_reveal, and finalize is just an evt_state_hash whose mismatch is logged, never disputed. The caps are COMMIT_WAIT_MS 400 / REVEAL_WAIT_MS 1200 with a hard cap of 2 x ROUND_SEC (8 s at the 4 s action), not 30 s; a member still inside its own planning window is never timed out. Dice are derived from the ACTING peer's own salt only (effects.mjs rollDice over sha256(salt:purpose:action)), the signature is a stub string, the envelope carries extra state and _hash fields, and a reveal is never checked against its commitment. Context assumed: phase, elapsed_s, attempt, region.strong (ids), seen (ids), commits_seen, reveal.recomputed_commitment, commit.commitment, salt_digest_int, clock.round_seconds.",
       "prerequisites": [
         {
           "id": "phase_may_advance",
@@ -218,7 +218,7 @@
         },
         {
           "id": "runtime_handshake_hard_cap_s",
-          "description": "Deviation: peer.mjs never waits longer than 2 x ROUND_SEC (12 s by default) for a silent member, instead of handshake_timeout_s.",
+          "description": "Deviation: peer.mjs never waits longer than 2 x ROUND_SEC (8 s by default) for a silent member, instead of handshake_timeout_s.",
           "target": "everyone",
           "value": { "*": [ 2, { "var": "clock.round_seconds" } ] }
         }

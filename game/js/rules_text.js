@@ -33,8 +33,8 @@ export const ACTION_HELP = {
   A: {
     name: 'Attack',
     icon: '⚔',
-    card: '⚔ 1 dmg to adjacent target · vs 🤺/EP: 2 · vs 🛡: 0 & take 1 back',
-    full: 'Attack — hits your adjacent target for 1 damage. vs Posture or Empty Posture: 1 damage. vs Block: 0 damage and the blocker deals 1 back to you. vs Attack / Move / Empty Move: 1 damage. Aimed at an empty hex instead: step 1 hex (no damage; wins a contested hex over Move and Empty Move). Cycle: A > P > M > B > A.',
+    card: '⚔ 1 dmg vs 🤺/EP/EM · vs Move/⚔: 0 · vs 🛡: 0 & take 1 back',
+    full: 'Attack — hits your adjacent target. vs Posture, Empty Posture or Empty Move: 1 damage. vs Move or Attack: neutral (no damage). vs Block: 0 damage and the blocker deals 1 back to you. Aimed at an empty hex instead: step 1 hex (no damage; wins a contested hex over Move and Empty Move). Cycle: A > P > M > B > A.',
   },
   B: {
     name: 'Block',
@@ -46,25 +46,25 @@ export const ACTION_HELP = {
     name: 'Move',
     icon: '👣',
     card: '👣 Step 1 hex to target · beats 🛡 Block · vs ⚔ Attack: take 1',
-    full: 'Move — step 1 hex toward your target. On a contested hex Move loses to an Attack-step and beats an Empty Move; equal claims block everybody. vs Attack: you take 1. Beats Block in the cycle: A > P > M > B > A.',
+    full: 'Move — step 1 hex toward your target. On a contested hex Move loses to an Attack-step and beats an Empty Move; equal claims block everybody. vs Attack: neutral. Beats Block in the cycle: A > P > M > B > A.',
   },
   P: {
     name: 'Posture',
     icon: '🤺',
     card: '🤺 Hold ground · base for Posture skills · beats 👣 · vs ⚔: take 2',
-    full: 'Posture — hold your ground and set up: Posture skills (Intimidation, Taunt, Barricade, Sanctuary…) ride on it. vs Attack: you take 2 (Attack beats Posture). Beats Move in the cycle: A > P > M > B > A.',
+    full: 'Posture — hold your ground and set up: Posture skills (Intimidation, Taunt, Barricade, Sanctuary…) ride on it. vs Attack: you take 1 (Attack beats Posture). Beats Move in the cycle: A > P > M > B > A.',
   },
   EM: {
     name: 'Empty Move',
     icon: '👣',
-    card: '👣 Walk halfway to the hex (min 1) · 🛡 reads it as Move · vs ⚔: take 1',
-    full: 'Empty Move — the Empty card played as a journey: walk half the distance (rounded, at least 1 hex) toward the target hex. Weakest claim on a contested hex (loses to Attack-step and Move). vs Attack: you take 1. A Block reads it as Move (Rule 6). Move and Posture skills may ride on it.',
+    card: '👣 Walk halfway to the hex (min 1) · vs ⚔ or Posture: take 1 · 🛡 deals 0',
+    full: 'Empty Move — the Empty card played as a journey: walk half the distance (rounded, at least 1 hex) toward the target hex. Weakest claim on a contested hex (loses to Attack-step and Move). vs Attack or Posture: you take 1 (Rule 6: read as the action it loses to). A Block deals it nothing (Block reads it as Move, and Move beats Block). Move and Posture skills may ride on it.',
   },
   EP: {
     name: 'Empty Posture',
     icon: '🤺',
-    card: '🤺 Do nothing · ⚔ reads it as Posture: take 2 · keeps Sanctuary',
-    full: 'Empty Posture — play no action. An attacker reads it as Posture (Rule 6): vs Attack you take 1. Posture and Move skills may still ride on it. Resting in Sanctuary keeps you invincible only while you stay in Empty Posture.',
+    card: '🤺 Do nothing · vs ⚔ or Posture: take 1 · keeps Sanctuary',
+    full: 'Empty Posture — play no action. Read as the action it loses to (Rule 6): vs Attack or Posture you take 1, vs Move or Block nothing. Posture and Move skills may still ride on it. Resting in Sanctuary keeps you invincible only while you stay in Empty Posture.',
   },
   BT: {
     name: 'Battle Trance',

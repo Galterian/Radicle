@@ -2,6 +2,7 @@
 // (dim_seed, q, r) must yield the same biome in both runtimes so a dimension
 // renders identically whether a Node peer, the browser, or Godot drew it.
 import { hash32 } from './map.js';
+import { villageAround } from './villages.js';
 
 export const WATER_LEVEL = 0.26;
 export const COAST_BAND = 0.05;
@@ -28,6 +29,8 @@ export const RIDGE_FOOTHILL = 0.70;    // ridge in [FOOTHILL, MOUNTAIN) inside s
 export const LAKE_WATER = 0.80;        // lake above this -> water
 export const LAKE_SHORE = 0.77;        // lake in [SHORE, WATER) -> coast variant of the land biome
 export const LAKE_ISLE = 0.88;         // lake above this (inside a lake) -> the land biome again
+// ~v5 maps (user 2026-12-08: "I never saw a sea or lakes"): lakes start lower on the lake channel — many more of them
+export const LAKE_V5 = { water: 0.70, shore: 0.66, isle: 0.93 };
 
 // Base biomes that can grow mountains. grass is deliberately included: the
 // archive's best-covered mountain transition set is grass<->mountains (18
@@ -80,6 +83,7 @@ export const BIOME_FILL = {
 
 const UNWALKABLE = new Set(['water', 'lava', 'mountains', 'rock_cliffs', 'desert_cliffs']);
 export const isWalkable = (biome) => !UNWALKABLE.has(biome);
+const CLEARED = { water: 'grass', lava: 'dirt', mountains: 'rock', rock_cliffs: 'rock', desert_cliffs: 'desert' };
 
 const rand01 = (seed, ix, iy, salt) => hash32(`${seed}:${salt}:${ix}:${iy}`) / 4294967296;
 
@@ -117,6 +121,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 export function createBiome(seedHex) {
   const heatBias = ((hash32(seedHex + ':heat') % 1000) / 1000 - 0.5) * 0.8;
   const wetBias  = ((hash32(seedHex + ':wet')  % 1000) / 1000 - 0.5) * 0.6;
+  const LK = /~v(?:[5-9]|[1-9]\d)$/.test(String(seedHex ?? '')) ? LAKE_V5 : { water: LAKE_WATER, shore: LAKE_SHORE, isle: LAKE_ISLE };
 
   function sample(q, r) {
     const qf = q, rf = r;
@@ -135,9 +140,16 @@ export function createBiome(seedHex) {
     return { ridge, lake };
   }
 
+  // A named village clears its land (chaosD6-GameModels 2026-11-24): inside its disc an unwalkable biome turns into
+  // the nearest walkable ground, so its gate, streets and buildings are never water, lava or cliffs. (Biome.gd does
+  // not mirror the villages yet.)
+  function biomeAt(q, r) {
+    const b = natureAt(q, r);
+    return !isWalkable(b) && villageAround(seedHex, q, r) ? (CLEARED[b] || 'grass') : b;
+  }
   // Final biome = base Whittaker pick, then the ridge / lake overlays. Order and
   // thresholds must stay identical to Biome.gd.biome_at.
-  function biomeAt(q, r) {
+  function natureAt(q, r) {
     const s = sample(q, r);
     const base = baseBiome(s.elev, s.moist, s.temp);
     const { ridge, lake } = sampleSub(q, r);
@@ -148,9 +160,9 @@ export function createBiome(seedHex) {
     }
     // --- lakes inside lowlands: shore ring, water, isle ---
     if (s.elev < HIGHLAND && isWalkable(base) && SHORE_OF[base]) {
-      if (lake > LAKE_ISLE) return base;
-      if (lake > LAKE_WATER) return 'water';
-      if (lake > LAKE_SHORE) return SHORE_OF[base];
+      if (lake > LK.isle) return base;
+      if (lake > LK.water) return 'water';
+      if (lake > LK.shore) return SHORE_OF[base];
     }
     return base;
   }

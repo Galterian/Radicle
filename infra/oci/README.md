@@ -17,6 +17,16 @@ Always-Free-eligible OCI Ampere A1 VM. No rosa, no iris — your own.
 - caddy terminates TLS on `<ip-dashed>.sslip.io` and reverse-proxies to
   radicle-httpd on 127.0.0.1:8080.
 
+## A new seed in one command (2026-11-23)
+
+`infra/oci/new-seed.sh --host ubuntu@<public-ip>` (from a chaosD6 checkout, WSL/Linux) copies
+`seed-provision.sh` to the VM and sets it up like the live seed: radicle-node + radicle-httpd + caddy,
+private-seed policy (peers dynamic, seedingPolicy block, `rad seed --scope all` for the 6 repos), all
+repos pinned and fetched from the upstream seed, /rules /pack /downloads content, optional
+`--with-llm` / `--llm-public` and `--own-profiles`. `--terraform` creates the VM first (needs
+terraform.tfvars). `--help` lists the prerequisites. Players then run
+`tools/setup-desktop.sh --seed <nid>@<host>:8776` (fresh desktop: tools, identity, repos, npm, launcher).
+
 ## One-time setup
 
 ```sh
@@ -58,6 +68,14 @@ ssh -i keys/oci_seeder ubuntu@$(terraform output -raw public_ip) \
    `{nid, radicleAddr}` the same way local peers do (adapter is loaded via
    `game/radicle-adapter.mjs`'s Firebase hook — set `FIREBASE_PROJECT_ID`
    and `FIREBASE_API_KEY` on the VM once if you want it visible in `/explore`).
+
+## llama-server (AI skirmish bots)
+
+`infra/oci/llm-setup.sh` (from WSL, repo root) installs llama.cpp's `llama-server` + Qwen3-1.7B Q4_K_M into
+`/opt/chaosd6-llm` (user `chaosllm`) and runs it as `chaosd6-llm.service` on **127.0.0.1:8095** (2 threads,
+2 slots, Nice 10, MemoryMax 4G — radicle keeps priority). Loopback only by default. `--public` adds an API key
+(`/etc/chaosd6-llm/api-key`) and the caddy route `/llm/*` so phone peers can use
+`LLM_URL=https://92-5-138-121.sslip.io/llm LLM_KEY=<key>`. Details: `.claude/skills/chaosd6-llm/SKILL.md`.
 
 ## Teardown
 

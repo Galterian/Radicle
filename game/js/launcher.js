@@ -36,7 +36,8 @@ async function launch() {
   if (mode === 'host') {
     const name = document.getElementById('host-name').value.trim() || 'Ashfall-Micro';
     const publicIp = document.getElementById('host-ip').value || null;
-    body = { mode: 'host', dimensionName: name, publicIp };
+    const ai = document.getElementById('host-ai');
+    body = { mode: 'host', dimensionName: name, publicIp, ...(ai ? { ai: ai.checked } : {}) };
   } else if (mode === 'restore') {
     const tmjPath = document.getElementById('pick-restore').value;
     if (!tmjPath) { msg.textContent = 'no saved dimension picked'; btn.disabled = false; hideEntering(); return; }
@@ -84,7 +85,7 @@ async function launch() {
 // readable when the launcher panel is narrow.
 const MAX_CHIPS = 10;
 const shortId = id => String(id || '').replace(/^peer:/, '');
-const sideOf = a => (a === 'player' || a === 'npc_a' || a === 'npc_b') ? a : (a === 'player_c' || a === 'npc_c') ? 'team-c' : 'npc_b';
+const sideOf = a => (a === 'player' || a === 'npc_a' || a === 'npc_b') ? a : (a === 'player_c' || a === 'npc_c') ? 'team-c' : (a === 'player_d' || a === 'npc_d') ? 'team-d' : 'npc_b';
 
 function pickMode(value) {
   const radio = document.querySelector(`input[name="mode"][value="${value}"]`);
@@ -159,7 +160,7 @@ function renderDimensionsExplorer(items, ago) {
       });
       chips.appendChild(chip);
       // "Join my <team> team" next to every live player Door (user ruling 2026-11-13); hidden without characters.
-      if (!d.legacy && door.live && (door.life ?? 1) > 0 && (door.alliance === 'player' || door.alliance === 'player_c')) chips.appendChild(joinTeamButton(d.dimension_name, door.peer_id));
+      if (!d.legacy && door.live && (door.life ?? 1) > 0 && (door.alliance === 'player' || door.alliance === 'player_c' || door.alliance === 'player_d')) chips.appendChild(joinTeamButton(d.dimension_name, door.peer_id));
     }
     if (ordered.length > shown.length) {
       const more = document.createElement('span');
@@ -183,8 +184,11 @@ function renderDimensionsExplorer(items, ago) {
   }
 }
 
-// Phone menu (?mobile=1&menu=1, served by the phone's menu server): only the profile panel — that server
-// has no /api/dimensions, /api/network …, so none of the host / join / restore setup runs.
+// Phone menu (?mobile=1&menu=1, served by the phone's menu server) — and since 2026-12-04 the desktop launcher too (user:
+// "use this template for the desktop as well; the top stuff is redundant and obsolete"; ?classic=1 brings the old
+// radio-mode form back): only the profile panel — it carries
+// the phone's Create / Load Dimension row and its own Dimensions list (the menu server's /api/dimensions
+// reads radicle-httpd); the server has no /api/network, so none of the radio-mode setup below runs.
 async function renderMenu() {
   document.documentElement.classList.add('menu-mode');
   document.getElementById('launcher').hidden = false;
@@ -194,7 +198,7 @@ async function renderMenu() {
 }
 
 async function renderLauncher() {
-  if (IS_MENU) return renderMenu();
+  if (IS_MENU || !new URLSearchParams(location.search).has('classic')) return renderMenu();
   document.getElementById('launcher').hidden = false;
   // The profile panel loads on its own; a missing profile API only disables it.
   initProfilePanel(document.getElementById('profile-panel')).catch(() => {});
@@ -237,7 +241,7 @@ async function renderLauncher() {
   let liveMonsterDoors = 0;
   const monsterDims = new Set();
   for (const d of items) for (const p of d.doors) {
-    if (p.alliance !== 'player' && p.alliance !== 'player_c') {
+    if (p.alliance !== 'player' && p.alliance !== 'player_c' && p.alliance !== 'player_d') {
       if (isAlive(p)) { liveMonsterDoors++; monsterDims.add(d.dimension_name); }
       continue;
     }
@@ -346,6 +350,52 @@ async function renderLauncher() {
   hideEntering();
 }
 
+// Phone menu: the WebView inside the Godot app never starts a native one-finger scroll (only a two-finger
+// pan of the zoomed view), so the launcher scrolls by drag itself — same workaround as #deck-row in main.js.
+// Drags the nearest scrollable box under the finger (the editor's .pe-body) or else the page, with a short
+// fling; a drag never counts as a tap. If the browser does scroll natively it sends pointercancel and this
+// steps aside.
+function installDragScroll() {
+  const scroller = (el) => {
+    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      const c = getComputedStyle(el);
+      if (/(auto|scroll)/.test(c.overflowY) && el.scrollHeight > el.clientHeight + 1) return el;
+    }
+    return document.scrollingElement || document.documentElement;
+  };
+  let d = null, swallow = false, fling = 0;
+  document.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse' || ev.target.closest?.('input, textarea')) return;
+    cancelAnimationFrame(fling);
+    const el = scroller(ev.target);
+    d = { id: ev.pointerId, y: ev.clientY, el, top: el.scrollTop, moved: false, t: performance.now(), lastY: ev.clientY, v: 0 };
+  }, true);
+  window.addEventListener('pointermove', (ev) => {
+    if (!d || ev.pointerId !== d.id) return;
+    const dy = ev.clientY - d.y;
+    if (!d.moved && Math.abs(dy) < 8) return;
+    d.moved = true;
+    const now = performance.now();
+    d.v = (ev.clientY - d.lastY) / Math.max(1, now - d.t); d.t = now; d.lastY = ev.clientY;
+    d.el.scrollTop = d.top - dy;
+    ev.preventDefault();
+  }, { passive: false });
+  const end = (ev) => {
+    if (!d || ev.pointerId !== d.id) return;
+    if (d.moved && ev.type === 'pointerup') {
+      swallow = true; setTimeout(() => { swallow = false; }, 0);
+      const el = d.el;
+      let v = d.v * 16;   // px per frame
+      const step = () => { if (Math.abs(v) < 0.5) return; el.scrollTop -= v; v *= 0.94; fling = requestAnimationFrame(step); };
+      if (performance.now() - d.t < 80) fling = requestAnimationFrame(step);
+    }
+    d = null;
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+  document.addEventListener('click', (ev) => { if (swallow) { ev.stopPropagation(); ev.preventDefault(); swallow = false; } }, true);
+}
+
 if (peer) {
   // We've just reloaded with ?peer=NNN. Keep the overlay up until main.js
   // hears the peer's first hello (handled over there) — otherwise the user
@@ -355,6 +405,6 @@ if (peer) {
   await import('./main.js');
 } else {
   document.documentElement.classList.add('in-launcher');
-  if (IS_MOBILE) document.documentElement.classList.add('mobile');
+  if (IS_MOBILE) { document.documentElement.classList.add('mobile'); installDragScroll(); }
   await renderLauncher();
 }

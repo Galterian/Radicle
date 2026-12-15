@@ -1,0 +1,28 @@
+{
+  "format": "chaosd6-defs-pins/1",
+  "note": "written by tools/defs-build.mjs — the repo commit each game/*-data copy was built from",
+  "effects": {
+    "repo": "chaosD6-Effects",
+    "rid": "z9X3fYPnz8QZnBmfnCaoY73zeKRZ",
+    "commit": "13483160d7ae72b64913bfb69e59781f7feefe36",
+    "dirty": false,
+    "files": 82,
+    "tree_sha256": "3b3ef0eeda51650cbd4f13c04f3e63c7744d910c2a698b34d50be6d07ef833e5"
+  },
+  "skills": {
+    "repo": "chaosD6-Skills",
+    "rid": "z2L7U9KeYdiynSmeg9gNoE84BP3i5",
+    "commit": "8b9b938269b7efc85c5fe66d4505c395fc54991f",
+    "dirty": false,
+    "files": 21,
+    "tree_sha256": "92966b23fd52075b2544532fb536fd6a4e2c883badeac1697d013c37beb9587a"
+  },
+  "classes": {
+    "repo": "chaosD6-Classes",
+    "rid": "zBCekM1pp1DM1WcVZFFXWH3FGXsi",
+    "commit": "5fb3a4a7ac85a4e75d36e147d2ee0db3197604c7",
+    "dirty": false,
+    "files": 39,
+    "tree_sha256": "d39bbf578dedf7def81b6c7719659a1770fc44ef231a007fe29ce4066b1d2467"
+  }
+}

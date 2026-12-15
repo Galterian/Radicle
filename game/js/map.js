@@ -9,6 +9,7 @@
 // (dimension seed, q, r) so every peer that materialises a hex gets the same.
 import { hexDistance } from './hex.js';
 import { biomeFor, BIOME_FILL } from './biome.js';
+import { villageAround } from './villages.js';
 
 export const INITIAL_SIZE = 5;
 export const DEFAULT_REVEAL_RADIUS = 10;
@@ -37,6 +38,14 @@ export function hash32(str) {
 export function seedForDimension(dimId) {
   return '0x' + hash32(`chaosd6:${dimId}`).toString(16).padStart(8, '0');
 }
+// The seed a dimension hosted from now on starts with (user 2026-11-28: the half-size villages and dens apply to new
+// dimensions only): the id's seed + the layout mark (js/villages.js LAYOUT_V2_MARK). It rides in every Door
+// (map.seed), so joiners, restores and browsers all read it; an older dimension's seed has no mark.
+// since 2026-12-05 the mark is ~v3 (js/villages.js LAYOUT_V3_MARK): the villages at half the distance
+// since 2026-12-07 ~v4 (LAYOUT_V4_MARK): the walled villages one hex bigger (wall ring 5)
+// since 2026-12-08 ~v5 (LAYOUT_V5_MARK): buildings at native WBC3 size on multi-hex footprints, villages ~40 apart (≥ 26)
+// since 2026-12-09 ~v6 (LAYOUT_V6_MARK): the same world, villages with a free hex between buildings, residents never behind a picture
+export const seedForNewDimension = (dimId) => `${seedForDimension(dimId)}~v6`;
 
 export function initialBlock(size = INITIAL_SIZE) {
   return { id: `rect:0,0,${size}x${size}`, kind: 'rect', q: 0, r: 0, w: size, h: size, by: 'genesis' };
@@ -113,6 +122,7 @@ export function regionAt(seed, q, r) {
 // The world feature on a hex, or null. The start disc (within 2 of the origin) stays clear.
 export function featureAt(seed, q, r) {
   if (Math.max(Math.abs(q), Math.abs(r), Math.abs(-q - r)) <= 2) return null;
+  if (villageAround(seed, q, r)) return null;   // a village's disc (and its wall) holds no world item (GameModels 2026-11-24)
   const h = hash32(`${seed}:feature:${q}:${r}`);
   if (h % 14 === 0) {
     const b = WORLD_BUILDINGS[(h >>> 4) % WORLD_BUILDINGS.length];
@@ -151,6 +161,7 @@ export function createKnownMap(seed, blocks = []) {
     size: () => tiles.size,
     blockCount: () => byId.size,
     blocks: () => [...byId.values()],
+    getBlock: id => byId.get(id),   // map-sync.mjs serves pulled blocks by id
     bounds: () => (bounds ? { ...bounds } : { min_q: 0, max_q: 0, min_r: 0, max_r: 0 }),
     addBlock,
     addBlocks(list) { let n = 0; for (const b of list || []) if (addBlock(b)) n++; return n; },

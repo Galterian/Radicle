@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Build the Godot Android APK with the Firebase google-services.json baked in,
-# then install it on an attached device via adb.
+# then install it on an attached device via adb. Every build first stages the
+# current game/ code into the phone bundle (game/tools/stage-mobile-bundle.mjs).
 #
 # Usage:
 #   bash _tools/build_and_deploy.sh                  # debug build + install
 #   bash _tools/build_and_deploy.sh --release        # release build + install (bumps minor)
 #   bash _tools/build_and_deploy.sh --no-install     # build only
 #   bash _tools/build_and_deploy.sh --no-build       # skip build, just install the existing apk
+#   NO_BUMP=1 NO_OCI_UPLOAD=1 … --release --no-install  # what _tools/release.sh runs (it bumps and publishes)
 #
 # --release also bumps version/code (+1) and version/name (minor +1, patch -> 0)
 # in godot/export_presets.cfg before building, so each release is strictly
@@ -90,7 +92,7 @@ fi
 # -- 1b. On release: bump version/code (+1) and version/name (minor +1, patch -> 0)
 # across both export presets, so Play Store and side-loaded installs always get
 # a strictly newer artifact. Dev/debug builds don't bump — they'd churn git.
-if [[ "$MODE" == "release" && $DO_BUILD -eq 1 ]]; then
+if [[ "$MODE" == "release" && $DO_BUILD -eq 1 && "${NO_BUMP:-0}" != "1" ]]; then   # NO_BUMP=1: _tools/release.sh bumped once for all
   PRESETS=godot/export_presets.cfg
   CUR_CODE="$(grep -E '^version/code=' "$PRESETS" | head -1 | sed -E 's/.*=([0-9]+).*/\1/')"
   CUR_NAME="$(grep -E '^version/name=' "$PRESETS" | head -1 | sed -E 's/.*="([^"]+)".*/\1/')"
@@ -106,6 +108,48 @@ if [[ "$MODE" == "release" && $DO_BUILD -eq 1 ]]; then
   sed -i -E "s|^version/name=.*|version/name=\"${NEW_NAME}\"|g" "$PRESETS"
   echo "[deploy] bumped version: ${CUR_NAME} (code ${CUR_CODE}) -> ${NEW_NAME} (code ${NEW_CODE})"
 fi
+
+# -- 1c. Stage the phone's Node bundle from the current game/ sources ----------
+# The APK ships godot/android/plugins/nodejs_mobile/src/main/assets/nodejs-project as-is; without this step
+# 0.79–0.83 shipped the 11-16 game code (2026-11-19). Syntax-check first so a broken peer never reaches the phone.
+if (( DO_BUILD )); then
+  NODE_BIN="$(command -v node || echo /home/galt/.nvm/versions/node/v22.23.4/bin/node)"
+  for f in peer.mjs mobile-entry.mjs mobile-menu.mjs join-plan.mjs; do
+    "$NODE_BIN" --check "game/$f" || { echo "[deploy] syntax error in game/$f — not building" >&2; exit 1; }
+  done
+  "$NODE_BIN" game/tools/effects-check.mjs | tail -1
+  "$NODE_BIN" game/tools/stage-mobile-bundle.mjs || { echo "[deploy] staging the phone bundle failed — not building" >&2; exit 1; }
+  # The phone downloads only what godot/assets_manifest.json lists (AssetBootstrap) — a manifest older than the GameModels
+  # catalog left 472 NPC sheets out (Thrain's portrait broken, units as blue discs; 2026-11-27). Regenerate it every build;
+  # files it adds must reach OCI's /pack too (infra/oci/upload-asset-pack.sh — the user's push).
+  OLD_N=$("$NODE_BIN" -e 'try{console.log(require(process.argv[1]).entries.length)}catch{console.log(0)}' "$PWD/godot/assets_manifest.json")
+  "$NODE_BIN" tools/build-asset-manifest.mjs >/dev/null || { echo "[deploy] building the asset manifest failed — not building" >&2; exit 1; }
+  NEW_N=$("$NODE_BIN" -e 'console.log(require(process.argv[1]).entries.length)' "$PWD/godot/assets_manifest.json")
+  [[ "$NEW_N" != "$OLD_N" ]] && echo "[deploy] asset manifest: $OLD_N → $NEW_N files — run infra/oci/upload-asset-pack.sh so the phone can fetch them"
+  # The APK takes the bundle from the plugin's AAR (plugins/nodejs_mobile/nodejs_mobile.aar), NOT from src/main/assets:
+  # without rebuilding it every APK from 11-16 to 0.94 shipped the 11-16 game code (found 2026-11-23). Rebuild + verify.
+  ( cd godot/android/plugins/nodejs_mobile && ./gradlew --no-daemon assembleRelease -q ) \
+    || { echo "[deploy] building the nodejs_mobile AAR failed — not building" >&2; exit 1; }
+  cp godot/android/plugins/nodejs_mobile/build/outputs/aar/nodejs_mobile-release.aar godot/android/plugins/nodejs_mobile/nodejs_mobile.aar
+  if ! unzip -p godot/android/plugins/nodejs_mobile/nodejs_mobile.aar assets/nodejs-project/peer.mjs | cmp -s - game/peer.mjs; then
+    echo "[deploy] the AAR's peer.mjs differs from game/peer.mjs — not building a stale APK" >&2; exit 1
+  fi
+  echo "[deploy] nodejs_mobile AAR rebuilt with the staged bundle"
+  # Same trap for the WebView HUD plugin: the APK takes plugins/webview_hud/webview_hud.aar (last built 11-16), so a
+  # WebViewHudPlugin.kt change never shipped (2026-12-09, external-link fix). Rebuild it every build.
+  ( cd godot/android/plugins/webview_hud && ./gradlew --no-daemon assembleRelease -q ) \
+    || { echo "[deploy] building the webview_hud AAR failed — not building" >&2; exit 1; }
+  cp godot/android/plugins/webview_hud/build/outputs/aar/webview_hud-release.aar godot/android/plugins/webview_hud/webview_hud.aar
+  echo "[deploy] webview_hud AAR rebuilt"
+fi
+# The Godot editor imports everything under res:// — the plugins' gradle trees too (2026-12-09: "UID duplicate detected"
+# for json-logic-js/jsonlogic.png in build/intermediates and src/main/assets). Godot needs only the .gdap + .aar there:
+# .gdignore in build/ src/ libs/ (src/.gdignore sits outside src/main/assets, so gradle never packs it), and drop the
+# .import sidecars the editor already wrote into the shipped nodejs-project.
+for d in godot/android/plugins/*/build godot/android/plugins/*/src godot/android/plugins/*/libs; do
+  [[ -d "$d" ]] && : > "$d/.gdignore"
+done
+find godot/android/plugins/*/src/main/assets -name '*.import' -delete 2>/dev/null
 
 # -- 2. Build -----------------------------------------------------------------
 if (( DO_BUILD )); then
@@ -130,7 +174,9 @@ if [[ "$MODE" == "release" ]]; then
   OCI_KEY="infra/oci/keys/oci_seeder"
   OCI_HOST="ubuntu@92.5.138.121"
   OCI_PATH="/var/www/downloads/chaosd6-release.apk"
-  if [[ -f "$OCI_KEY" ]]; then
+  if [[ "${NO_OCI_UPLOAD:-0}" == "1" ]]; then
+    echo "[deploy] skip OCI upload (NO_OCI_UPLOAD=1)"
+  elif [[ -f "$OCI_KEY" ]]; then
     echo "[deploy] uploading APK to $OCI_HOST:$OCI_PATH ..."
     if scp -i "$OCI_KEY" -o StrictHostKeyChecking=accept-new "$APK_PATH" "$OCI_HOST:/tmp/chaosd6-release.apk"; then
       ssh -i "$OCI_KEY" "$OCI_HOST" "sudo mv /tmp/chaosd6-release.apk $OCI_PATH && sudo chown ubuntu:ubuntu $OCI_PATH"
@@ -174,7 +220,7 @@ ADB_BIN="$(resolve_adb)" || {
 }
 echo "[deploy] adb: $ADB_BIN"
 
-DEVICES="$("$ADB_BIN" devices | awk 'NR>1 && $2=="device" {print $1}')"
+DEVICES="$("$ADB_BIN" devices | tr -d '\r' | awk 'NR>1 && $2=="device" {print $1}')"   # adb.exe ends lines with \r
 if [[ -z "$DEVICES" ]]; then
   echo "[deploy] no authorized devices attached. Run: $ADB_BIN devices" >&2
   exit 1

@@ -1,0 +1,60 @@
+# The chaosD6 iOS app (user 2026-12-15: "make the iOS release"): a WKWebView shell around the same node bundle as the
+# Android app (game/tools/stage-mobile-bundle.mjs), run by nodejs-mobile's Node 18 (NodeMobile.xcframework, --jitless).
+# XcodeGen makes chaosD6.xcodeproj from this file; _tools/ios/build.sh (macOS / the GitHub runner) does it all.
+#   generated, not kept: chaosD6.xcodeproj/, nodejs-project/ (_tools/stage-bundle.sh), Frameworks/ (fetch-nodemobile.sh), build/
+name: chaosD6
+options:
+  bundleIdPrefix: net.dimensions
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: ${CHAOSD6_IOS_VERSION}
+    CURRENT_PROJECT_VERSION: ${CHAOSD6_IOS_BUILD}
+targets:
+  chaosD6:
+    type: application
+    platform: iOS
+    sources:
+      - path: chaosD6
+      # the staged node bundle (mobile-entry.mjs, boot-entry.mjs, peer.mjs, data/, node_modules/, …): copied as it is
+      - path: nodejs-project
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Frameworks/NodeMobile.xcframework
+        embed: true
+        codeSign: true
+    info:
+      path: chaosD6/Info.plist
+      properties:
+        CFBundleDisplayName: chaosD6
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIViewControllerBasedStatusBarAppearance: true
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # the game is served by the app's own node on http://127.0.0.1:7401; its peers are found on the local network too
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: chaosD6 finds the other players' devices on your network to play together.
+        CFBundleURLTypes:
+          - CFBundleURLName: net.dimensions.radicle.join
+            CFBundleURLSchemes: [chaosd6]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.dimensions.radicle
+        PRODUCT_NAME: chaosD6
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_BITCODE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ${CHAOSD6_IOS_TEAM}
+    scheme: {}

@@ -15,9 +15,11 @@
 //
 // Each peer clones into game/radicle-work/<peer_id>/ and pushes/fetches there.
 
+const ENV = globalThis.__chaosUnitEnv?.get(new URL(import.meta.url).search) ?? process.env;   // team peers T1a: a unit in a unit-host.mjs isolate reads its own env
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -25,8 +27,9 @@ import { publishDimensionPush, publishSeedPresence, seedsEnabled } from './local
 
 const pexec = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const RADICLE_BARE = path.join(__dirname, 'radicle.git');
-export const RADICLE_WORK = path.join(__dirname, 'radicle-work');
+// CHAOSD6_RADICLE_BARE / CHAOSD6_RADICLE_WORK: test launchers only (a temp bare + work dir).
+export const RADICLE_BARE = ENV.CHAOSD6_RADICLE_BARE || path.join(__dirname, 'radicle.git');
+export const RADICLE_WORK = ENV.CHAOSD6_RADICLE_WORK || path.join(__dirname, 'radicle-work');
 export const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 // Mobile peers (nodejs-mobile inside the Android APK) have no git / rad /
@@ -36,7 +39,7 @@ export const PROJECT_ROOT = path.resolve(__dirname, '..');
 // the module-load-time side effects (OCI connect, presence publish, startup
 // sync) all skip. The desktop peer in the swarm is responsible for radicle
 // writes. Set CHAOSD6_MOBILE=1 to activate.
-const IS_MOBILE = process.env.CHAOSD6_MOBILE === '1';
+const IS_MOBILE = ENV.CHAOSD6_MOBILE === '1';
 
 // Resolve the real Radicle repo once at module load. If the project root isn't
 // a Radicle repo (or `rad` isn't installed), we fall back to local-bare-only
@@ -46,43 +49,43 @@ const IS_MOBILE = process.env.CHAOSD6_MOBILE === '1';
 // if) you want pushDimension() to return a clickable "explorer" link for a
 // third-party viewer. The local-bare /commit/<sha> view in ui-server.mjs is
 // unaffected either way.
-const RADICLE_PUSH_REMOTE   = (process.env.RADICLE_PUSH_REMOTE ?? '1') !== '0';
+const RADICLE_PUSH_REMOTE   = (ENV.RADICLE_PUSH_REMOTE ?? '1') !== '0';
 // Defaults point at the project's Firebase-hosted Radicle Explorer deployment
 // (static Svelte SPA at firebase/public/radicle, served from Hosting). The SPA
 // talks to the OCI seed below for data — a public read-only radicle-httpd that
 // anyone (phone, laptop, etc.) can reach without exposing the dev-PC. Local
 // dev with no OCI is still fine: set RADICLE_SEED=localhost to generate
 // loopback explorer URLs again.
-const RADICLE_SEED          = process.env.RADICLE_SEED          || '92-5-138-121.sslip.io';
-const RADICLE_EXPLORER_BASE = process.env.RADICLE_EXPLORER_BASE || 'https://dimensions-4e9ae.web.app';
+const RADICLE_SEED          = ENV.RADICLE_SEED          || '92-5-138-121.sslip.io';
+const RADICLE_EXPLORER_BASE = ENV.RADICLE_EXPLORER_BASE || 'https://dimensions-4e9ae.web.app';
 // Dev-PC → OCI gossip link. If both are set at boot we `rad node connect` to
 // the OCI seed so this peer's pushes gossip uphill (and incoming branches
 // gossip back down) over one outbound TCP from the dev PC. No inbound port
 // on the home network is required. Leave either unset to skip.
 // NID below is the chaosD6 OCI seed deployed at 92-5-138-121.sslip.io; override
 // via env for a different deployment.
-const OCI_SEED_NID  = process.env.OCI_SEED_NID  || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
-const OCI_SEED_ADDR = process.env.OCI_SEED_ADDR || (RADICLE_SEED && RADICLE_SEED !== 'localhost' ? `${RADICLE_SEED}:8776` : '');
+const OCI_SEED_NID  = ENV.OCI_SEED_NID  || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT';
+const OCI_SEED_ADDR = ENV.OCI_SEED_ADDR || (RADICLE_SEED && RADICLE_SEED !== 'localhost' ? `${RADICLE_SEED}:8776` : '');
 // Default: emit raw explorer URLs (shareable, work from any browser). Setting
 // RADICLE_ALIAS=chaosD6 instead routes the broadcast link through the local
 // UI server as http://127.0.0.1:<UI_PORT>/r/<alias>/commits/<sha>, which 302s
 // to the real explorer URL — pretty, but localhost-only. The /r endpoint
 // stays wired either way so manually-typed aliased URLs still redirect.
-const RADICLE_ALIAS         = process.env.RADICLE_ALIAS         ?? '';
-const UI_PORT_FOR_REDIRECT  = process.env.UI_PORT               || '7357';
-const RAD_BIN_DIR           = process.env.RAD_BIN_DIR           || path.join(os.homedir(), '.radicle', 'bin');
-const GIT_PATH_WITH_RAD     = `${RAD_BIN_DIR}${path.delimiter}${process.env.PATH || ''}`;
+const RADICLE_ALIAS         = ENV.RADICLE_ALIAS         ?? '';
+const UI_PORT_FOR_REDIRECT  = ENV.UI_PORT               || '7357';
+const RAD_BIN_DIR           = ENV.RAD_BIN_DIR           || path.join(os.homedir(), '.radicle', 'bin');
+const GIT_PATH_WITH_RAD     = `${RAD_BIN_DIR}${path.delimiter}${ENV.PATH || ''}`;
 
 // git-remote-rad signs pushes through ssh-agent. If SSH_AUTH_SOCK isn't in the
 // current process env (common when the peer is spawned by a long-lived
 // supervisor shell), probe known fallback paths so pushes still work.
 async function detectSshAuthSock() {
-  if (process.env.SSH_AUTH_SOCK) {
-    try { await fs.stat(process.env.SSH_AUTH_SOCK); return process.env.SSH_AUTH_SOCK; } catch {}
+  if (ENV.SSH_AUTH_SOCK) {
+    try { await fs.stat(ENV.SSH_AUTH_SOCK); return ENV.SSH_AUTH_SOCK; } catch {}
   }
   const candidates = [
     path.join(os.homedir(), '.ssh', 'agent.sock'),
-    process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'ssh-agent.socket') : null,
+    ENV.XDG_RUNTIME_DIR ? path.join(ENV.XDG_RUNTIME_DIR, 'ssh-agent.socket') : null,
   ].filter(Boolean);
   for (const c of candidates) {
     try { await fs.stat(c); return c; } catch {}
@@ -97,11 +100,19 @@ const SSH_AUTH_SOCK = await detectSshAuthSock();
 // the main chaosD6 code repo (`RADICLE_RID`). Prefix is the env-var namespace;
 // the second argument is a shared fallback so the dims env, if unconfigured,
 // transparently falls back to the code env (= current single-RID behaviour).
+const DEFAULT_DIMS_RID = 'z2xbfJfwT3kukR73m8LXmmuvchEwr';   // chaosD6-Dimensions
 async function buildEnv(prefix, fallback = null) {
   if (IS_MOBILE) return { enabled: false, reason: 'mobile peer — radicle disabled' };
   if (!RADICLE_PUSH_REMOTE) return { enabled: false, reason: 'disabled via RADICLE_PUSH_REMOTE=0' };
-  let rid = process.env[`${prefix}RID`] || '';
-  let pushUrl = process.env[`${prefix}PUSH_URL`] || '';
+  let rid = ENV[`${prefix}RID`] || '';
+  // Dims env: default to the chaosD6-Dimensions repo the phone lists (mobile-menu / MOBILE_DIMS_RID). Unset used to
+  // inherit the CODE repo, so desktop doors (Desktop-Micro …) never reached the phone's list (2026-11-19).
+  // RADICLE_DIMS_RID=code keeps the old single-repo behaviour. A `rad:` prefix is tolerated.
+  if (prefix === 'RADICLE_DIMS_') {
+    if (rid === 'code') rid = '';
+    else rid = (rid || DEFAULT_DIMS_RID).replace(/^rad:/, '');
+  }
+  let pushUrl = ENV[`${prefix}PUSH_URL`] || '';
   // For the code env (prefix "RADICLE_"), fall back to the project's own rad
   // remote. The dims env has no project-root remote to probe — if its vars are
   // unset we return a special `fallback` marker handled by the caller.
@@ -190,7 +201,7 @@ if (!radicleEnv.enabled) {
     (async () => {
       try {
         const radBin = path.join(RAD_BIN_DIR, 'rad');
-        const radEnv = { ...process.env, PATH: GIT_PATH_WITH_RAD };
+        const radEnv = { ...ENV, PATH: GIT_PATH_WITH_RAD };
         await pexec(radBin, ['node', 'connect', `${OCI_SEED_NID}@${OCI_SEED_ADDR}`], { windowsHide: true, env: radEnv, timeout: 5000 });
         console.log(`[radicle] connected to OCI seed ${OCI_SEED_NID.slice(0, 10)}… @ ${OCI_SEED_ADDR}`);
       } catch (e) {
@@ -203,10 +214,10 @@ if (!radicleEnv.enabled) {
   // ("ip.ip.ip.ip:8776" — your box's reachable rad node listen) is what makes
   // this peer qualify as a priority seed; without it the row still shows up
   // in the explorer but fetchSeeds({requireAddr:true}) skips it.
-  const bootAddr = process.env.RADICLE_PUBLIC_ADDR || '';
+  const bootAddr = ENV.RADICLE_PUBLIC_ADDR || '';
   publishSeedPresence({
     nid: radicleEnv.nid, rid: `rad:${radicleEnv.rid}`,
-    alias: process.env.PEER_LABEL || process.env.USER || radicleEnv.nid.slice(0, 10),
+    alias: ENV.PEER_LABEL || ENV.USER || radicleEnv.nid.slice(0, 10),
     radicleAddr: bootAddr,
   }).then(r => {
     if (r?.ok)      console.log(`[radicle] presence registered${bootAddr ? ` as ${bootAddr}` : ' (no public addr — set RADICLE_PUBLIC_ADDR to become a priority seed)'}`);
@@ -221,7 +232,7 @@ if (!radicleEnv.enabled) {
 // checkout* — which is how ~/repo_radicle/chaosD6 got checked out onto
 // ActiveDimensions/* branches and lost its working tree. With the ceiling set
 // discovery stops at RADICLE_WORK and the call fails loudly instead.
-const FENCED_ENV = { ...process.env, GIT_CEILING_DIRECTORIES: RADICLE_WORK };
+const FENCED_ENV = { ...ENV, GIT_CEILING_DIRECTORIES: RADICLE_WORK };
 async function git(args, cwd) {
   const { stdout } = await pexec('git', args, { cwd, windowsHide: true, env: FENCED_ENV });
   return stdout.trim();
@@ -363,12 +374,122 @@ async function resetBranchToBare(dir, branch) {
   }
 }
 
+// The one place the dim branch name is built — desktop work-tree push, mobile
+// bridge publish and fetchDimension all agree on it.
+export const dimensionBranch = dimensionName => `ActiveDimensions/${dimensionName}`;
+
+// A dimension name has to be ONE valid git ref component (it becomes
+// refs/heads/ActiveDimensions/<Name> and the ActiveDimensions/<Name>/ folder).
+// Names come from free text in the launcher (ui-server trims, nothing more), so
+// the mobile path checks them against git-check-ref-format before handing them
+// to the node. (The desktop path is left as it was: git itself rejects bad refs.)
+export function isValidDimensionName(name) {
+  if (typeof name !== 'string' || !name || name.length > 200) return false;
+  if (/[\x00-\x20\x7f~^:?*[\\/]/.test(name)) return false;    // control chars, space, git specials, slashes
+  if (name.includes('..') || name.includes('@{') || name === '@') return false;
+  if (name.startsWith('.') || name.endsWith('.') || name.endsWith('.lock')) return false;
+  return true;
+}
+
+// ---- Mobile publish through the in-app Radicle node (phone bridge) ----
+// CHAOSD6_RADICLE_BRIDGE = path of bridge.json { port, token, nid, features }
+// written by the node while it runs. A bridge without "publish" in `features`
+// (older node) means "not supported" — the mobile peer then stays silent.
+const MOBILE_DIMS_RID = (() => {
+  const r = ENV.RADICLE_DIMS_RID || 'rad:z2xbfJfwT3kukR73m8LXmmuvchEwr';
+  return r.startsWith('rad:') ? r : `rad:${r}`;
+})();
+const BRIDGE_PUBLISH_TIMEOUT_MS = Number(ENV.RADICLE_BRIDGE_PUBLISH_TIMEOUT_MS || 60000);
+const BRIDGE_MAX_BODY = 8 * 1024 * 1024;
+
+export function readPublishBridge(file = ENV.CHAOSD6_RADICLE_BRIDGE || '') {
+  if (!file) return null;
+  let b;
+  try { b = JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch { return null; }
+  if (!b || !b.port || !b.token) return null;
+  if (!Array.isArray(b.features) || !b.features.includes('publish')) return null;
+  return b;
+}
+
+// Mobile: the dims publisher when this phone can publish, else null. Re-read on
+// every call — the node may come up (or go away) after the peer started.
+export function mobileDimsPublisher() {
+  if (!IS_MOBILE) return null;
+  const bridge = readPublishBridge();
+  return bridge ? { rid: MOBILE_DIMS_RID, nid: bridge.nid || null, bridge } : null;
+}
+
+// What a Door advertises as radicle.repo / radicle.namespace. Desktop: exactly
+// what peer.mjs computed from dimsEnv before. Mobile: the dims RID + the
+// node's NID when the bridge can publish, else the old local-bare/null.
+export function dimsIdentity() {
+  if (IS_MOBILE) {
+    const p = mobileDimsPublisher();
+    return p ? { repo: p.rid, namespace: p.nid } : { repo: 'rad:local-bare', namespace: null };
+  }
+  return { repo: dimsEnv.enabled ? `rad:${dimsEnv.rid}` : 'rad:local-bare', namespace: dimsEnv.enabled ? dimsEnv.nid : null };
+}
+
+// Repo-relative path under ActiveDimensions/<Name>/: no absolute paths, no
+// backslashes, no empty / "." / ".." segments.
+function validDimPath(rel, dimensionName) {
+  if (typeof rel !== 'string' || !rel.startsWith(`${dimensionBranch(dimensionName)}/`)) return false;
+  if (rel.includes('\\') || /[\x00-\x1f\x7f]/.test(rel)) return false;
+  return rel.split('/').every(s => s && s !== '.' && s !== '..');
+}
+
+async function pushDimensionViaBridge(peerId, dimensionName, filesByRelPath, removeRelPaths, publisher) {
+  if (!isValidDimensionName(dimensionName)) return { pushed: false, reason: `invalid-dimension-name: ${JSON.stringify(dimensionName)}` };
+  const branch = dimensionBranch(dimensionName);
+  const files = {};
+  for (const [rel, content] of Object.entries(filesByRelPath || {})) {
+    if (!validDimPath(rel, dimensionName)) return { pushed: false, reason: `invalid-path: ${rel}` };
+    files[rel] = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
+  }
+  const remove = [];
+  for (const rel of removeRelPaths || []) {
+    if (!validDimPath(rel, dimensionName)) return { pushed: false, reason: `invalid-path: ${rel}` };
+    remove.push(rel);
+  }
+  const stamp = new Date();
+  const body = JSON.stringify({
+    rid: publisher.rid, ref: `refs/heads/${branch}`, files, remove, prune_prefix: 'ActiveDimensions/',
+    name: peerId, email: `${peerId}@chaosd6.local`, timestamp: Math.floor(stamp.getTime() / 1000),
+    message: `[${peerId}] push ${dimensionName} @ ${stamp.toISOString()}`, seed: OCI_SEED_NID,
+  });
+  if (Buffer.byteLength(body) > BRIDGE_MAX_BODY) return { pushed: false, reason: `bridge-body-too-large (${Buffer.byteLength(body)} bytes)` };
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), BRIDGE_PUBLISH_TIMEOUT_MS);
+  let j;
+  try {
+    const r = await fetch(`http://127.0.0.1:${publisher.bridge.port}/publish`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-bridge-token': publisher.bridge.token },
+      body, signal: ctl.signal,
+    });
+    j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+  } catch (e) {
+    return { pushed: false, reason: `bridge-publish-failed: ${e.name === 'AbortError' ? 'timeout' : e.message}` };
+  } finally { clearTimeout(t); }
+  if (!j || !j.ok) return { pushed: false, reason: `bridge-publish-failed: ${(j && j.error) || 'unknown error'}` };
+  if (j.unchanged) return { pushed: false, reason: 'no-changes', commit: j.oid || null };
+  if (!j.oid) return { pushed: false, reason: 'bridge-publish-failed: no oid in reply' };
+  const explorerBase = RADICLE_EXPLORER_BASE.replace(/\/+$/, '');
+  const hasExplorer = !!(explorerBase && RADICLE_SEED);
+  const explorerUrl = hasExplorer ? `${explorerBase}/nodes/${RADICLE_SEED}/${publisher.rid}/commits/${j.oid}` : null;
+  const treeUrl = hasExplorer ? `${explorerBase}/nodes/${RADICLE_SEED}/${publisher.rid}/tree/${j.oid}/${branch}` : null;
+  return { pushed: true, commit: j.oid, branch, remote: { published: true, info: `bridge → ${publisher.rid} ns ${publisher.nid || '?'}` }, explorerUrl, treeUrl };
+}
+
 export async function pushDimension(peerId, dimensionName, filesByRelPath, removeRelPaths = []) {
-  // Mobile peers never push — desktop peer in the swarm owns radicle writes.
-  // Returning the same shape as "no-changes" keeps the caller's branch tidy.
-  if (IS_MOBILE) return { pushed: false, reason: 'mobile-peer-no-radicle' };
+  // Mobile peers have no git/rad: they publish through the in-app node's
+  // loopback bridge when it supports it, and stay silent otherwise.
+  if (IS_MOBILE) {
+    const publisher = mobileDimsPublisher();
+    if (!publisher) return { pushed: false, reason: 'mobile-peer-no-radicle' };
+    return pushDimensionViaBridge(peerId, dimensionName, filesByRelPath, removeRelPaths, publisher);
+  }
   const dir = await ensureWorkTree(peerId);
-  const branch = `ActiveDimensions/${dimensionName}`;
+  const branch = dimensionBranch(dimensionName);
   // Races can happen on BOTH legs: the local bare (sibling peer in this clone)
   // and the rad remote (sibling peer wrote through our shared NID namespace
   // first). Each peer's content is independent — a door file keyed by
@@ -436,7 +557,7 @@ export async function pushDimension(peerId, dimensionName, filesByRelPath, remov
     const doorPath = Object.keys(filesByRelPath).find(k => /\/doors\/[^/]+\.json$/.test(k));
     const doorDoc  = doorPath ? (typeof filesByRelPath[doorPath] === 'string' ? safeParse(filesByRelPath[doorPath]) : filesByRelPath[doorPath]) : null;
     const subject  = `[${peerId}] push ${dimensionName}`;
-    const addr = process.env.RADICLE_PUBLIC_ADDR || '';
+    const addr = ENV.RADICLE_PUBLIC_ADDR || '';
     Promise.all([
       publishSeedPresence({ nid: dimsEnv.nid, rid: `rad:${dimsEnv.rid}`, alias: peerId, radicleAddr: addr }),
       publishDimensionPush({ dimensionName, nid: dimsEnv.nid, rid: `rad:${dimsEnv.rid}`, alias: peerId, doorDoc, commit: head, subject, branch }),
@@ -449,7 +570,7 @@ function safeParse(s) { try { return JSON.parse(s); } catch { return null; } }
 
 export async function fetchDimension(peerId, dimensionName) {
   const dir = await ensureWorkTree(peerId);
-  const branch = `ActiveDimensions/${dimensionName}`;
+  const branch = dimensionBranch(dimensionName);
   try {
     await git(['fetch', 'radicle', branch], dir);
     await git(['checkout', branch], dir);
@@ -464,11 +585,11 @@ export async function fetchDimension(peerId, dimensionName) {
 // Where this node's Radicle storage keeps the repo: every namespace the seeds
 // replicate to us lives there as refs/namespaces/<NID>/refs/heads/...
 async function radStorageDir() {
-  const radEnv = { ...process.env, PATH: GIT_PATH_WITH_RAD };
+  const radEnv = { ...ENV, PATH: GIT_PATH_WITH_RAD };
   const radBin = path.join(RAD_BIN_DIR, 'rad');
-  let home = process.env.RAD_HOME || '';
+  let home = ENV.RAD_HOME || '';
   if (!home) { try { home = (await pexec(radBin, ['path'], { windowsHide: true, env: radEnv })).stdout.trim(); } catch {} }
-  if (!home) home = path.join(process.env.HOME || '', '.radicle');
+  if (!home) home = path.join(ENV.HOME || '', '.radicle');
   // The caller walks ActiveDimensions/* namespaces — that's dim-branch data,
   // which lives in the dims repo's storage dir (same as code when inherited).
   return path.join(home, 'storage', dimsEnv.rid);
@@ -483,7 +604,7 @@ async function radStorageDir() {
 // `syncFromSeedsCached` serves whatever storage already has.
 export async function syncFromSeeds(timeoutSec = 10) {
   if (!dimsEnv.enabled) return false;
-  const radEnv = { ...process.env, PATH: GIT_PATH_WITH_RAD };
+  const radEnv = { ...ENV, PATH: GIT_PATH_WITH_RAD };
   const radBin = path.join(RAD_BIN_DIR, 'rad');
   const outerMs = Math.max(45_000, (timeoutSec * 4 + 10) * 1000);
   // Try the Firebase registry's priority seeds first: `rad node connect` adds
@@ -504,7 +625,10 @@ export async function syncFromSeeds(timeoutSec = 10) {
     }
     if (!seeds.length) console.log(`[radicle] no priority seeds registered yet in dimensions-4e9ae — publish from any live peer to populate`);
   } catch { /* local-seeds disabled or offline */ }
-  try { await pexec(radBin, ['sync', '--fetch', '--timeout', `${timeoutSec}sec`, `rad:${dimsEnv.rid}`], { cwd: PROJECT_ROOT, windowsHide: true, env: radEnv, timeout: outerMs }); return true; }
+  // Privacy (2026-11-18): without --seed, rad picks seeds from the routing table — public seeds that once fetched
+  // the repo — and dials them even with peers.type=static. Fetch from our own seed(s) only (RAD_SYNC_SEEDS, comma list).
+  const seedArgs = (ENV.RAD_SYNC_SEEDS || 'z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT').split(',').map(s => s.trim()).filter(Boolean).flatMap(s => ['--seed', s]);
+  try { await pexec(radBin, ['sync', '--fetch', ...seedArgs, '--timeout', `${timeoutSec}sec`, `rad:${dimsEnv.rid}`], { cwd: PROJECT_ROOT, windowsHide: true, env: radEnv, timeout: outerMs }); return true; }
   catch (e) {
     const msg = (e.stderr || e.message || '').toString().split('\n')[0].slice(0, 160);
     const killed = /ETIMEDOUT|SIGTERM|SIGKILL|killed/i.test(String(e.signal || e.code || msg));
@@ -590,6 +714,75 @@ export async function listPublishedDimensions({ sync = true } = {}) {
   const out = [...byName.values()];
   for (const d of out) d.doors.sort((a, b) => Date.parse(b.pushed_at || 0) - Date.parse(a.pushed_at || 0));
   out.sort((a, b) => Date.parse(b.doors[0]?.pushed_at || b.legacy_doors[0]?.last_push?.at || 0) - Date.parse(a.doors[0]?.pushed_at || a.legacy_doors[0]?.last_push?.at || 0));
+  return out;
+}
+
+// ---- Local copies of dimension branches (launcher "✕ delete old dimension", user ruling 2026-11-15) ----
+// Only the local bare (game/radicle.git) and the per-peer work trees are touched — never the Radicle
+// storage (~/.radicle/storage: signed refs, re-fetched from the seeds anyway), never a push, never `rad`.
+
+// Map<dimensionName, { sha, at }> of the local bare's ActiveDimensions/* branches (empty without a bare).
+export async function localDimensionBranches() {
+  const out = new Map();
+  if (IS_MOBILE) return out;
+  try {
+    const { stdout } = await pexec('git', ['--git-dir', RADICLE_BARE, 'for-each-ref', '--format=%(refname) %(objectname) %(committerdate:iso-strict)', 'refs/heads/ActiveDimensions/*'], { windowsHide: true, env: FENCED_ENV, timeout: 10_000 });
+    for (const line of stdout.split('\n').filter(Boolean)) {
+      const [ref, sha, at] = line.split(' ');
+      const name = ref.slice('refs/heads/ActiveDimensions/'.length);
+      if (name) out.set(name, { sha, at: at || null });
+    }
+  } catch { /* no bare yet */ }
+  return out;
+}
+
+// Bytes of the objects only this branch reaches in the local bare (what deleting it would free on the next gc).
+// Cached by tip sha: ~0.3 s per branch the first time.
+const _branchBytes = new Map();
+export async function localBranchBytes(dimensionName, sha) {
+  if (IS_MOBILE || !sha) return 0;
+  const key = `${dimensionName}@${sha}`;
+  if (_branchBytes.has(key)) return _branchBytes.get(key);
+  const ref = `refs/heads/${dimensionBranch(dimensionName)}`;
+  let n = 0;
+  try {
+    const { stdout } = await pexec('git', ['--git-dir', RADICLE_BARE, 'rev-list', '--disk-usage', '--objects', ref, '--not', `--exclude=${ref}`, '--all'], { windowsHide: true, env: FENCED_ENV, timeout: 15_000 });
+    n = Number(stdout.trim()) || 0;
+  } catch { n = 0; }
+  _branchBytes.set(key, n);
+  return n;
+}
+
+// Drop ActiveDimensions/<Name> from the local bare and from every per-peer work tree (its local branch unless
+// checked out there, and the radicle/ + rad/ remote-tracking refs). Returns what went, for the report.
+export async function forgetLocalDimension(dimensionName) {
+  if (IS_MOBILE || !isValidDimensionName(dimensionName)) return { bare: false, work_trees: 0, skipped: [] };
+  const branch = dimensionBranch(dimensionName);
+  const out = { bare: false, work_trees: 0, skipped: [] };
+  const gitIn = (args) => pexec('git', args, { windowsHide: true, env: FENCED_ENV, timeout: 10_000 });
+  try {
+    await gitIn(['--git-dir', RADICLE_BARE, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+    await gitIn(['--git-dir', RADICLE_BARE, 'update-ref', '-d', `refs/heads/${branch}`]);
+    out.bare = true;
+  } catch { /* not in the bare */ }
+  let dirs = [];
+  try { dirs = (await fs.readdir(RADICLE_WORK, { withFileTypes: true })).filter(d => d.isDirectory()).map(d => path.join(RADICLE_WORK, d.name)); } catch {}
+  for (const dir of dirs) {
+    if (!(await isValidWorkTree(dir))) continue;
+    let touched = false;
+    for (const ref of [`refs/remotes/radicle/${branch}`, `refs/remotes/rad/${branch}`]) {
+      try { await gitIn(['-C', dir, 'rev-parse', '--verify', '--quiet', ref]); await gitIn(['-C', dir, 'update-ref', '-d', ref]); touched = true; } catch {}
+    }
+    try {
+      await gitIn(['-C', dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+      let head = '';
+      try { head = (await gitIn(['-C', dir, 'symbolic-ref', '-q', 'HEAD'])).stdout.trim(); } catch {}
+      if (head === `refs/heads/${branch}`) out.skipped.push(path.basename(dir));   // checked out: a peer may be using it
+      else { await gitIn(['-C', dir, 'update-ref', '-d', `refs/heads/${branch}`]); touched = true; }
+    } catch {}
+    if (touched) out.work_trees++;
+  }
+  for (const k of [..._branchBytes.keys()]) if (k.startsWith(`${dimensionName}@`)) _branchBytes.delete(k);
   return out;
 }
 

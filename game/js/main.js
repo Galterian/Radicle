@@ -2,18 +2,32 @@
 // the state the peer gossips. All simulation (libp2p mesh, Gun graph,
 // hashgraph envelopes, resolver, radicle lottery) runs in the peer processes.
 
-import { createRenderer } from './renderer.js';
+import { createRenderer, setSkillUi as setRendererSkillUi, tokenSpritePath } from './renderer.js';
 import { hexDistance as hexDistanceQR, stepToward, findPath } from './hex.js';
-import { createKnownMap, initialBlock, HERO_SIGHT_RADIUS, ALLY_SIGHT_RADIUS, DEFAULT_REVEAL_RADIUS } from './map.js';
-import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged } from './sprites.js';
-import { featureAt, isLabyrinthWallAt, onFeaturesChanged } from './features.js';
+import { hexLine } from './siege.js';   // tower stones hop hex by hex (2026-12-09)
+import { createKnownMap, initialBlock, HERO_SIGHT_RADIUS, ALLY_SIGHT_RADIUS, DEFAULT_REVEAL_RADIUS, featureAt as worldItemAt } from './map.js';   // worldItemAt: the seed's bonus items (Shrine, Crystal …), NOT features.js featureAt (buildings / walls)
+import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged, lookUsable } from './sprites.js';
+import { wbc3RefRace } from './wbc3.js';
+import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, setPlacedBuildings } from './features.js';
+import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE, setTowerClock, villageTowerStatus, towerOverlay, TOWER_RESPAWN_TURNS } from './villages.js';
+import { denAt, denCardText, setDenClock, denFortress, denState } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
+import { ledgerUnits } from './world-ledger.js';
+import { buildingWalls, wallEditsFromUnits } from './building-walls.js';   // building walls: dimension state (2026-12-01)
+// Buildings created during play (Animator copy / Priest Shrine, 2026-11-14): everyone's world_edits_json
+// `made:q,r` → the features.js overlay (renderer + object cards repaint through onFeaturesChanged).
+// World edits are dimension state (js/world-ledger.js, 2026-11-18): an author who left still counts via the others' ledgers.
+const syncPlacedBuildings = () => { try { setPlacedBuildings(towerOverlay(state.map?.seed, placedBuildingsFrom(ledgerUnits(state.entities || [])), allWorldEdits(), state.turn)); } catch (e) { console.warn('[placed buildings]', e); } };
+import { wallTargetAt } from './wall-rules.js';   // 2026-12-14: any wall, 60 Matter stat buy
+import { FORTRESS, fortressBonusDice, setBuildingSkills, fortressRespawned } from './building-bonus.js';
 import { buildingBonusAt, bonusText, clearBuildingBonusMemo, fortressAt, dungeonAt, dungeonExplored, DUNGEON_REARM_TURNS, schoolAt, LEARN_REARM_TURNS } from './building-bonus.js';
 import { onBigFeaturesChanged } from './bigfeature.js';
 // Bonus lookups made before a catalogue landed are stale.
 onFeaturesChanged(clearBuildingBonusMemo); onBigFeaturesChanged(clearBuildingBonusMemo);
 import { scatterAt } from './scatter.js';
 import { ACTION_HELP, KIND_DESC, abbreviate } from './rules_text.js';
-import { makeSkillIcon, fillSkillCardStack, permStats, elemGlyphsOf } from './skill_card.js';
+import { makeSkillIcon, fillSkillCardStack, permStats, elemGlyphsOf, skillInfo, setSkillUi as setCardSkillUi } from './skill_card.js';
+import { effectSourceBadge, sourceEpoch, setEffectSource, refText, refId, sourceMark, customMark, DEV_FIXTURE, votedLow } from './effect_source.js';
+import { pvInit, pvSeen, pvOnMessage } from './proposal_vote_ui.js';   // PV: proposal votes on foreign (player-branch) cards
 
 // Large multi-hex landmarks live in bigfeature.js, which another workstream is
 // still landing. Pull it in defensively: when the module (or its export) is
@@ -25,6 +39,7 @@ import('./bigfeature.js').then(m => { if (typeof m?.bigFeatureAt === 'function')
 // assets/features/feature_table.json). featureAt() does not pass it through,
 // so read the table once more here and key it by entry id; until the catalog
 // carries descriptions KIND_DESC supplies a generic line per kind.
+loadVillageCatalog();   // named villages (chaosD6-GameModels): js/villages.js — features.js repaints when it lands
 const featureDescById = new Map();
 for (const url of ['/assets/features/feature_table.json', '/assets/terrain_bigfeatures/bigfeature_table.json', '/assets/terrain_scatter/scatter_table.json']) {
   fetch(url).then(r => r.ok ? r.json() : null).then(j => {
@@ -189,7 +204,9 @@ const sounds = createSoundBank();
 try { sounds.set(localStorage.getItem('chaosd6.muted') === '1'); } catch { /* no storage */ }
 let rendererRef = null;   // set in wireInput(); the ws handler needs it for attack triggers
 // A profile character (user ruling 2026-11-13) shows the unit it picked: resources_id names that unit.
-const sourceIdOf = (p) => p?.resources_id || p?.source_id || p?.sourceId || p?.character_id || p?.creature_id || null;
+// A WBC3 look pick (resources_id 'wbc3:<Race>/<Unit>', user 2026-12-01) counts once the catalog knows it and its sheet
+// loads; unknown / offline → the default look (the base character's unit).
+const sourceIdOf = (p) => (lookUsable(p?.resources_id) ? p.resources_id : null) || p?.source_id || p?.sourceId || p?.character_id || p?.creature_id || null;
 const resOf = (p) => resourcesFor(sourceIdOf(p));
 
 // Direct DOM poke rather than importing from launcher.js — launcher.js is the
@@ -248,7 +265,10 @@ const state = {
   queuedPhylactery: null, // { peer_id, perm } — the enemy permanent the Phylactery shatters this action
   channels: [],       // the peer's channels (Harm…, and what Blessing holds)
   sensedTraps: [],    // Super Sense: traps on the tiles around me
+  charges: {},        // phase E: my Smith charges per category { id, kind, name, n, max, broken, pic, text, drawback }
+  villageTraps: [],   // phase D (2026-11-29): village traps I may see (peer villageTrapsForUI: kind village | found | laying)
   blessMode: false,   // Blessing clicked: the next effect card replaces what it holds
+  retrapMode: false,  // Traps Mastery clicked (2026-12-07): the next effect card becomes its trap
   phylacteryMode: false, // Possess clicked: the next enemy perm pill is the one to shatter
   bonusPlans: [],     // plans committed so far this action, as sent: { slots, skills, effect, target }
   bonus: { max: 0, balefire: 0, plans: [] },   // the peer's echo: allowance and plans with card_ids
@@ -302,38 +322,143 @@ function blockedTilesExcluding(myPeerId) {
   return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || !!fortressAt(seed, q, r, broken);
 }
 // Fortress buildings broken by someone (every peer's world_edits_json `bld:q,r` gone) — a Set of ids.
+setDenClock(() => (Number.isInteger(state.turn) ? state.turn : null));
+setTowerClock(() => (Number.isInteger(state.turn) ? state.turn : null));   // a fallen village tower rises again (js/villages.js)   // a broken den lairs again 200 turns later (js/dens.js)
 let _brokenKey = null, _broken = new Set();
 function brokenBuildings() {
-  const key = state.entities.map(p => p.world_edits_json || '').join('|');
+  const key = `${state.turn ?? ''}#` + state.entities.map(p => p.world_edits_json || '').join('|');   // (a fortress stands again 200 turns after its break)
   if (key === _brokenKey) return _broken;
-  _brokenKey = key; _broken = new Set();
-  for (const p of state.entities) { let list = []; try { list = JSON.parse(p.world_edits_json || '[]'); } catch {} for (const e of list) if (e.gone && String(e.id).startsWith('bld:')) _broken.add(e.id); }
+  _brokenKey = key;
+  const all = [];
+  for (const p of state.entities) { try { all.push(...JSON.parse(p.world_edits_json || '[]')); } catch {} }
+  const back = (k, e) => { const [q, r] = k.split(',').map(Number); return fortressRespawned(state.map?.seed, q, r, e, state.turn); };
+  _broken = new Set([...brokenHexes(all, back)].map(k => `bld:${k}`));   // a village building the mason mended stands again (2026-11-25)
   return _broken;
 }
-// Dungeon edits (`dng:q,r` { explored: turn }) from everyone's world edits — latest per dungeon.
+// How damaged the buildings are (user 2026-12-08: "damaged buildings should burn depending on the damage"): a Map
+// `bld:q,r` → the largest share of its value any unit has banked against it (fortress_bank_json), `twr:q,r` → a village
+// tower's lost HP / TOWER_HP. The renderer sets it on fire by that share.
+let _dmgKey = null, _dmg = new Map();
+function buildingDamage() {
+  const key = `${state.turn ?? ''}#` + state.entities.map(p => `${p.fortress_bank_json || ''}|${p.world_edits_json || ''}`).join('#');   // (a tower rises again with the turn)
+  if (key === _dmgKey) return _dmg;
+  _dmgKey = key;
+  const m = new Map(), all = allWorldEdits();
+  for (const p of state.entities) {
+    let bk = null; try { bk = JSON.parse(p.fortress_bank_json || 'null'); } catch {}
+    if (bk?.id && bk.value > 0) m.set(bk.id, Math.max(m.get(bk.id) || 0, Math.min(1, (bk.bank || 0) / bk.value)));
+  }
+  const towers = new Set();
+  for (const e of all) { const t = /^vtwr:(-?\d+),(-?\d+)#/.exec(e?.id || ''); if (t) towers.add(`${t[1]},${t[2]}`); }
+  for (const k of towers) { const [q, r] = k.split(',').map(Number), lost = TOWER_HP - towerHp(all, q, r); if (lost > 0) m.set(`twr:${k}`, Math.min(1, lost / TOWER_HP)); }
+  for (const [k, d] of _dmgTest || []) m.set(k, d);
+  _dmg = m;
+  return m;
+}
+// test hook: window.__chaosDamageTest({ 'bld:q,r': 0.6, 'twr:q,r': 1 }) shows those shares on top (null clears)
+let _dmgTest = null;
+if (typeof window !== 'undefined') window.__chaosDamageTest = (o) => { _dmgTest = o ? Object.entries(o) : null; _dmgKey = null; return _dmgTest?.length || 0; };
+// Every peer's world edits, one per id (the latest `at`) — the den / tower cards (R5 / R8) read them.
+let _allEdKey = null, _allEd = [];
+function allWorldEdits() {
+  const key = state.entities.map(p => p.world_edits_json || '').join('|');
+  if (key === _allEdKey) return _allEd;
+  _allEdKey = key;
+  const m = new Map();
+  for (const p of state.entities) { let list = []; try { list = JSON.parse(p.world_edits_json || '[]'); } catch {} for (const e of list) if (e && typeof e.id === 'string' && !(m.has(e.id) && (m.get(e.id).at ?? 0) > (e.at ?? 0))) m.set(e.id, e); }
+  _allEd = [...m.values()];
+  return _allEd;
+}
+// Dungeon edits (`dng:q,r` { explored: turn }) from everyone's world edits — latest per dungeon.)
 function dungeonEdits() {
   const out = new Map();
   for (const p of state.entities) { let list = []; try { list = JSON.parse(p.world_edits_json || '[]'); } catch {} for (const e of list) if (/^(dng|lrn):/.test(String(e.id)) && Number.isInteger(e.explored) && !(out.get(e.id)?.explored >= e.explored)) out.set(e.id, e); }
   return out;
 }
 const dungeonIsExplored = (id) => dungeonExplored(dungeonEdits().get(id), state.turn ?? 0, id.startsWith('lrn:') ? LEARN_REARM_TURNS : undefined);
-// Obstacles (Creation walls, building walls) from everyone's snapshot.
+// Obstacles (Creation walls) from everyone's snapshot, and the building walls (2026-12-01: world edits — the
+// dimension's ledger, so they stand after their raiser left; js/building-walls.js).
+let _bwallsMemo = { key: null, list: [] };
+function dimWalls() {
+  const ents = state.entities || [];
+  const key = ents.map(p => `${p.peer_id}:${(p.world_edits_json || '').length}:${(p.world_ledger_json || '').length}`).join('|');
+  if (key !== _bwallsMemo.key) {
+    let list = [];
+    try { list = buildingWalls(wallEditsFromUnits(ledgerUnits(ents))).map(o => ({ ...o, alliance: ents.find(e => e.peer_id === o.owner)?.alliance || o.side })); } catch (e) { console.warn('[building walls]', e); }
+    _bwallsMemo = { key, list };
+  }
+  return _bwallsMemo.list;
+}
 function allObstacles() {
   const out = [];
   for (const p of state.entities) { try { for (const o of JSON.parse(p.obstacles_json || '[]')) out.push({ ...o, owner: p.peer_id, alliance: p.alliance }); } catch {} }
+  out.push(...dimWalls());
   return out;
 }
 // The stat a building adds to a unit standing on it (0 elsewhere).
+// Rule 12 stat tokens on a unit's stat (Artifice, Mutate, a broken Fortress — user ruling 2026-11-14: the fortress
+// bonus is such a token), from its snapshot stat_tokens_json.
+function statTokenSumOf(e, key) {
+  try { return JSON.parse(e?.stat_tokens_json || '[]').filter(t => t.stat === key).reduce((a, t) => a + (Number(t.value) || 0), 0); } catch { return 0; }
+}
 function buildingStatOf(e, key) {
   if (!Number.isInteger(e?.tile_q) || !state.map?.seed) return 0;
   return buildingBonusAt(state.map.seed, e.tile_q, e.tile_r)?.bonus?.stat?.[key] || 0;
+}
+// Effect result toasts (user request 2026-11-17): the peer's resolver lists, per action, every enemy penalty
+// that landed ('<effect> success') or missed ('<effect> failed' — roll failed / nobody in reach / Disable /
+// Blessing ∀ / resisted). Each floats over its unit as the effect's icon + text and fades (renderer
+// effectToasts); de-duplicated by key. Desktop and phone (same canvas); the phone also gets a toast line for me.
+function onEffectResults(m) {
+  state._fxResultKeys ||= new Set();
+  state.ui.effectToasts ||= [];
+  const start = performance.now() + (m.bonus_rounds || 0) * 1400 + 900;
+  let k = 0;
+  for (const it of m.items || []) {
+    if (!it?.key || state._fxResultKeys.has(it.key)) continue;
+    state._fxResultKeys.add(it.key);
+    const e = state.entities.find(x => x.peer_id === it.on);
+    if (e && hiddenFromMe(e)) continue;
+    const q = Number.isInteger(it.q) ? it.q : e?.tile_q, r = Number.isInteger(it.r) ? it.r : e?.tile_r;
+    const text = `${it.name} ${it.ok ? 'success' : 'failed'}`;
+    logUI(`  ${it.ok ? '✔' : '✖'} ${text} on ${e?.name || peerShort(it.on)}${it.why ? ` (${it.why})` : ''}`, it.ok ? 'phase' : 'damage', { peerId: it.on });
+    if (IS_MOBILE_UI && (it.on === state.myPeerId || it.by === state.myPeerId)) mobileToast(`${it.ok ? '✔' : '✖'} ${text}${it.why ? ` — ${it.why}` : ''}`, it.ok ? 'heal' : 'hurt');
+    if (!Number.isInteger(q) || !Number.isInteger(r)) continue;
+    state.ui.effectToasts.push({ effect_id: it.effect_id, text, why: it.why || '', ok: !!it.ok, q, r, dy: (k++ % 3) * 16, startAt: start, duration: 3200 });
+  }
+  if (state._fxResultKeys.size > 500) state._fxResultKeys = new Set([...state._fxResultKeys].slice(-150));
+  rendererRef?.render?.();
+}
+// A short line that rises over my hero and fades (renderer effectToasts; `glyph` instead of ✔ / ✖); the full text
+// goes to the log, and the phone also shows it as a toast.
+function floatOverMe(text, ok, glyph = '', full = '') {
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  logUI(`${glyph ? `${glyph} ` : ''}${full || text}`, 'phase');
+  if (IS_MOBILE_UI) mobileToast(`${glyph ? `${glyph} ` : ''}${text}`, ok ? 'heal' : 'hurt');
+  if (!me || !Number.isInteger(me.tile_q)) return;
+  (state.ui.effectToasts ||= []).push({ effect_id: null, text, glyph, ok, q: me.tile_q, r: me.tile_r, dy: 0, startAt: performance.now(), duration: 3600 });
+  rendererRef?.render?.();
+}
+// Bonus TILE tokens under a unit (Fossilization's Earth / Vitality token, Ice Blast, Artifice on a tile, world
+// features …): the resolver's statOf adds them to the stat of their element while the unit stands there.
+function tileBonusTokensAt(q, r) {
+  const out = [];
+  for (const p of state.entities) { try { for (const t of JSON.parse(p.tile_tokens_json || '[]')) if (t.q === q && t.r === r) out.push(t); } catch {} }
+  try { for (const t of worldFeatures()) if (t.q === q && t.r === r) out.push(t); } catch {}
+  return out.filter(t => t.kind === 'bonus' || (!t.kind && t.world));
+}
+function tileStatOf(e, key) {
+  if (!Number.isInteger(e?.tile_q)) return 0;
+  return tileBonusTokensAt(e.tile_q, e.tile_r).filter(t => ELEM_STAT[t.elem] === key).reduce((a, t) => a + (Number(t.value) || 0), 0);
 }
 
 // Cancel an in-progress multi-round journey. Called from any manual action the
 // user takes that doesn't fit the "keep walking to the destination" story
 // (slot pick, Space commit of something else, left-click a different tile).
+const JOURNEY_MAX_BLOCKS = 4;   // lost steps in a row before a journey gives up (each planning re-routes around the blocker)
 function cancelPathJourney(reason) {
   state.ui.chasePeerId = null;
+  state.ui.journeyBlocks = 0;
   if (!state.ui.destinationTile && !state.ui.pathPlan) return;
   state.ui.destinationTile = null;
   state.ui.pathPlan = null;
@@ -348,8 +473,14 @@ function cancelPathJourney(reason) {
 // Chase (mobile double tap on an enemy): every planning phase re-aims at the enemy's CURRENT tile.
 // Adjacent → Attack it (no Attack card: Move, else Empty Move, into it); farther → one EM step along the
 // route (a Move the player picked is kept). Ends when the enemy dies / vanishes or another gesture is made.
+// Possess (user ruling 2026-11-17): while I play a possessed creature, moves / chases / journeys start from IT
+// (my action and target drive it; my hero holds) — the unit the map gestures steer.
+function driverId() {
+  const p = state.possessing && state.entities.find(e => e.peer_id === state.possessing && (e.life ?? 0) > 0);
+  return p ? p.peer_id : state.myPeerId;
+}
 function chaseStep(foe, auto) {
-  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const me = state.entities.find(p => p.peer_id === driverId());
   if (!me || !Number.isInteger(me.tile_q) || !foe || !Number.isInteger(foe.tile_q)) return false;
   const foeTile = { q: foe.tile_q, r: foe.tile_r };
   const usable = code => state.hand.findIndex(c => c && c.code === code && !state.willDiscard.has(c.card_id));
@@ -358,7 +489,15 @@ function chaseStep(foe, auto) {
   let label;
   state.ui.chasePeerId = foe.peer_id;
   state.ui.destinationTile = foeTile;
-  if (hexDistance(me, foe) <= 1) {
+  // SKR-12 Ranged Weapon (+1 range, ruling 2026-11-16): from 2 hexes the holder Attacks instead of stepping in.
+  const rangedReach = hexDistance(me, foe) === 2 && usable('A') >= 0 && String(me.permanents_csv || '').split(',').some(p => (skUi(p).attack_reach || 0) >= hexDistance(me, foe));
+  if (auto && inSanctuary() && (hexDistance(me, foe) <= 1 || rangedReach)) {
+    // Sanctuary (user 2026-12-05): the auto chase never trades my empty action for an Attack / Move in contact — I
+    // rest in Empty Posture; leaving the refuge is my own pick.
+    state.ui.pathPlan = null;
+    state.queued = ['EMPTY']; state.target = null;
+    label = `Sanctuary: resting next to ${foe.name} — pick Attack yourself to leave it`;
+  } else if (hexDistance(me, foe) <= 1 || rangedReach) {
     const a = usable('A'), m = usable('M');
     state.ui.pathPlan = null;
     if (a >= 0) { state.queued = [a]; state.target = foe.peer_id; label = `Attack → ${foe.name}`; }
@@ -366,7 +505,7 @@ function chaseStep(foe, auto) {
     else { state.queued = ['EMPTY']; state.target = foeTile; label = `EM → into ${foe.name} (no Attack in hand)`; }
     state.ui.selectedTarget = foeTile;
   } else {
-    const path = findPath({ q: me.tile_q, r: me.tile_r }, foeTile, blockedTilesExcluding(state.myPeerId), knownHex);
+    const path = findPath({ q: me.tile_q, r: me.tile_r }, foeTile, blockedTilesExcluding(me.peer_id), knownHex);
     const step = path.length ? path[0] : stepToward({ q: me.tile_q, r: me.tile_r }, foeTile, knownHex);
     if (!moveExplicit) state.queued = ['EMPTY'];
     state.ui.pathPlan = path.length ? path : [step];
@@ -399,7 +538,7 @@ function chaseEnemy(foe) {
 
 function resumeJourney() {
   if (state.ui.chasePeerId) {
-    const foe = state.entities.find(p => p.peer_id === state.ui.chasePeerId && (p.life ?? 0) > 0);
+    const foe = state.entities.find(p => p.peer_id === state.ui.chasePeerId && (p.life ?? 0) > 0 && !hiddenFromMe(p));
     if (foe && chaseStep(foe, true)) return true;
     state.ui.chasePeerId = null;
     state.ui.pathPlan = null;
@@ -413,7 +552,7 @@ function resumeJourney() {
   if (!state.ui.pathPlan) return false;
   const dest = state.ui.destinationTile;
   if (!dest) return false;
-  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const me = state.entities.find(p => p.peer_id === driverId());
   if (!me || !Number.isInteger(me.tile_q)) return false;
   if (me.tile_q === dest.q && me.tile_r === dest.r) {
     // Arrived — tear down the journey rather than looping on a zero-length
@@ -432,7 +571,7 @@ function resumeJourney() {
   // hand control back to the next planning phase (Attack can engage from
   // the step we're standing on).
   const occupant = state.entities.find(p =>
-    p.peer_id !== state.myPeerId && (p.life ?? 0) > 0
+    p.peer_id !== me.peer_id && (p.life ?? 0) > 0
     && p.tile_q === dest.q && p.tile_r === dest.r);
   if (occupant && hexDistance({ tile_q: me.tile_q, tile_r: me.tile_r }, occupant) <= 1) {
     state.ui.pathPlan = null;
@@ -440,7 +579,15 @@ function resumeJourney() {
     logUI(`journey ended — adjacent to ${occupant.name} at (${dest.q},${dest.r})`, 'phase');
     return false;
   }
-  const blocked = blockedTilesExcluding(state.myPeerId);
+  const blocked = blockedTilesExcluding(me.peer_id);
+  // The same for a destination nobody can stand on (a fortress / village building, a wall, an obstacle): next to it is
+  // there — the building's stat buy needs exactly that hex, and the walk would otherwise circle it (2026-11-27).
+  if (blocked(dest.q, dest.r) && hexDistance({ tile_q: me.tile_q, tile_r: me.tile_r }, { tile_q: dest.q, tile_r: dest.r }) <= 1) {
+    state.ui.pathPlan = null;
+    state.ui.destinationTile = null;
+    logUI(`journey ended — next to (${dest.q},${dest.r}), which nobody can stand on`, 'phase');
+    return false;
+  }
   const path = findPath({ q: me.tile_q, r: me.tile_r }, dest, blocked, knownHex);
   if (!path.length) {
     cancelPathJourney('blocked');
@@ -454,8 +601,29 @@ function resumeJourney() {
   state.target = { q: step.q, r: step.r };
   state.ui.selectedTarget = step;
   send({ kind: 'target', target: state.target });
+  // S7 standing order, played as an Empty Move if a reveal of mine misses the deadline: from this step, the farthest
+  // path hex still in a straight line (like journeyLeap), so the half-way walk stays on the path.
+  let far = 0;
+  for (let i = 1; i < path.length; i++) if (hexDistance({ tile_q: step.q, tile_r: step.r }, { tile_q: path[i].q, tile_r: path[i].r }) === i) far = i; else break;
+  send({ kind: 'standing', target: far ? { q: path[far].q, r: path[far].r } : null });
   logUI(`journey → (${step.q},${step.r}) toward (${dest.q},${dest.r}) [EM, auto]`, 'phase');
   return true;
+}
+
+// After a clock catch-up the staged journey step becomes one EM aimed down the path: the farthest path hex still in a
+// straight line from me (hex distance = its index + 1), so the resolver's half-way walk (round(d/2) steps) stays on
+// the path and makes up some of the skipped actions.
+function journeyLeap() {
+  const me = state.entities.find(p => p.peer_id === driverId());
+  const path = state.ui.pathPlan;
+  if (!me || !Array.isArray(path) || path.length < 2) return;
+  let far = 0;
+  for (let i = 1; i < path.length; i++) if (hexDistance({ tile_q: me.tile_q, tile_r: me.tile_r }, { tile_q: path[i].q, tile_r: path[i].r }) === i + 1) far = i; else break;
+  if (!far) return;
+  state.target = { q: path[far].q, r: path[far].r };
+  state.ui.selectedTarget = path[Math.round((far + 1) / 2) - 1];
+  send({ kind: 'target', target: state.target });
+  logUI(`clock catch-up — journey goes on: EM toward (${path[far].q},${path[far].r}), ${Math.round((far + 1) / 2)} hex(es) this action`, 'phase');
 }
 
 // --- event-log filter: click an entity to narrow the log to its events ---
@@ -487,6 +655,126 @@ function setLogFilter(peerId) {
 // "Save image…" because the stage is a canvas.
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// AI skirmish speech balloons: how long a line stays up, and the receiver-side clean-up (same rule as
+// llm-brain.mjs cleanSay — one printable line; never trust a peer's string). The caps sit above what the senders put
+// out (60 / 90), and an over-long line is cut at a word, never with '…' (user 2026-12-05: the full text shows).
+const SPEECH_MS = 4500;
+// Conversation pacing (user 2026-12-06 "make the balloons wait the others before popup — more like a conversation
+// than simultaneous talking"): every balloon (reveal shouts, banter scenes) goes through ONE queue; the next pops up
+// SPEECH_GAP_MS after the one before it is gone. A line that waited longer than SPEECH_STALE_MS is dropped (an old
+// shout means nothing three actions later); the queue holds SPEECH_QUEUE_MAX lines, shouts give way to banter.
+// `onShow` runs when the line pops up (log line, 💬 strip); a speaker that fell or left meanwhile is skipped.
+const SPEECH_GAP_MS = 350, SPEECH_STALE_MS = 20000, SPEECH_QUEUE_MAX = 8;
+const speechQ = { busyUntil: 0, items: [], timer: 0 };
+// Text to speech (user 2026-12-07 "integrate edge-tts, based on the NPC personality"): every balloon but my own hero's
+// is spoken in its speaker's voice (my own hero's too since 2026-12-07: its race and unit type give it one, a little louder) — the peer's /tts picks it (team-talk.mjs voiceOf: gender, age, temper, people) and
+// caches the mp3 (tts.mjs). Fetched when the line is queued, played when it pops up; a failure stays silent.
+// localStorage chaosd6.tts '1' | '0' (default on; the start screen and the 🔊 on the 💬 strip), chaosd6.ttsLang (en-US).
+const ttsOn = () => localStorage.getItem('chaosd6.tts') !== '0';
+// vr= (2026-12-08): the WebView kept the old voices' mp3s for a day under the plain URL (max-age=86400, now no-cache) —
+// a new URL so a phone updated from such a build never replays them
+const ttsUrl = (id, text, pre = false) => `${PEER_URL.replace(/^ws/, 'http').replace(/\/+$/, '')}/tts?vr=2&id=${encodeURIComponent(id)}&text=${encodeURIComponent(text)}&lang=${encodeURIComponent(localStorage.getItem('chaosd6.ttsLang') || 'en-US')}${pre ? '&prefetch=1' : ''}`;
+let ttsAudio = null;
+const ttsWanted = (id, text) => ttsOn() && !!id && /[A-Za-z0-9]/.test(String(text || ''));
+// another language: the peer answers the translated line in X-Tts-Text — the balloon shows it if it has not popped up yet
+function ttsPrefetch(id, text, item = null) {
+  if (!ttsWanted(id, text)) return;
+  fetch(ttsUrl(id, text, true)).then(r => { const t = r.headers.get('X-Tts-Text'); if (t && item && speechQ.items.includes(item)) item.text = decodeURIComponent(t); }).catch(() => {});
+}
+// A unit's sound effects (user 2026-12-08: "make some voices flickering …"): the peer sends them in X-Tts-Fx (js/
+// tts-voices.js voiceFxOf: trem [Hz, depth] a flicker, vib [Hz, cents] a quaver, drive a growl, muffle Hz a low-pass,
+// echo [s, feedback]) and they play through Web Audio here. Until the audio context runs (it needs a first tap) a line
+// plays plain, never silent.
+let ttsCtx = null, ttsStop = null, ttsSeq = 0;
+const ttsCtxGet = () => { try { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null; ttsCtx ||= new AC(); if (ttsCtx.state !== 'running') ttsCtx.resume?.().catch(() => {}); return ttsCtx; } catch { return null; } };
+addEventListener('pointerdown', () => { if (ttsOn()) ttsCtxGet(); }, { once: true, capture: true });
+function ttsFxChain(audio, fx) {
+  const c = ttsCtxGet();
+  if (!c || c.state !== 'running') return null;
+  const src = c.createMediaElementSource(audio), oscs = [], out = c.createGain();
+  let node = src;
+  const lfo = (hz, amount, param) => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = hz; g.gain.value = amount; o.connect(g); g.connect(param); o.start(); oscs.push(o); };
+  if (fx.vib) {   // a quaver: a delay line swung by a slow oscillator bends the pitch up and down
+    const d = c.createDelay(0.1); d.delayTime.value = 0.015;
+    lfo(fx.vib[0], Math.min(0.012, (Math.pow(2, fx.vib[1] / 1200) - 1) / (2 * Math.PI * fx.vib[0])), d.delayTime);
+    node.connect(d); node = d;
+  }
+  if (fx.drive) {   // a growl: soft clipping
+    const ws = c.createWaveShaper(), k = fx.drive * 60, n = 1024, cv = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const x = (i * 2) / n - 1; cv[i] = ((1 + k) * x) / (1 + k * Math.abs(x)); }
+    ws.curve = cv; ws.oversample = '2x';
+    const g = c.createGain(); g.gain.value = 0.5 / (((1 + k) * 0.5) / (1 + k * 0.5));   // a voice peak (0.5) stays where it was: the colour changes, not the loudness
+    node.connect(ws); ws.connect(g); node = g;
+  }
+  if (fx.muffle) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = fx.muffle; node.connect(f); node = f; }
+  if (fx.trem) { const g = c.createGain(); g.gain.value = 1 - fx.trem[1] / 2; lfo(fx.trem[0], fx.trem[1] / 2, g.gain); node.connect(g); node = g; }   // a flicker
+  node.connect(out);
+  if (fx.echo) { const d = c.createDelay(1), fb = c.createGain(); d.delayTime.value = fx.echo[0]; fb.gain.value = fx.echo[1]; node.connect(d); d.connect(fb); fb.connect(d); d.connect(out); out.gain.value = 1 - fx.echo[1] * 0.6; }   // the repeats add up: a little quieter
+  out.connect(c.destination);
+  return () => { for (const o of oscs) { try { o.stop(); } catch {} } try { src.disconnect(); out.disconnect(); } catch {} };
+}
+function ttsSpeak(id, text) {
+  if (!ttsWanted(id, text)) return;
+  const my = ++ttsSeq;
+  try { ttsAudio?.pause(); ttsStop?.(); ttsStop = null; } catch {}
+  fetch(ttsUrl(id, text)).then(async (r) => {
+    if (my !== ttsSeq || r.status !== 200) return;
+    let fx = {};
+    try { fx = JSON.parse(decodeURIComponent(r.headers.get('X-Tts-Fx') || '') || '{}') || {}; } catch {}
+    const url = URL.createObjectURL(await r.blob());
+    if (my !== ttsSeq) { URL.revokeObjectURL(url); return; }
+    const a = new Audio(url);
+    ttsAudio = a;
+    let stop = null;
+    if (Object.keys(fx).length) { try { stop = ttsFxChain(a, fx); } catch { stop = null; } }
+    ttsStop = stop;
+    a.onended = () => setTimeout(() => { URL.revokeObjectURL(url); stop?.(); if (ttsStop === stop) ttsStop = null; }, fx.echo ? 900 : 0);   // let the echo ring out
+    a.play().catch(() => {});
+  }).catch(() => {});
+}
+let ttsClickAt = 0;
+function ttsClick(e) {
+  if (!e?.peer_id || !ttsOn() || !(e.life > 0) || Date.now() - ttsClickAt < 1500) return;
+  ttsClickAt = Date.now();
+  fetch(`${ttsUrl(e.peer_id, '', true)}&click=1`).then(r => { const t = r.headers.get('X-Tts-Text'); if (t) sayBalloon(e.peer_id, decodeURIComponent(t), SPEECH_MS, { kind: 'banter' }); }).catch(() => {});
+}
+function sayBalloon(id, text, duration = SPEECH_MS, { onShow = null, kind = 'shout' } = {}) {
+  if (!id || !text) return;
+  if (speechQ.items.length >= SPEECH_QUEUE_MAX) {
+    const i = speechQ.items.findIndex(x => x.kind === 'shout');
+    if (i < 0 && kind === 'shout') return;
+    speechQ.items.splice(i < 0 ? 0 : i, 1);
+  }
+  const item = { id, text, src: text, duration, onShow, kind, queuedAt: Date.now() };
+  speechQ.items.push(item);
+  ttsPrefetch(id, text, item);
+  pumpSpeech();
+}
+function pumpSpeech() {
+  clearTimeout(speechQ.timer); speechQ.timer = 0;
+  const now = Date.now();
+  if (now < speechQ.busyUntil) { speechQ.timer = setTimeout(pumpSpeech, speechQ.busyUntil - now); return; }
+  while (speechQ.items.length) {
+    const it = speechQ.items.shift();
+    if (now - it.queuedAt > SPEECH_STALE_MS) continue;
+    const e = state.entities?.find(p => p.peer_id === it.id);
+    if (!e || !(e.life > 0) || isGone(e)) continue;   // fell or left meanwhile: its line is skipped
+    (state.ui.speech ||= {})[it.id] = { text: it.text, startAt: performance.now(), duration: it.duration };
+    try { it.onShow?.(e); } catch {}
+    ttsSpeak(it.id, it.src || it.text);   // the original line: the peer translates and caches it
+    rendererRef?.render?.();
+    speechQ.busyUntil = now + it.duration + SPEECH_GAP_MS;
+    if (speechQ.items.length) speechQ.timer = setTimeout(pumpSpeech, it.duration + SPEECH_GAP_MS);
+    return;
+  }
+}
+function cleanSayUI(s, max = 160) {
+  if (typeof s !== 'string') return '';
+  const t = s.replace(/[\u0000-\u001f\u007f<>`]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max), sp = cut.lastIndexOf(' ');
+  return (sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:–—-]+$/, '');
+}
 function logUI(text, kind = 'evt', opts = null) {
   const li = document.createElement('li');
   li.className = kind;
@@ -624,18 +912,25 @@ function foldCastIntoLog(env, a) {
 // Translate the queued pick into the action code the server will commit as.
 // Rule 6: the single "Empty" slot plays as EM when the player has pre-declared
 // a tile target (declared-first requirement), otherwise EP.
+// Exception (2026-11-17 Awake bug, peer.mjs doPlanningEnd has the same rule): with a tile-taking cast queued
+// (Awake, Teleport, Creation, Vision …) the clicked tile is the cast's target and the Empty slot stays EP —
+// before, the click turned it into an Empty Move, which emits nothing, and the cast silently dropped out.
+function emptySlotCode() {
+  const hasTileTarget = state.target && typeof state.target === 'object' && 'q' in state.target;
+  const qe = state.queuedEffect !== null ? state.hand[state.queuedEffect] : null;
+  const tileCast = !!qe && isEffect(qe) && !qe.is_instant && !!qe.tile_target;
+  return hasTileTarget && !tileCast ? 'EM' : 'EP';
+}
 function effectiveQueuedCode() {
   const q = state.queued[0];
   if (tranceActive()) return 'BT';
-  if (q === 'EMPTY') {
-    const hasTileTarget = state.target && typeof state.target === 'object' && 'q' in state.target;
-    return hasTileTarget ? 'EM' : 'EP';
-  }
+  if (q === 'EMPTY') return emptySlotCode();
   if (typeof q === 'number' && state.hand[q]) return state.hand[q].code;
   return null;
 }
 
 // Short, UI-only action names so narrow cards still read. Codes are canonical.
+const CHARGE_CAT = { A: 'weapon', B: 'equipment', M: 'special', P: 'perk' };   // phase E: the card that spends each Smith charge
 const ACTION_SHORT = { A: 'Attack', B: 'Block', M: 'Move', P: 'Posture' };
 
 const isSkill = (c) => !!c && c.kind === 'skill';
@@ -644,8 +939,25 @@ const isAction = (c) => !!c && c.kind !== 'skill' && c.kind !== 'effect';
 // Rule 19: an effect is cast on a Posture (or Empty Posture); instants ride on
 // any action. Never on a Battle Trance in this pass. A Reaver also emits on
 // the Attack (and on an Empty Move, which fights as an Attack for them).
-const EVERY_INSTANT = new Set(['effect_the_void', 'effect_light_darkness', 'effect_teleportation', 'effect_emotions_bombard']);
-const castInstant = (card, every) => every ? EVERY_INSTANT.has(card.effect_id) : !!card.is_instant;
+// F8: per-effect UI hints from the peer (hello.effect_ui: every_instant, hides, link, perm_action, target_hint, perm_help).
+const fxUi = (id) => state.effectUi?.[id] || {};
+// Skill isolation (2026-11-22): per-skill UI facts from the peer (hello.skill_ui, merged on skill_catalog): tag, glyph,
+// color, rest_hint?, trance, keeps_target, attack_reach, rest_keeps — skills.mjs skillUiOf. No skill id is written here.
+const skUi = (id) => state.skillUi?.[id] || {};
+const tranceSkillId = () => Object.keys(state.skillUi || {}).find(id => state.skillUi[id]?.trance) || null;
+// hello replaces the map, skill_catalog merges into it; the renderer / skill cards / building rolls get it before they draw.
+// building_skills (hello) is the (seed, q, r) building-skill list; names default to the id title-cased ("Counter Spell").
+function applySkillUi(m, merge) {
+  if (m.skill_ui) {
+    state.skillUi = merge ? { ...(state.skillUi || {}), ...m.skill_ui } : { ...m.skill_ui };
+    setRendererSkillUi(state.skillUi); setCardSkillUi(state.skillUi);
+  }
+  if (Array.isArray(m.building_skills) && m.building_skills.length) {
+    const names = m.building_skill_names || (id => String(id).replace(/^skill_/, '').split('_').map(w => w.replace(/^./, c => c.toUpperCase())).join(' '));
+    try { setBuildingSkills(m.building_skills, names); } catch (e) { console.warn('[building skills]', e); }
+  }
+}
+const castInstant = (card, every) => every ? !!fxUi(card.effect_id).every_instant : !!card.is_instant;
 // Stat buy (Summoning, Golems, Elementals, Resurrect): emissions bank my stat for the
 // card's elements in turn until the bank covers the need.
 const ELEM_STAT = { elem_vitality: 'vitality', elem_souls: 'world', elem_time: 'world', elem_space: 'world', elem_air: 'matter', elem_water: 'matter', elem_earth: 'matter', elem_fire: 'matter', elem_concentration: 'will', elem_harmony: 'will' };
@@ -673,10 +985,13 @@ function effectMatchesQueue(card, every = false, long = false) {
   if (!isEffect(card) || tranceActive()) return false;
   if (!long && castInstant(card, every)) return state.queued.length > 0;
   const code = effectiveQueuedCode();
-  return code === 'P' || code === 'EP' || (isReaver() && code === 'A') || (isMonk() && (code === 'M' || code === 'EM'));
+  return code === 'P' || code === 'EP' || clsEmits(code);
 }
-const isReaver = () => myPermanents().includes('class_reaver');
-const isMonk = () => myPermanents().includes('class_monk');
+// C1 ruling 2026-11-16: the action codes my class makes emit (peer classStateForUI.emits — Reaver A, Barbarian B,
+// Monk M / EM; a foreign class's own). Class isolation phase 5: no class-id fallback any more (every peer sends it).
+const clsEmits = (code) => (state.classState?.emits || []).includes(code);
+// A unit's class state (snapshot class_state_json, game/class-state.mjs): one class's namespace, {} if none / bad JSON.
+const classStateNs = (json, cls) => { try { const s = json ? JSON.parse(json) : null; const ns = s && typeof s === 'object' ? s[cls] : null; return ns && typeof ns === 'object' && !Array.isArray(ns) ? ns : {}; } catch { return {}; } };
 // Rule 20 pc override: once a non-instant effect is picked, only the actions
 // that can carry it (Posture, Empty; Attack for a Reaver) stay selectable.
 function castLocksOut(card) {
@@ -685,7 +1000,7 @@ function castLocksOut(card) {
   if (state.castBroken) return false;   // the player double-clicked another action: the cast is let go
   const eff = state.queuedEffect !== null ? state.hand[state.queuedEffect] : null;
   if (!(eff && (planIsLong() || !castInstant(eff, false))) && !state.casting) return false;
-  return !(card.code === 'P' || (isReaver() && card.code === 'A') || (isMonk() && card.code === 'M'));
+  return !(card.code === 'P' || clsEmits(card.code));
 }
 // Always castable: the Empty slot is a Posture, and instants ride on anything.
 const effectUsable = (card) => isEffect(card);
@@ -767,14 +1082,8 @@ function actionLabel(payload) {
 // Two-letter tags for the over-unit chip: `[EM + A + ✦BT + ✦Po]` reads as
 // "Battle Trance over Empty Move and Attack, Powerful attack on the Attack".
 // ✦ is the same mark the hand uses for skill cards. Unknown skills fall back
-// to the first two letters of their id.
-const SKILL_TAG = {
-  skill_battle_trance: 'BT', skill_powerful_attack: 'Po', skill_overrun: 'Ov', skill_bluff: 'Bl',
-  skill_intimidation: 'In', skill_grapple: 'Gr', skill_disruption_move: 'Di', skill_dodge: 'Do',
-  skill_barricade: 'Ba', skill_taunt: 'Ta', skill_sanctuary: 'Sa', skill_ranged_weapon: 'Ra',
-  skill_force_shield: 'Fs', skill_counter_spell: 'Cs',
-};
-const skillTag = id => SKILL_TAG[id] || String(id).replace(/^skill_/, '').slice(0, 2).replace(/^./, c => c.toUpperCase());
+// to the first two letters of their id. The tag is the definition's ui.tag (skUi).
+const skillTag = id => skUi(id).tag || String(id).replace(/^skill_/, '').slice(0, 2).replace(/^./, c => c.toUpperCase());
 // Compose the chip text from an action summary / queue: trance options first
 // (an option the resolver did not play is parenthesised), then ✦BT, then the
 // other skills in hand order.
@@ -783,13 +1092,17 @@ function composeLabel({ action, declared, trance, played, skills, effects }) {
   if (Array.isArray(trance) && trance.length) trance.forEach((c, i) => parts.push(!Array.isArray(played) || played.includes(i) ? c : `(${c})`));
   // A class stance (Reaver / Barbarian / Monk) judges an Empty Posture as
   // A / B / M — show both so the reader knows the EP was the play.
-  else if (action && declared && declared !== action) parts.push(`${declared}⚜${action}`);
+  // Prefixes (user 2026-11-23): ✦ skill · ✧ effect · ◈ class · ✪ custom (player-made, before the kind symbol).
+  else if (action && declared && declared !== action) parts.push(`${declared}◈${action}`);
   else if (action) parts.push(action);
   const ids = (skills || []).map(String);
-  const rest = ids.filter(id => id !== 'skill_battle_trance');
-  if (Array.isArray(trance) && trance.length) parts.push('✦BT');
-  for (const id of rest) parts.push(`✦${skillTag(id)}`);
-  for (const e of effects || []) parts.push(`✺${elemGlyphs(e.elements || e.element_cost)}`);
+  const rest = ids.filter(id => !skUi(id).trance);
+  // A player-branch skill (chaosD6-Skills) carries ⎇ after its tag: `✦Po⎇`. The trance skill's tag (ui.tag), else
+  // the BT action code.
+  const tid = tranceSkillId();
+  if (Array.isArray(trance) && trance.length) parts.push(`${tid ? customMark(tid) : ''}✦${tid ? skillTag(tid) : 'BT'}${tid ? sourceMark(tid) : ''}`);
+  for (const id of rest) parts.push(`${customMark(id)}✦${skillTag(id)}${sourceMark(id)}`);
+  for (const e of effects || []) parts.push(`${customMark(e)}✧${elemGlyphs(e.elements || e.element_cost)}`);
   return parts.join(' + ');
 }
 // The chip over my own head while planning: what the commit will carry.
@@ -825,6 +1138,16 @@ function playSkillFx(m) {
   }
 }
 
+// renderDeck runs every animation frame: rewrite a slot's card body only when its markup
+// (or, for a skill, the skill) changed. Returns true when it rewrote it.
+function setCardHtml(div, html, key = '') {
+  const sig = key + '\u0000' + html;
+  if (div._cardSig === sig) return false;
+  div._cardSig = sig;
+  div.innerHTML = html;
+  return true;
+}
+
 function renderDeck() {
   renderComboMarker();   // lit / armed state follows phase, commit and casts
   document.getElementById('slots')?.classList.toggle('haste-mode', state.bonusMode);
@@ -838,16 +1161,15 @@ function renderDeck() {
       // The Empty slot always labels itself EP/EM — never inherit the hand's
       // code (that bled a `B` into the slot whenever Block was queued).
       // EM when a tile target is set (Rule 6 declared-first), else EP.
-      const hasTileTarget = state.target && typeof state.target === 'object' && 'q' in state.target;
-      const code = hasTileTarget ? 'EM' : 'EP';
+      const code = emptySlotCode();
       const emptyIsSecond = trance && state.queuedExtra === null;
       slot.dataset.code = code;
       cardDiv.dataset.code = code;
       const n = state.queued[0] === 'EMPTY' ? state.queuedSkills.length : 0;
-      const sanct = code === 'EP' && !emptyIsSecond && inSanctuary();
+      const sanct = code === 'EP' && !emptyIsSecond ? sanctuaryPerm() : null;   // the permanent that keeps me safe at rest
       const help = ACTION_HELP[emptyIsSecond ? 'EP' : code];
-      cardDiv.innerHTML = `<div class="nm">Empty${code === 'EM' ? ' Move' : ' Posture'}</div><div class="ds">${escHtml(help?.card || '')}</div><div class="cd">${emptyIsSecond ? '2nd · EP' : code === 'EM' ? 'move' : sanct ? '⛩ sanctuary' : 'posture'}${n ? ` +${n}✦` : ''}</div>`;
-      slot.title = (sanct ? 'Sanctuary: you take no damage while you rest in Empty Posture; any other action or skill ends it\n\n' : '') + (help?.full || '');
+      setCardHtml(cardDiv, `<div class="nm">Empty${code === 'EM' ? ' Move' : ' Posture'}</div><div class="ds">${escHtml(help?.card || '')}</div><div class="cd">${emptyIsSecond ? '2nd · EP' : code === 'EM' ? 'move' : sanct ? `${skUi(sanct).glyph ? `${skUi(sanct).glyph} ` : ''}${sanct.replace(/^(skill|effect)_/, '').replace(/_/g, ' ')}` : 'posture'}${n ? ` +${n}✦` : ''}</div>`);
+      slot.title = (sanct && skUi(sanct).rest_hint ? `${skUi(sanct).rest_hint}\n\n` : '') + (help?.full || '');
       slot.classList.toggle('queued', state.queued[0] === 'EMPTY');
       slot.classList.toggle('queued-extra', emptyIsSecond);
       slot.classList.toggle('locked', state.locked && (state.queued[0] === 'EMPTY' || emptyIsSecond));
@@ -880,8 +1202,9 @@ function renderDeck() {
       const picks = effectQueued && state.queuedEffect === i ? [
         card.takes_attach ? (state.queuedAttach !== null ? ` · 📎 ${state.hand[state.queuedAttach]?.name || ''}` : ' · 📎 click an effect') : '',
         card.takes_link ? (state.queuedLink ? ` · 🔗 ${state.entities.find(p => p.peer_id === state.queuedLink.peer_id)?.name || ''} ${state.queuedLink.stat}` : ' · 🔗 click an ally stat') : '',
-        card.takes_elem ? (state.queuedElem ? ` · ${elemGlyphs([state.queuedElem])} token` : ' · ◇ random element') : '',
+        card.takes_elem ? (state.queuedElem ? ` · ${elemGlyphs([state.queuedElem])} token` : card.elem_choice ? ` · ◇ ${elemGlyphs(card.elem_choice)} best stat` : ' · ◇ random element') : '',
         card.tile_target ? (state.target && typeof state.target === 'object' ? ` · ⌖ (${state.target.q},${state.target.r})` : ' · ⌖ click a tile') : '',
+        card.takes_possess ? possessPickLine() : '',
       ].join('') : '';
       // Important static flags surfaced as mini-chips so the card tells the
       // player at a glance what the cast does (permanent? damage? needs a
@@ -897,28 +1220,27 @@ function renderDeck() {
       if (card.takes_link) flagParts.push('🔗');
       if (card.takes_elem) flagParts.push('◇');
       if (card.tile_target) flagParts.push('⌖');
-      const flags = flagParts.length ? `<div class="fx-flags">${flagParts.map(t => `<span class="fx-flag">${escHtml(t)}</span>`).join('')}</div>` : '';
+      // The element cost as icon tags at the head of the flag row (user 2026-12-05, desktop + phone): one chip per
+      // element in cast order — emitted ones dimmed + ✓, the next one ringed, step/of while casting (per-chip marks
+      // only when the cast is just this card: no ∀ / chain).
+      const cost = card.element_cost || [];
+      const own = inCast && state.casting.of === cost.length;
+      const elemChips = cost.map((e, k) => {
+        const el = elementById.get(e);
+        const src = el?.iconPath ? assetUrl(el.iconPath) : '';
+        const cls = own && k < state.casting.step ? ' done' : own && k === state.casting.step ? ' next' : '';
+        return `<span class="mc${cls}" title="${escHtml(el?.name || e)}" style="--mc-tint:${el ? elementTint(el.colorHint) : '#9bb3d6'}">${src ? `<img src="${escHtml(src)}" alt="">` : escHtml(ELEM_GLYPH[e] || '?')}</span>`;
+      }).join('') + (inCast ? `<b class="mc-step">${state.casting.step}/${state.casting.of}</b>` : '');
+      const flags = cost.length || flagParts.length ? `<div class="fx-flags">${elemChips}${flagParts.map(t => `<span class="fx-flag">${escHtml(t)}</span>`).join('')}</div>` : '';
       const desc = card.text || '';
-      // Phone: the element cost as icons (the text .cd row is hidden there) —
-      // emitted ones dimmed + ✓, the next one ringed, and step/of while casting.
-      // Per-icon marks only when the cast is just this card (no ∀ / chain).
-      let mCost = '';
-      if (IS_MOBILE_UI) {
-        const cost = card.element_cost || [];
-        const own = inCast && state.casting.of === cost.length;
-        mCost = `<div class="m-cost">${cost.map((e, k) => {
-          const el = elementById.get(e);
-          const src = el?.iconPath ? assetUrl(el.iconPath) : '';
-          const cls = own && k < state.casting.step ? ' done' : own && k === state.casting.step ? ' next' : '';
-          return `<span class="mc${cls}" title="${escHtml(el?.name || e)}" style="--mc-tint:${el ? elementTint(el.colorHint) : '#9bb3d6'}">${src ? `<img src="${escHtml(src)}" alt="">` : escHtml(ELEM_GLYPH[e] || '?')}</span>`;
-        }).join('')}${inCast ? `<b>${state.casting.step}/${state.casting.of}</b>` : ''}</div>`;
-      }
-      cardDiv.innerHTML = `<div class="nm">${dbl ? '∀ ' : ''}${state.withAura && effectQueued ? '◎ ' : ''}${attached ? '📎 ' : ''}✺ ${card.name}</div>${mCost}${flags}${desc ? `<div class="ds">${escHtml(abbreviate(desc, 110))}</div>` : ''}<div class="cd">${elemGlyphs(card.element_cost)} · ${castInstant(card, dbl) ? 'instant' : len > 1 ? `${len} postures` : 'posture'} · ${tag}${prog}${sm}${picks}</div>`;
+      setCardHtml(cardDiv, `<div class="nm">${dbl ? '∀ ' : ''}${state.withAura && effectQueued ? '◎ ' : ''}${attached ? '📎 ' : ''}✺ ${card.name}</div>${effectSourceBadge(card, { compact: true })}${flags}${desc ? `<div class="ds">${escHtml(abbreviate(desc, 110))}</div>` : ''}<div class="cd">${castInstant(card, dbl) ? 'instant' : len > 1 ? `${len} postures` : 'posture'} · ${tag}${prog}${sm}${picks}</div>`);
       const hints = [
-        card.tile_target ? 'Left-click a tile for its target (general_ux_range_cast_target).' : '',
-        card.takes_attach ? 'Click a second effect card in hand — it rides on this cast.' : '',
+        fxUi(card.effect_id).target_hint ? fxUi(card.effect_id).target_hint
+          : card.tile_target ? 'Left-click a tile for its target (general_ux_range_cast_target).' : '',
+        card.takes_attach ? 'Click a second effect card in hand — it rides on this cast (Traps Mastery: that card becomes the trap under the permanent; none clicked: the effect with the most elements; no other effect in hand: the cast fizzles).' : '',
         card.takes_link ? 'Click an ally stat in the unit list to link it.' : '',
-        card.takes_elem ? 'Pick the token element by clicking one of your stat pills… or let the engine choose.' : '',
+        card.takes_elem ? (card.elem_choice ? 'Bonus tile token: click your Vitality pill (Vitality) or Matter pill (Earth)… or the engine takes the higher of the two stats.' : 'Pick the token element by clicking one of your stat pills… or let the engine choose.') : '',
+        card.takes_possess ? 'Possess: open the archive (double-click the pile) and press 👁 on a creature you killed to play it — none picked: your strongest one. No creature in your archive: you get the Phylactery permanent.' : '',
       ].filter(Boolean).join('\n');
       if (twin) slot.title = `${card.text || card.name}\n\nYou hold two: pick both to cast them together (Rule 23 ∀)`;
       else if (canChain) slot.title = `${card.text || card.name}\n\nChains onto ${chainTail().name}: its ${elemGlyphs(card.element_cost.slice(0, 1))} is emitted once for both (Rule 22)`;
@@ -935,14 +1257,21 @@ function renderDeck() {
       // skill-card icon shows the real effect sprite (frame 0) when a skill's
       // resources.sprites.icon or .effect is mapped, otherwise the unicode
       // glyph. slot .ds carries the short rule; the full line stays in title.
-      cardDiv.innerHTML = `
-        <div class="nm" title="${escHtml(card.name)}">✦ ${escHtml(card.name)}</div>
+      // Only remount (new icon canvas) when the card actually changed — this runs every frame.
+      if (setCardHtml(cardDiv, `
+        <div class="nm" title="${escHtml(card.name)}">✦ ${escHtml(card.name)}</div>${effectSourceBadge(card, { compact: true })}
         <div class="skill-slot-icon"></div>
         <div class="ds">${escHtml(abbreviate(text, 70))}</div>
-        <div class="cd">needs ${escHtml(needs)}${card.is_permanent ? ' · perm' : ''}${isTrance(card) && skillQueued ? ' · ×2' : ''}</div>`;
-      const iconMount = cardDiv.querySelector('.skill-slot-icon');
-      if (iconMount) iconMount.appendChild(makeSkillIcon(card.skill_id, { size: 28, title: card.name }));
+        <div class="cd">needs ${escHtml(needs)}${card.is_permanent ? ' · perm' : ''}${isTrance(card) && skillQueued ? ' · ×2' : ''}</div>`, card.skill_id)) {
+        const iconMount = cardDiv.querySelector('.skill-slot-icon');
+        if (iconMount) iconMount.appendChild(makeSkillIcon(card.skill_id, { size: 28, title: card.name, srcMark: false }));   // the slot has the full badge
+      }
       slot.title = text || card.name;
+    } else if (card && (card.kind === 'creature' || card.kind === 'class')) {
+      delete slot.dataset.code; delete cardDiv.dataset.code;
+      const cre = card.kind === 'creature';
+      setCardHtml(cardDiv, `<div class="nm">${cre ? '🐾' : '⚜'} ${escHtml(card.name || card.creature_id || card.class_id || 'card')}</div><div class="ds">${cre ? `creature · Σ${card.stat_sum ?? '?'}` : 'class card'} — no action: archive it again (archive pile, then this card)</div><div class="cd">${card.card_id.slice(-5)}</div>`);
+      slot.title = `${card.name}: a ${cre ? 'creature' : 'class'} card plays no action from the hand. Click the archive pile, then this card — it goes back to the archive at this resolution${cre ? ', where Possess and Summoning can use it' : ''}.`;
     } else if (card) {
       const code = card.code;
       slot.dataset.code = code;
@@ -950,18 +1279,28 @@ function renderDeck() {
       const short = ACTION_SHORT[code] || card.action_name || code;
       const n = state.queued[0] === i ? state.queuedSkills.length : 0;
       const help = ACTION_HELP[code];
-      cardDiv.innerHTML = `<div class="nm">${escHtml(short)}</div><div class="ds">${escHtml(help?.card || '')}</div><div class="cd">${isExtra ? '2nd · ' : ''}${card.card_id.slice(-5)}${n ? ` +${n}✦` : ''}</div>`;
-      slot.title = help?.full || '';
+      // phase E: the charged item of this card's category — its picture and charges left (nothing when uncharged)
+      const chg = state.charges?.[CHARGE_CAT[code]];
+      const chgHtml = chg && (chg.n > 0 || chg.broken) ? `<div class="chg${chg.broken ? ' broken' : ''}" title="${escHtml(`${chg.name}: ${chg.text} — ${chg.drawback}`)}">${chg.pic ? `<img src="${assetUrl(chg.pic)}" alt="">` : ''}<span>${chg.broken ? '✕' : chg.n}</span></div><div class="chg-nm${chg.broken ? ' broken' : ''}">⚒ ${escHtml(chg.name || '')}</div>` : '';
+      const ban = state.banned?.[code];   // 2026-11-30: forbidden by a charged item this action (peer chargesBannedNow)
+      setCardHtml(cardDiv, `${chgHtml}<div class="nm">${escHtml(short)}</div>${ban ? `<div class="ban">⛔ ${escHtml(ban)}</div>` : `<div class="ds">${escHtml(help?.card || '')}</div>`}<div class="cd">${isExtra ? '2nd · ' : ''}${card.card_id.slice(-5)}${n ? ` +${n}✦` : ''}</div>`);
+      slot.title = (ban ? `⛔ Not this action — ${ban}
+
+` : '') + (help?.full || '') + (chg && (chg.n > 0 || chg.broken) ? `
+
+⚒ ${chg.name} (${chg.broken ? 'broken' : `${chg.n}/${chg.max} charges`}): ${chg.text}
+Drawback: ${chg.drawback}` : '');
     } else {
       delete slot.dataset.code;
       delete cardDiv.dataset.code;
-      cardDiv.innerHTML = `<div class="nm" style="opacity:.4">—</div>`;
+      setCardHtml(cardDiv, `<div class="nm" style="opacity:.4">—</div>`);
       slot.title = '';
     }
     slot.classList.toggle('skill', skill);
     slot.classList.toggle('effect', effect);
     slot.classList.toggle('disabled', (skill && !skillUsable(card)) || castLocksOut(card) || (effect && effectLockedOut(card, i)) || inBonusPlan(card));
     slot.classList.toggle('haste-held', inBonusPlan(card));
+    slot.classList.toggle('banned', !!card && card.kind === 'action' && !!state.banned?.[card.code]);
     slot.classList.toggle('queued', !skill && !effect && state.queued[0] === i);
     slot.classList.toggle('queued-extra', isExtra);
     slot.classList.toggle('queued-skill', skillQueued || effectQueued);
@@ -1003,23 +1342,47 @@ function renderDeck() {
   if (!document.getElementById('archive-popup')?.hidden) renderArchivePopup();
 }
 
+// Possess (user ruling 2026-11-17): which archived creature the queued Possess plays (peer: possessArchivePick).
+function possessPickLine() {
+  const cs = state.archive.filter(c => c.kind === 'creature');
+  if (!cs.length) return ' · 💀 no creature archived → Phylactery';
+  const pick = cs.find(c => c.card_id === state.possessPick) || [...cs].sort((a, b) => (b.stat_sum || 0) - (a.stat_sum || 0) || String(a.name).localeCompare(String(b.name)) || String(a.card_id).localeCompare(String(b.card_id)))[0];
+  return ` · 👁 ${pick.name}${state.possessPick ? '' : ' (strongest — pick in the archive)'}`;
+}
 // The archive popup: every archived card; a click puts it back onto the discard pile.
 function renderArchivePopup() {
   const list = document.getElementById('ap-list');
   const sub = document.getElementById('ap-sub');
   if (!list) return;
   if (sub) sub.textContent = `${state.archive.length} archived · ${state.circulating} circulating (min ${state.deckMin})`;
+  // Rebuilt only when what it shows changed (2026-11-28): every pile update used to rewrite it — several times a
+  // second — so the cards flickered and a click whose mouse-down and mouse-up straddled a rewrite was lost.
+  const sig = JSON.stringify([state.archive.map(c => [c.card_id, c.killed, c.stat_sum]), state.possessPick]);
+  if (list.dataset.sig === sig && list.childElementCount) return;
+  list.dataset.sig = sig;
   if (!state.archive.length) { list.innerHTML = '<div class="empty">nothing archived yet — click the pile, then a hand card</div>'; return; }
   list.innerHTML = state.archive.map(c => {
     const creature = c.kind === 'creature', klass = c.kind === 'class';
     const nm = creature ? `🐾 ${c.name}` : klass ? `⚜ ${c.name}` : isEffect(c) ? `✺ ${c.name}` : isSkill(c) ? `✦ ${c.name}` : (ACTION_SHORT[c.code] || c.action_name || c.name || c.code);
-    const cd = creature ? `creature · Σ${c.stat_sum ?? ''} · summonable` : klass ? `class · ${c.text || ''} · stats: ${classStatsLine(c.class_id)}` : isEffect(c) ? elemGlyphs(c.element_cost) : isSkill(c) ? `needs ${isTrance(c) ? 'any' : ACTION_SHORT[c.requires] || c.requires}` : c.card_id.slice(-5);
-    return `<div class="ac${creature ? ' creature' : ''}${klass ? ' creature klass' : ''}" data-id="${c.card_id}" title="${(c.text || c.name || '').replace(/"/g, '&quot;')}"><div class="nm">${nm}</div><div class="cd">${cd}</div></div>`;
+    const cd = creature ? `creature · Σ${c.stat_sum ?? ''}${c.killed ? ' · killed by you' : ''} · <button class="possess-pick${state.possessPick === c.card_id ? ' active' : ''}" data-pick="${c.card_id}" title="Possess plays this creature (click again to clear)">👁 ${state.possessPick === c.card_id ? 'picked' : 'possess'}</button>` : klass ? `class · ${c.text || ''} · stats: ${classStatsLine(c.class_id)}` : isEffect(c) ? elemGlyphs(c.element_cost) : isSkill(c) ? `needs ${isTrance(c) ? 'any' : ACTION_SHORT[c.requires] || c.requires}` : c.card_id.slice(-5);
+    return `<div class="ac${creature ? ' creature' : ''}${klass ? ' creature klass' : ''}" data-id="${c.card_id}" title="${(c.text || c.name || '').replace(/"/g, '&quot;')}"><div class="nm">${nm}</div>${isEffect(c) || isSkill(c) || klass ? effectSourceBadge(klass ? (c.source ? c : c.class_id) : c) : ''}<div class="cd">${cd}</div></div>`;   // CH: a class card's badge
   }).join('');
   // Any archived card may go back to the discard pile — including creatures
   // and class cards (user override of the "creatures stay for Summoning"
   // default). The peer accepts the id regardless of kind now.
-  list.querySelectorAll('.ac').forEach(d => d.addEventListener('click', () => { send({ kind: 'unarchive', card_id: d.dataset.id }); uilog('unarchive', { detail: d.dataset.id }); }));
+  list.querySelectorAll('.possess-pick').forEach(b => b.addEventListener('click', (ev) => { ev.stopPropagation(); send({ kind: 'possess_pick', card_id: b.dataset.pick }); uilog('possess_pick', { detail: b.dataset.pick }); }));
+  // A creature asks for a second click (2026-11-28: one stray click sent the creature Possess was to play to the
+  // discard pile, and Possess landed as the Phylactery).
+  list.querySelectorAll('.ac').forEach(d => d.addEventListener('click', () => {
+    const c = state.archive.find(x => x.card_id === d.dataset.id);
+    if (c?.kind === 'creature' && renderArchivePopup.armed !== c.card_id) {
+      renderArchivePopup.armed = c.card_id; setTimeout(() => { if (renderArchivePopup.armed === c.card_id) renderArchivePopup.armed = null; }, 4000);
+      logUI(`${c.name}: click again to put it onto your discard pile — it leaves the archive, so Possess / Summoning cannot use it then`, 'phase');
+      return;
+    }
+    renderArchivePopup.armed = null;
+    send({ kind: 'unarchive', card_id: d.dataset.id }); uilog('unarchive', { detail: d.dataset.id });
+  }));
 }
 // Combo marker (user ruling 2026-11-05): renders the 3 slot pips in the
 // deck-bar aside#combo-marker. Shows my character's `combo` sequence and
@@ -1180,7 +1543,7 @@ function showPeek(text, cards = null) {
     el.addEventListener('click', () => { el.hidden = true; });
     document.body.appendChild(el);
   }
-  const cardsHtml = cards ? `<div style="display:flex;flex-wrap:wrap;gap:8px;padding:0 14px 12px">${cards.map(c => `<div style="width:96px;min-height:50px;padding:8px 6px;border-radius:6px;border:1px solid #26303f;background:linear-gradient(180deg,#1a2230,#10151e);color:#d2dae7;font-size:11px;text-align:center">${c.name}<div style="margin-top:4px;font-size:9px;color:#8aa0bf">${c.kind}${c.code ? ` · ${c.code}` : ''}</div></div>`).join('')}</div>` : '';
+  const cardsHtml = cards ? `<div style="display:flex;flex-wrap:wrap;gap:8px;padding:0 14px 12px">${cards.map(c => `<div style="width:96px;min-height:50px;padding:8px 6px;border-radius:6px;border:1px solid #26303f;background:linear-gradient(180deg,#1a2230,#10151e);color:#d2dae7;font-size:11px;text-align:center">${escHtml(c.name)}<div style="margin-top:4px;font-size:9px;color:#8aa0bf">${c.kind === 'effect' ? '✺ ' : c.kind === 'skill' ? '✦ ' : ''}${escHtml(c.kind || '')}${c.code ? ` · ${escHtml(c.code)}` : ''}</div>${c.kind === 'effect' || c.kind === 'skill' ? effectSourceBadge(c, { compact: true }) : ''}${Array.isArray(c.element_cost) && c.element_cost.length ? `<div style="margin-top:3px;font-size:11px">${elemGlyphs(c.element_cost)}</div>` : ''}</div>`).join('')}</div>` : '';
   el.innerHTML = `<div style="background:#0f131b;border:1px solid #2f3f55;border-radius:8px;width:min(560px,92vw);max-height:80vh;display:flex;flex-direction:column;box-shadow:0 20px 50px -10px #000c;color:#e8ecf1">
     <header style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #1a2130;font-weight:600"><span>👁 Peek</span><span style="flex:1"></span><button style="background:transparent;border:1px solid #2f3f55;color:#c8d4e3;border-radius:4px;cursor:pointer;padding:2px 7px">✕</button></header>
     <div style="padding:12px 14px;font-size:12px;line-height:1.5">${text}</div>${cardsHtml}</div>`;
@@ -1219,20 +1582,31 @@ function wireArchive() {
 // World-generated features (user spec general_ux_token_generated, 2026-10-30): terrain regions, Shrines, Schools,
 // Crystals … derived from the dimension seed for every known hex (map.js featureAt), corrected by what players
 // did to them (every peer's world_edits_json: gone / moved). Cached per map version + edits.
+// The merged edits are rebuilt only when some peer's world_edits_json changed (phone test 2026-12-03: parsing every
+// peer's edits and concatenating them into the cache key on EVERY frame took 56 % of the phone web view's CPU — 415
+// long tasks a minute — so a journey's next step went out seconds late, after the planning window had closed).
 let worldCache = { key: '', list: [] };
-function worldFeatures() {
+let worldEditsMemo = { srcs: [], edits: new Map(), ver: 0 };
+let tileTokensMemo = { world: null, srcs: [], ids: [], alls: [], out: [] };
+function worldEdits() {
+  const m = worldEditsMemo, ents = state.entities;
+  if (ents.length === m.srcs.length && ents.every((p, i) => (p.world_edits_json || '') === m.srcs[i])) return m;
   const edits = new Map();
-  let editsKey = '';
-  for (const p of state.entities) {
+  for (const p of ents) {
     let list = []; try { list = JSON.parse(p.world_edits_json || '[]'); } catch {}
     for (const e of list) { const cur = edits.get(e.id); if (!cur || e.gone || (!cur.gone && (e.at ?? 0) >= (cur.at ?? 0))) edits.set(e.id, e); }
-    editsKey += p.world_edits_json || '';
   }
-  const key = `${state.map.seed}|${state.mapVersion}|${editsKey}`;
+  worldEditsMemo = { srcs: ents.map(p => p.world_edits_json || ''), edits, ver: m.ver + 1 };
+  return worldEditsMemo;
+}
+function worldFeatures() {
+  const { edits, ver } = worldEdits();
+  const key = `${state.map.seed}|${state.mapVersion}|${ver}`;
   if (key === worldCache.key) return worldCache.list;
   const list = [];
   for (const t of state.map.tiles()) {
-    const f = featureAt(state.map.seed, t.q, t.r);
+    // map.js item (2026-11-23: features.js featureAt here listed buildings and Barricades as tokens → "undefined" dice)
+    const f = worldItemAt(state.map.seed, t.q, t.r);
     if (!f) continue;
     const ed = edits.get(f.id);
     if (ed?.gone) continue;
@@ -1264,13 +1638,16 @@ function recomputeSightSet() {
   for (let i = visionGrants.length - 1; i >= 0; i--) {
     const g = visionGrants[i];
     if (Number.isFinite(state.turn) && state.turn > g.until_turn) { visionGrants.splice(i, 1); continue; }
-    addDisc(g.q, g.r, DEFAULT_REVEAL_RADIUS);
+    addDisc(g.q, g.r, Number.isInteger(g.radius) ? g.radius : DEFAULT_REVEAL_RADIUS);   // Seeker: radius 5
   }
   if (!state.entities || !state.entities.length) { state.ui.sightSet = set; return; }
+  // City-Heart Relics (2026-12-07): the Ossuary's Shroud of Blindness — my snapshot's relic_sight "radius:until"
+  const blind = (() => { const s = String(state.entities.find(p => p.peer_id === state.myPeerId)?.relic_sight || ''); const n = Number(s.split(':')[0]); return s && Number.isInteger(n) ? n : null; })();
   for (const e of state.entities) {
     if (e.life <= 0) continue;
     if (!Number.isInteger(e.tile_q) || !Number.isInteger(e.tile_r)) continue;
     const mine = e.peer_id === state.myPeerId;
+    if (blind !== null) { if (mine) addDisc(e.tile_q, e.tile_r, blind); continue; }
     const ownedByMe = e.owner_peer_id === state.myPeerId;
     const alliedChar = sameSide(e);
     if (!(mine || ownedByMe || alliedChar)) continue;   // enemies don't share sight
@@ -1279,6 +1656,7 @@ function recomputeSightSet() {
   }
   state.ui.sightSet = set;
   checkEncounter(set);
+  maybeBanter(set);
 }
 
 function hexDistanceTo(e) {
@@ -1302,8 +1680,179 @@ function isGone(e) {
   return Number.isFinite(ls) && Date.now() - ls > GONE_MS;
 }
 
+// renderRoster runs every animation frame and rebuilds every row (skill-card canvases
+// included) from scratch — so only when what it shows changed, and at least once a second
+// for the clock-driven bits (⌛ gone, late portraits / class texts). Rebuilding 60×/s was the
+// main DOM churn of the phone HUD (2026-11-14 memory probe).
+// Dimension Out (rule_dimension_out, user 2026-11-16): the HUD button — "⇱ Dimension Out", while channelling
+// "⇱ Out in N" (rounds left; click = cancel). My snapshot's dim_out_until_turn is the truth (it survives a reload).
+function myDimOutLeft() {
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const until = Number(me?.dim_out_until_turn);
+  return Number.isFinite(until) && until >= 0 && typeof state.turn === 'number' ? Math.max(0, until - state.turn) : null;
+}
+function updateDimOutButton() {
+  const b = document.getElementById('dimout-btn');
+  if (!b) return;
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const left = myDimOutLeft();
+  b.hidden = !me || !!me.owner_peer_id || me.creature_id || !(me.life > 0);
+  b.classList.toggle('active', left != null);
+  // the phone's tool column (m-tools, user 2026-12-07 "in the most compact way"): the glyph, and the rounds left
+  b.textContent = IS_MOBILE_UI ? (left != null ? `⇱${left}` : '⇱') : left != null ? `⇱ Out in ${left}` : '⇱ Dimension Out';
+}
+function dimOutDone(m) {
+  logUI(`⇱ you left ${m.dimension || 'the dimension'} — back to the menu`, 'phase');
+  const ov = document.createElement('div');
+  ov.className = 'dimout-done';
+  ov.textContent = `⇱ You left ${m.dimension || 'the dimension'}. Back to the menu…`;
+  document.body.appendChild(ov);
+  // Desktop: the launcher panel is this page without ?peer. Phone: mobile-entry.mjs stops the peer in-process and
+  // serves the start menu on this same port again — wait until the menu (not the old peer) answers, then go.
+  if (!IS_MOBILE_UI) { setTimeout(() => { location.search = ''; }, 3500); return; }
+  const tryMenu = async (n = 0) => {
+    const up = await fetch('/api/dimensions/local', { cache: 'no-store' }).then(r => r.ok && r.json()).then(j => !!j?.ok).catch(() => false);
+    if (up || n > 60) location.href = '/'; else setTimeout(() => tryMenu(n + 1), 1000);
+  };
+  setTimeout(tryMenu, 2500);
+}
+setInterval(updateDimOutButton, 1000);
+// The nearest village (user 2026-11-25: "I cannot find villages"): a HUD pill with its name, race, compass direction
+// and distance — villages sit 35–55 hexes from the spawn, out of sight. A click walks towards it: the farthest hex I
+// know on the straight line there (the journey goes on as the map opens up; click again further on).
+function nearestVillageOf(me) {
+  if (!villageCatalog() || !state.map?.seed || !me || !Number.isInteger(me.tile_q)) return null;
+  return villagesNear(state.map.seed, me.tile_q, me.tile_r, 400)[0] || null;
+}
+function updateVillagePill() {
+  const el = document.getElementById('village-pill');
+  if (!el) return;
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const v = nearestVillageOf(me);
+  el.hidden = !v;
+  if (!v) return;
+  const d = Math.round(hexDistanceQR({ q: me.tile_q, r: me.tile_r }, v));
+  el.textContent = d <= (v.clear_radius ?? 9) ? `🏘 ${v.team} (${v.race_name}) — here` : `🏘 ${v.team} (${v.race_name}) — ${compass({ q: me.tile_q, r: me.tile_r }, v)}, ${d} hexes`;
+}
+setInterval(updateVillagePill, 1000);
+// Guidance (user 2026-12-05): up to 4 villages / outposts — the nearest always (the pill above), others within
+// GUIDE_NEAR hexes, and a village I visited when it is the nearest one in its compass direction — and one 📜 pill per
+// quest in my log (peer quest_log, ≤ 4): "📜 Goldbridge (Empire) quest: Bring me Turn Life — south-west, 38 hexes".
+const GUIDE_NEAR = 30, GUIDE_VILLAGES = 4;
+const visitedKey = () => `chaosd6.visitedVillages.${state.map?.seed || ''}`;
+function visitedVillages() { try { return new Set(JSON.parse(localStorage.getItem(visitedKey()) || '[]')); } catch { return new Set(); } }
+function markVisited(id) { const s = visitedVillages(); if (s.has(id)) return; s.add(id); try { localStorage.setItem(visitedKey(), JSON.stringify([...s].slice(-200))); } catch {} }
+function guideVillages(me) {
+  if (!villageCatalog() || !state.map?.seed || !me || !Number.isInteger(me.tile_q)) return [];
+  const here = { q: me.tile_q, r: me.tile_r };
+  const all = villagesNear(state.map.seed, here.q, here.r, 400);
+  for (const v of all) if (v.dist <= (v.clear_radius ?? 9)) markVisited(v.id);
+  const seen = visitedVillages(), firstInDir = new Map();
+  for (const v of all) { const c = compass(here, v); if (!firstInDir.has(c)) firstInDir.set(c, v.id); }
+  return all.filter((v, i) => i === 0 || v.dist <= GUIDE_NEAR || (seen.has(v.id) && firstInDir.get(compass(here, v)) === v.id)).slice(0, GUIDE_VILLAGES);
+}
+let guideSig = '';
+function updateGuidePills() {
+  const box = document.getElementById('guide-pills');
+  if (!box) return;
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const here = me && Number.isInteger(me.tile_q) ? { q: me.tile_q, r: me.tile_r } : null;
+  const where = (t) => { const d = Math.round(hexDistanceQR(here, t)); return d <= 2 ? 'here' : `${compass(here, t)}, ${d} hexes`; };
+  const items = [];
+  if (here) for (const v of guideVillages(me).slice(1)) items.push({ cls: 'village far', key: `v:${v.id}`, text: `🏘 ${v.team} (${v.race_name}) — ${v.dist <= (v.clear_radius ?? 9) ? 'here' : where(v)}`, title: `${v.team} — click: walk towards it`, to: v });
+  for (const x of (state.questLog || []).slice(0, 6)) {
+    const at = Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : null;
+    if (x.kind === 'effect') {   // Vision (2026-12-06): where an effect card lies
+      items.push({ cls: 'quest', key: `q:${x.id}`, text: `🔮 Vision: ${x.name}${here && at ? ` — ${where(at)}` : ''}`, title: `${x.name} lies in the ${x.where || 'building'} at (${x.q},${x.r})${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.where || x.name, race_name: 'Vision' } : null });
+      continue;
+    }
+    const head = `📜 ${x.team ? `${x.team.replace(/ (Village|Outpost)$/, '')}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}`;
+    items.push({ cls: `quest${x.ready ? ' ready' : ''}`, key: `q:${x.id}`, text: `${head}${here && at ? ` — ${x.goal && !x.ready ? `${x.goal}: ` : ''}${where(at)}` : ''}`, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${at ? (x.goal && !x.ready ? ` — the goal: ${x.goal} — click: walk there` : ' — click: walk towards the village') : ''}`, to: at });
+  }
+  const sig = items.map(i => `${i.key}|${i.text}|${i.cls}`).join('\n');
+  if (sig === guideSig) return;
+  guideSig = sig;
+  box.replaceChildren(...items.map(i => {
+    const el = document.createElement('span');
+    el.className = `pill ${i.cls}`; el.textContent = i.text; el.title = i.title; el.setAttribute('role', 'button'); el.tabIndex = 0;
+    if (i.to) el.addEventListener('click', (e) => { e.stopPropagation(); walkTowardsVillage(i.to); });
+    return el;
+  }));
+}
+setInterval(updateGuidePills, 1000);
+function walkTowardsVillage(to = null) {
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const v = to || nearestVillageOf(me);
+  if (!v || !me) return;
+  v.team ||= 'the quest village'; v.race_name ||= '?';
+  const a = { q: me.tile_q, r: me.tile_r }, gate = v.wall?.outer || { q: v.q, r: v.r };   // the gate guard's post, else the centre
+  const n = hexDistanceQR(a, gate), blocked = blockedTilesExcluding(me.peer_id);
+  for (let k = n; k >= 1; k--) {   // cube lerp a → gate, the farthest known, reachable hex first
+    const t = k / n, x = a.q + (gate.q - a.q) * t, z = a.r + (gate.r - a.r) * t, y = -x - z;
+    let rx = Math.round(x), rz = Math.round(z); const ry = Math.round(y);
+    const dx = Math.abs(rx - x), dy = Math.abs(ry - y), dz = Math.abs(rz - z);
+    if (dx > dy && dx > dz) rx = -ry - rz; else if (!(dy > dz)) rz = -rx - ry;
+    if (!knownHex(rx, rz)) continue;
+    const path = findPath(a, { q: rx, r: rz }, blocked, knownHex);
+    if (!path.length) continue;
+    state.ui.chasePeerId = null; state.ui.destinationTile = { q: rx, r: rz }; state.ui.pathPlan = path; state.ui.selectedTarget = path[0];
+    logUI(`🏘 walking towards ${v.team} (${v.race_name}) — ${compass(a, v)}, ${n} hexes${k < n ? `; the map ends ${n - k} hexes short, click again further on` : ''}`, 'phase');
+    return;
+  }
+  logUI(`🏘 ${v.team} lies ${compass(a, v)}, ${n} hexes — no known way there yet`, 'phase');
+}
+// Unattended characters (rule_unattended_character, user 2026-11-16): "make some visual leader flag and the
+// unattended characters that those player is leading a status of 'follow <this leader character>'".
+// Roster tags: ⚑ leader N on a master, "follow <leader>" on its followers, "unattended" on a leaderless one.
+function followLeaderName(e) {
+  if (!e?.led_by) return '';
+  return state.entities.find(p => p.peer_id === e.led_by)?.name || peerShort(e.led_by);
+}
+function unattendedTagsHtml(e) {
+  const out = [];
+  if (e?.ai_role === 'builder') out.push('<span class="ros-builder" title="NPC builder (AI skirmish): raises Barricades next to itself, avoids fights">🔨 builder</span>');
+  // GameModels villagers (2026-11-24): their village team and role; neutral unless their village is hostile to you.
+  if (e?.npc_id) {
+    const n = villageCatalog()?.npcs?.[e.npc_id];
+    const hostile = String(e.hostile_to_csv || '').split(',').includes(state.myPeerId);
+    out.push(`<span class="ros-village${hostile ? ' hostile' : ''}" title="${escHtml(`${e.team_name || 'village'} — ${npcRoleWords(n)}${e.follower ? ', follows its hero' : hostile ? ', hostile to you' : ', neutral'}`)}">🏘 ${escHtml(e.follower ? 'follower' : n?.role === 'quest_giver' ? 'quests' : n?.role?.replace('_', ' ') || 'villager')}</span>`);
+    if (e.siege_class) { const k = n?.siege || {}; out.push(`<span class="ros-builder" title="${escHtml(`${e.siege_class}: ${k.kind === 'ram' ? `next to a wall for ${k.rounds || 3} actions in a row breaks it` : `shoots ${k.min}–${k.max} hexes once a turn${k.kind === 'ballista' ? ', hurting every foe on the first ' + k.max + ' hexes of the line' : ''}`}; only Empty Posture / Empty Move`)}">⚙ ${escHtml(e.siege_class)}</span>`); }
+    if (n?.unit?.breath) out.push(`<span class="ros-village hostile" title="Breath Attack: each Attack hits every enemy within ${n.unit.breath.range}${(n.unit.tags || []).includes('flying') ? '; flies over walls' : ''}">🔥 breath ${n.unit.breath.range}</span>`);
+    if (e.diplomat_spy) out.push('<span class="ros-follow" title="a spy mission: led into the other village it sows mistrust (−5 % between the two)">🗡 spy</span>');
+    else if (e.diplomat_to) out.push('<span class="ros-follow" title="an envoy on its way: led into the other village both think better of each other (+5 %)">🕊 envoy</span>');
+    if (e.homeward_to) out.push('<span class="ros-follow" title="walked home to its village: +5 % with it">🏠 homeward</span>');
+  }
+  if (Number(e?.leader) > 0) out.push(`<span class="ros-leader" title="leads ${e.leader} unattended character${e.leader === 1 ? '' : 's'}">⚑ leader ${e.leader}</span>`);
+  if (e?.shadow_of) out.push(e.led_by ? `<span class="ros-follow" title="unattended — its player closed the game; it follows its master">follow ${escHtml(followLeaderName(e))}</span>`
+    : '<span class="ros-follow" title="unattended — its player closed the game; the computer holds its ground">unattended</span>');
+  return out.join('');
+}
+// The roster's tag line under the unit name (user 2026-12-04: a long name hid them): alignment, combo, team name, side
+// badge, then the role tags. Monsters carry no alignment, so theirs is the combo + the "Monster" badge.
+function alignmentTagHtml(e) {
+  // alignment (2026-11-25): heroes and NPCs carry one (percent of good); monsters none
+  if (!Number.isFinite(e?.alignment_pct)) return '';
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  const gap = e.peer_id !== state.myPeerId && Number.isFinite(me?.alignment_pct) ? Math.abs(me.alignment_pct - e.alignment_pct) : null;
+  return `<span class="ros-builder" title="${escHtml(`alignment ${e.alignment_pct}% good (${alignmentWords(e.alignment_pct)})${gap != null ? ` — ${gap}% from yours${gap > ALIGN_HOSTILE_GAP && villageCatalog()?.npcs?.[e.npc_id]?.role === 'wanderer' ? ': this wanderer is hostile to you' : ''}` : ''}`)}">☯ ${e.alignment_pct}%</span>`;
+}
+function comboTagHtml(e) {
+  const seq = String(e?.combo_seq_csv || '').split(',').filter(Boolean).map(s => s.toUpperCase());
+  if (!seq.length) return '';
+  const slot = e.combo_active ? (e.combo_slot | 0) : -1;
+  return `<span class="ros-combo${slot >= 0 ? ' armed' : ''}" title="${escHtml(`combo ${seq.join(' → ')}${slot >= 0 ? ` — armed, slot ${slot + 1} of ${seq.length}` : ''}`)}">✦ ${seq.map((s, i) => i === slot ? `<b>${escHtml(s)}</b>` : escHtml(s)).join('·')}</span>`;
+}
+let _rosterSig = '';
 function renderRoster() {
   const el = document.getElementById('roster');
+  let sig;
+  try {
+    sig = JSON.stringify([Math.floor(Date.now() / 1000), state.entities, state.myPeerId, state.ui.logFilterPeerId, [..._expandedRosterIds],
+      state.classStrike, state.destroy, state.locked, state.phylacteryMode, state.queuedPhylactery, state.queuedEffect, state.queuedLink,
+      state.queuedEffect != null ? state.hand?.[state.queuedEffect]?.card_id : null, state.mapVersion, sourceEpoch()]);
+  } catch { sig = String(Math.random()); }
+  if (sig === _rosterSig && el.childElementCount) return;
+  _rosterSig = sig;
   el.innerHTML = '';
   const activeFilter = state.ui.logFilterPeerId;
   const head = document.createElement('div');
@@ -1316,9 +1865,10 @@ function renderRoster() {
   const isMe = e => e.peer_id === state.myPeerId, isDead = e => (e.life ?? 0) <= 0 || isGone(e);
   const rosterList = IS_MOBILE_UI ? [...state.entities].sort((a, b) => (isMe(b) - isMe(a)) || (isDead(a) - isDead(b))) : state.entities;
   for (const e of rosterList) {
+    if (hiddenFromMe(e)) continue;   // Invisibility: an invisible enemy is not listed
     const row = document.createElement('div');
     const expanded = _expandedRosterIds.has(e.peer_id);
-    row.className = `ros ${sameSide(e) ? 'ally' : 'enemy'} ${sideOfAlliance(e.alliance) === 'C' ? 'team-c' : ''} ${e.life > 0 ? '' : 'dead'} ${isGone(e) ? 'gone' : ''} ${activeFilter === e.peer_id ? 'filter-active' : ''} ${expanded ? 'expanded' : ''}`;
+    row.className = `ros ${sameSide(e) ? 'ally' : 'enemy'} ${sideOfAlliance(e.alliance) === 'C' ? 'team-c' : sideOfAlliance(e.alliance) === 'D' ? 'team-d' : ''} ${e.life > 0 ? '' : 'dead'} ${isGone(e) ? 'gone' : ''} ${activeFilter === e.peer_id ? 'filter-active' : ''} ${expanded ? 'expanded' : ''}`;
     row.dataset.peerId = e.peer_id;
     const srcTag = (e.source_id || e.sourceId || '').split('_').slice(1, 3).join(' ');
     const tier = e.tier && e.tier !== 'self' ? ` · ${e.tier === 'strong' ? 'in contact' : e.tier}` : '';
@@ -1333,7 +1883,10 @@ function renderRoster() {
       if (!Number.isFinite(v)) return '—';
       const mod = statTokens.filter(t => t.stat === key).reduce((a, t) => a + t.value, 0);
       const bld = buildingStatOf(e, key);
-      return `${mod ? `${v}${mod > 0 ? '+' : '−'}${Math.abs(mod)}` : v}${bld ? `+${bld}⌂` : ''}`;
+      const tile = tileStatOf(e, key);
+      // ∀ Awake (2026-12-11: "its ability does not work" — the lend counted in the resolver but showed nowhere)
+      let lend = 0; try { lend = Number(JSON.parse(e.awake_lend_json || 'null')?.stats?.[key]) || 0; } catch {}
+      return `${mod ? `${v}${mod > 0 ? '+' : '−'}${Math.abs(mod)}` : v}${bld ? `+${bld}⌂` : ''}${tile ? `+${tile}◆` : ''}${lend ? `+${lend}☀` : ''}`;
     };
     const lost = e.lost_actions > 0 ? `<span class="pill perm" title="lost actions">⏳ ${e.lost_actions}</span>` : '';
     let pens = [];
@@ -1349,7 +1902,10 @@ function renderRoster() {
     const isEnemyRow = !mine && !sameSide(e) && e.life > 0;
     // Phylactery pick: an enemy's permanents become clickable (class cards excepted).
     const permPills = isEnemyRow && state.phylacteryMode;
-    const permLabel = s => `${s.replace(/^(skill|effect)_/, '').replace(/_/g, ' ')}${permPower[s] ? ` ⚄${permPower[s]}` : ''}`;
+    // Monster natural permanents stand in copies (perm_copies_json, rule_monster_natural_permanents): "earthquake ×2 ⚄6".
+    let permCopies = {};
+    try { permCopies = JSON.parse(e.perm_copies_json || '{}') || {}; } catch {}
+    const permLabel = s => `${s.replace(/^(skill|effect)_/, '').replace(/_/g, ' ')}${permCopies[s] > 1 ? ` ×${permCopies[s]}` : ''}${permPower[s] ? ` ⚄${permPower[s]}` : ''}`;
     const perms = allPerms.filter(s => !s.startsWith('class_')).map(s => permPills
       ? `<span class="pill perm clickable${state.queuedPhylactery?.peer_id === e.peer_id && state.queuedPhylactery?.perm === s ? ' active' : ''}" data-perm="${s}" title="Phylactery — shatter ${permLabel(s)} at the end of this action">💀 ${permLabel(s)}</span>`
       : permLabel(s));
@@ -1361,6 +1917,13 @@ function renderRoster() {
       return `<span class="pill ${cls}${mine || linkPick ? ' clickable' : ''}${on ? ' active' : ''}" data-stat="${key}" title="${title}">${on ? (mine ? '⚒ ' : '🔗 ') : ''}${label[0] === 'W' && label.length > 5 ? 'Wi' : label[0]} ${stat(flat, key)}</span>`;
     };
     const permIds = (e.permanents_csv || '').split(',').filter(Boolean);
+    // Temporary permanents (2026-12-05): a broken Fortress' bonus — stacks on the stat, power = its value; an enemy's is
+    // tapped to aim my emission of that stat at it (Rule 24); destroyed it is simply gone.
+    const tempPills = statTokens.filter(t => t.temp && t.value > 0).map(t => {
+      const aimed = state.destroy?.perm === t.id && state.destroy?.owner === e.peer_id;
+      const sn = t.stat ? t.stat[0].toUpperCase() + t.stat.slice(1) : '?';
+      return `<span class="pill perm temp-perm${isEnemyRow ? ' clickable' : ''}${aimed ? ' active' : ''}" data-temp="${escHtml(t.id)}" data-temp-stat="${escHtml(t.stat || '')}" title="${escHtml(t.label || 'Fortress')} — temporary permanent: ${sn} +${t.value} (power ${t.value})${isEnemyRow ? '. Tap to emit your ' + sn + ' at it (Rule 24)' : ''}">${aimed ? '⚒ ' : '🏰 '}${escHtml(sn)} +${t.value}</span>`;
+    }).join('');
     const headQR = `(${e.tile_q ?? e.tile?.q},${e.tile_r ?? e.tile?.r})`;
     // Spirit links held, afflictions suffered (Sleep / Confusion), traps laid (count only — face down).
     let links = [], afflictions = [], traps = [];
@@ -1369,7 +1932,7 @@ function renderRoster() {
     try { traps = JSON.parse(e.traps_json || '[]'); } catch {}
     const nameOf = id => state.entities.find(p => p.peer_id === id)?.name || peerShort(id);
     const extraPills = [
-      links.length && allPerms.includes('effect_spirit_link') ? `<span class="pill perm" title="Spirit Link">🔗 ${links.map(l => `${nameOf(l.from)} ${l.stat}`).join(', ')}</span>` : '',
+      links.length && allPerms.some(id => fxUi(id).link) ? `<span class="pill perm" title="Spirit Link">🔗 ${links.map(l => `${nameOf(l.from)} ${l.stat}`).join(', ')}</span>` : '',
       afflictions.length ? `<span class="pill perm" title="afflicted">😵 ${afflictions.map(a => `${a.effect_id.replace(/^effect_/, '')} by ${nameOf(a.by)}`).join(', ')}</span>` : '',
       traps.length ? `<span class="pill perm" title="${mine ? traps.map(t => `${t.effect_id.replace(/^effect_/, '')} at (${t.q},${t.r})`).join(', ') : 'traps laid (face down)'}">🪤 ${traps.length}</span>` : '',
     ].join('');
@@ -1395,19 +1958,37 @@ function renderRoster() {
       const nm = classId.replace(/^class_/, '').replace(/_/g, ' ');
       const state_ = archived ? ' · archived' : tapped ? ' · tapped' : '';
       const pillTitle = `${nm[0].toUpperCase()}${nm.slice(1)}${state_} — ${state.classTexts?.[classId] || 'class'}\nStats: ${classStatsLine(classId, colours)}`.replace(/"/g, '&quot;');
-      return `<span class="pill cls${archived ? ' archived' : ''}" data-class="${classId}" title="${pillTitle}">⚜ ${nm}${tapped && !archived ? ' ⟳' : ''} ${chips}</span>`;
+      return `<span class="pill cls${archived ? ' archived' : ''}" data-class="${classId}" title="${pillTitle}">⚜ ${nm}${effectSourceBadge(classId, { compact: true })}${tapped && !archived ? ' ⟳' : ''} ${chips}</span>`;   // CH: a foreign class shows its branch
+    })();
+    // C1 ruling 2026-11-16 (Necromancer "destroy reanimated"): a unit a class raised shows its Harmony / Concentration;
+    // an adjacent enemy's chip (one click) aims this action's Will emission at it — a 6 strikes it, both struck → destroyed.
+    const reanimPill = (() => {
+      if (!e.raised_by) return '';
+      // Phase 5: the struck elements = <raised_by>.down of the unit's class state; which elements / die = the raiser's
+      // data.destroy_reanimated (class_ui reanim).
+      const down = new Set(classStateNs(e.class_state_json, e.raised_by).down || []);
+      const rc = state.classUi?.[e.raised_by]?.reanim || { elements: ['elem_harmony', 'elem_concentration'], die: 6 };
+      const elName = (el) => el.replace('elem_', '');
+      const can = isEnemyRow && hexDistanceTo(e) <= 1 && (e.life ?? 0) > 0;
+      const chips = rc.elements.map(el => {
+        const isDown = down.has(el), queued = state.destroy?.reanimated === e.peer_id && state.destroy?.elem === el;
+        const title = isDown ? `${elName(el)} struck` : can ? `${elName(el)} — click to emit Will against it (needs a ${rc.die})` : elName(el);
+        return `<span class="chip will${isDown ? ' down' : ''}${can && !isDown ? ' clickable' : ''}${queued ? ' active' : ''}" data-reanim-elem="${el}" title="${title}">${queued ? '⚒' : ''}${elName(el)[0].toUpperCase()}</span>`;
+      }).join('');
+      const names = rc.elements.map(el => elName(el)[0].toUpperCase() + elName(el).slice(1));
+      return `<span class="pill cls" title="reanimated by ${escHtml(String(e.raised_by).replace(/^class_/, ''))} — strike ${names.join(' and ')} with a ${rc.die} (any order, separate actions) to destroy it">☠ ${chips}</span>`;
     })();
     const team = teamLabel(e);
     const teamClass = /Team|You/.test(team) ? 'team-own' : team === 'Monster' || team === 'Enemy' ? 'team-foe' : 'team-ally';
-    row.innerHTML = `<button type="button" class="ros-filter" title="filter the event log on this peer${activeFilter === e.peer_id ? ' (currently active)' : ''}" data-filter="1">⛬</button>${thumb}<span class="txt"><span class="nm">${escHtml(e.name)}${e.team_name ? `<span class="team-name" title="profile team">${escHtml(e.team_name)} team</span>` : ''}<span class="team" title="ally"></span></span>
+    row.innerHTML = `<button type="button" class="ros-filter" title="filter the event log on this peer${activeFilter === e.peer_id ? ' (currently active)' : ''}" data-filter="1">⛬</button>${thumb}<span class="txt"><span class="nm">${escHtml(e.name)}</span><span class="ros-tags">${e.ruler_of ? `<span class="ros-builder" title="${escHtml(e.ruler_of)} (chosen at 90 % relationship)">👑 ${escHtml(String(e.ruler_of).split('; ')[0].split(' of ')[0])}</span>` : ''}${alignmentTagHtml(e)}${comboTagHtml(e)}${e.team_name ? `<span class="team-name" title="profile team">${escHtml(e.team_name)} team</span>` : ''}<span class="team" title="ally"></span>${unattendedTagsHtml(e)}</span>
       <span class="st">${escHtml(srcTag)} · hp ${e.life}/${e.life_max || e.lifeMax} · ${headQR}${escHtml(tier)}</span>
       <span class="stats">
         ${pill('v', 'vitality', 'Vitality', 'stat_vitality')}
         ${pill('w', 'world', 'World', 'stat_world')}
         ${pill('m', 'matter', 'Matter', 'stat_matter')}
         ${pill('wi', 'will', 'Will', 'stat_will')}
-        ${classPill}
-        ${lost}${countered.length ? `<span class="pill perm" title="countered this turn">✨ ${countered.join(', ')}</span>` : ''}${extraPills}
+        ${classPill}${reanimPill}
+        ${lost}${countered.length ? `<span class="pill perm" title="countered this turn">✨ ${countered.join(', ')}</span>` : ''}${tempPills}${extraPills}
       </span>
       ${permIds.length ? '<div class="perm-cards" data-count="' + permIds.length + '"></div>' : ''}
       </span>`;
@@ -1431,10 +2012,10 @@ function renderRoster() {
     // — the icon canvas has to be a live node so the sprite paints into it.
     if (permIds.length) {
       const stack = row.querySelector('.perm-cards');
-      // Over three permanents: default-collapse into a chevron that expands
+      // Over six permanents (user 2026-11-27, was three): default-collapse into a chevron that expands
       // in place. Keeps the roster scannable while still a click away from
       // the full stack.
-      const collapsed = permIds.length > 3;
+      const collapsed = permIds.length > 6;
       if (collapsed) stack.classList.add('collapsed');
       // Pass the point-buy die per card so a corner badge shows next to the
       // icon (Rule 12/24). Class cards keep their chip-based colour UI.
@@ -1443,39 +2024,40 @@ function renderRoster() {
         powerBadge: pid.startsWith('class_') ? null : (permPower[pid] || null),
       }));
       fillSkillCardStack(stack, stackItems, { variant: 'strip', badge: 'perm' });
-      // Enemy permanents: double-click emits my best point-buy stat (Rule 24)
-      // at that perm. The server rolls the die; if it beats the perm's power
-      // the perm shatters at the end of this action.
-      if (isEnemyRow && !state.locked) {
-        for (const node of stack.querySelectorAll('.skill-card')) {
-          const pid = node.dataset.id;
-          if (!pid || pid.startsWith('class_')) continue;
+      // Every permanent card (mine or anyone's): a tap shows what it is (user 2026-12-01). On an enemy's, a second tap
+      // within 450 ms (a double tap / double-click — tracked here, not by 'dblclick', since the roster re-renders
+      // between the two taps) emits my best stat of that permanent's elements at it (Rule 24 point-buy); the peer
+      // aims it at the closest adjacent enemy, so the enemy must stand next to my hero.
+      for (const node of stack.querySelectorAll('.skill-card')) {
+        const pid = node.dataset.id;
+        if (!pid) continue;
+        const enemyPerm = isEnemyRow && !pid.startsWith('class_');
+        const stats = enemyPerm ? permStats(pid) : [];
+        if (enemyPerm) {
           node.classList.add('enemy-perm');
-          const stats = permStats(pid);
-          const queued = stats.length && state.destroy?.stat && stats.includes(state.destroy.stat);
-          if (queued) node.classList.add('destroy-queued');
-          node.addEventListener('dblclick', (ev) => {
-            ev.stopPropagation();
-            if (state.locked || !stats.length) return;
-            const me = state.entities.find(p => p.peer_id === state.myPeerId);
-            const myStat = (k) => Number(me?.[`stat_${k}`] ?? me?.stats?.[k]) || 0;
-            const best = stats.slice().sort((a, b) => myStat(b) - myStat(a))[0];
-            uilog('destroy-perm', { detail: `${e.peer_id} ${pid} via ${best}` });
-            send({ kind: 'destroy', stat: best });
-            cancelPathJourney('manual pick');
-            logUI(`⚒ emit ${best} at ${e.name}'s ${pid.replace(/^(skill|effect)_/, '')}`, 'phase');
-          });
+          if (state.destroy?.perm ? state.destroy.perm === pid && state.destroy.owner === e.peer_id : stats.length && state.destroy?.stat && stats.includes(state.destroy.stat)) node.classList.add('destroy-queued');
         }
+        node.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          // One tap (user 2026-12-05): on an enemy's permanent it aims my Rule 24 emission at it (again: withdrawn);
+          // the info card shows either way. A double tap / double-click reports once (the phone's tap is also a click).
+          const key = `${e.peer_id}|${pid}`, now = performance.now();
+          const repeat = rosterPermTap.key === key && now - rosterPermTap.at < 350;
+          rosterPermTap = { key, at: now };
+          if (repeat) return;
+          if (enemyPerm) destroyRosterPerm(e, pid, stats);
+          showPermInfo(e, pid, enemyPerm ? stats : null, ev.clientX, ev.clientY);
+        });
       }
       if (collapsed) {
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'perm-toggle';
-        toggle.textContent = `+${permIds.length - 2} more…`;
+        toggle.textContent = `+${permIds.length - 6} more…`;
         toggle.addEventListener('click', (ev) => {
           ev.stopPropagation();
           const isOpen = stack.classList.toggle('open');
-          toggle.textContent = isOpen ? 'collapse' : `+${permIds.length - 2} more…`;
+          toggle.textContent = isOpen ? 'collapse' : `+${permIds.length - 6} more…`;
         });
         stack.appendChild(toggle);
       }
@@ -1487,8 +2069,25 @@ function renderRoster() {
       // Skill cards inside this row shouldn't toggle the log filter when the
       // user is reading one — only the empty region / name counts.
       if (ev.target.closest('.skill-card') || ev.target.closest('.perm-toggle')) return;
+      const tempEl = ev.target.closest('[data-temp]');
+      if (tempEl) { ev.stopPropagation(); if (isEnemyRow) destroyRosterPerm(e, tempEl.dataset.temp, [tempEl.dataset.tempStat].filter(Boolean), `${tempEl.dataset.tempStat} Fortress bonus`); return; }
+      // The portrait: centre the map on that unit (my own = follow my hero again) — user 2026-12-01.
+      if (ev.target.closest('.thumb')) {
+        if (mine) rendererRef?.recentre();
+        else if (Number.isInteger(e.tile_q) && Number.isInteger(e.tile_r)) rendererRef?.centreOn(e.tile_q, e.tile_r);
+      }
       // An enemy class colour chip: first click arms it, the second sends the strike (destroy with class + elem).
       const chipEl = ev.target.closest('.chip.clickable');
+      if (chipEl && isEnemyRow && chipEl.dataset.reanimElem) {   // C1 ruling 2026-11-16: a reanimated unit's element
+        ev.stopPropagation();
+        if (state.locked) return;
+        const elem = chipEl.dataset.reanimElem;
+        uilog('reanim-strike', { detail: `${e.peer_id} ${elem}` });
+        send({ kind: 'destroy', stat: 'will', reanimated: e.peer_id, elem });
+        cancelPathJourney('manual pick');
+        logUI(`⚒ emit Will against ${e.name}'s ${elem.replace('elem_', '')} — a die of 6 strikes it; both struck destroy the reanimated unit`, 'phase');
+        return;
+      }
       if (chipEl && isEnemyRow && chipEl.dataset.classStat) {
         ev.stopPropagation();
         if (state.locked) return;
@@ -1512,7 +2111,10 @@ function renderRoster() {
         // general_ux_tokens: the token element for the queued cast (Artifice) — cycle the clicked stat's elements.
         ev.stopPropagation();
         if (state.locked) return;
-        const elems = Object.keys(ELEM_STAT).filter(el => ELEM_STAT[el] === pillEl.dataset.stat);
+        // Fossilization (elem_choice): only its Earth / Vitality alternatives — the Matter pill gives Earth.
+        const only = state.hand[state.queuedEffect]?.elem_choice;
+        const elems = Object.keys(ELEM_STAT).filter(el => ELEM_STAT[el] === pillEl.dataset.stat && (!only || only.includes(el)));
+        if (!elems.length) return;
         const cur = elems.indexOf(state.queuedElem);
         const next = cur >= 0 && cur < elems.length - 1 ? elems[cur + 1] : cur === elems.length - 1 ? state.queuedElem : elems[0];   // last one again → cleared (peer toggles)
         uilog('elem', { detail: next });
@@ -1584,11 +2186,10 @@ function myEmissionPreview() {
   const q0 = state.queued[0];
   const classId = (me.permanents_csv || '').split(',').find(s => s.startsWith('class_')) || me.class_id || '';
   const pickCode = q0 === 'EMPTY'
-    ? ((state.target && typeof state.target === 'object' && 'q' in state.target) ? 'EM' : 'EP')
+    ? emptySlotCode()
     : (typeof q0 === 'number' ? state.hand[q0]?.code : null);
   const pickEmits = pickCode === 'P' || pickCode === 'EP'
-    || (pickCode === 'A' && classId === 'class_reaver')
-    || (pickCode === 'M' && classId === 'class_monk');
+    || (!!classId && clsEmits(pickCode));   // C1 ruling 2026-11-16 (Reaver A, Barbarian B, Monk M / EM)
   if (pickEmits && !idxs.length) parts.push('✺');
   if (state.destroy?.stat) parts.push(`⚒ ${state.destroy.stat}`);
   return parts.join(' · ');
@@ -1622,7 +2223,12 @@ function statPillsHtml(e) {
     const v = e[flat] ?? e.stats?.[key];
     if (!Number.isFinite(v)) return '—';
     const b = buildingStatOf(e, key);
-    return b ? `${v}<b class="bld-plus" title="the building under it">+${b}⌂</b>` : v;
+    // Stat tokens (Artifice, a broken Fortress …) as the roster shows them: base±tokens.
+    const mod = statTokenSumOf(e, key);
+    const base = mod ? `${v}${mod > 0 ? '+' : '−'}${Math.abs(mod)}` : v;
+    const tile = tileStatOf(e, key);
+    const tileHtml = tile ? `<b class="tile-plus" title="bonus tile token(s) under it (Fossilization, Ice Blast, Artifice, a world feature …)">+${tile}◆</b>` : '';
+    return b ? `${base}<b class="bld-plus" title="the building under it">+${b}⌂</b>${tileHtml}` : `${base}${tileHtml}`;
   };
   return `
     <span class="pill v"  title="Vitality">V ${stat('stat_vitality', 'vitality')}</span>
@@ -1768,31 +2374,10 @@ let _hoverCardKey = null;
 // hovered a unit, the card is still rendered without the extra chips/info.
 // Invalidate the cached key so the next mousemove rebuilds with the new data.
 onEntityExtraReady(() => { _hoverCardKey = null; });
-function renderHoverCard(clientX, clientY) {
-  const card = document.getElementById('hover-card');
-  if (!card) return;
-  const pid = state.ui.hoverPeerId;
-  const p = pid ? state.entities.find(e => e.peer_id === pid) : null;
-  const res = p ? resOf(p) : null;
-  // No unit under the cursor: fall back to a one-line card for whatever map
-  // object sits on the hovered hex (building / landmark / scatter).
-  const obj = !p && state.ui.hoverTile ? objectAt(state.ui.hoverTile.q, state.ui.hoverTile.r) : null;
-  // The detail card already shows this object — no one-liner on top of it.
-  const detailOpen = obj && state.ui.objectCard && state.ui.objectCard.q === obj.q && state.ui.objectCard.r === obj.r;
-  if ((!p && !obj) || detailOpen) { card.hidden = true; _hoverCardKey = null; return; }
-  card.hidden = false;
-  card.classList.toggle('object', !!obj);
-  card.classList.toggle('unit', !!p);
-  // Rebuild innerHTML on identity change so the detail section fits whatever
-  // caller is active (unit vs. object). The hover card re-mounts on every
-  // mousemove; keeping it DOM-light avoids layout churn — plus the key below
-  // skips the rebuild when nothing material has changed.
-  const key = p
-    ? `U:${p.peer_id}|${p.life}/${p.life_max}|${p.permanents_csv || ''}|${p.peer_id === state.myPeerId ? state.hand.filter(c=>isSkill(c)).map(c=>c.card_id).join(',') : ''}`
-    : `O:${obj.q},${obj.r}|${obj.id || obj.label || obj.kind}`;
-  const dirty = key !== _hoverCardKey;
-  _hoverCardKey = key;
-  if (dirty && p) {
+// A unit's info (portrait, hp, stats, class, permanents, my held skills): the hover card's body, also shown inside the
+// talk card of a unit I lead / a friendly hero (user 2026-12-01: the commands dialogue had hidden its stats and class).
+function fillUnitCard(card, p) {
+  const res = resOf(p);
     const sub = res ? `${res._entryName || ''}${res.wbc3_name ? ' · ' + res.wbc3_name : ''}${res.wbc3_race ? ' (' + res.wbc3_race + ')' : ''}` : (p.source_id || '');
     const srcPath = res?.sprites?.info?.path || res?.portrait?.path || '';
     const src = srcPath ? assetUrl(srcPath) : '';
@@ -1866,7 +2451,33 @@ function renderHoverCard(clientX, clientY) {
     }
     const skillWrap = card.querySelector('.hc-skills');
     if (skillWrap) fillSkillCardStack(skillWrap, heldSkillIds, { variant: 'tooltip' });
-  } else if (dirty && obj) {
+}
+function renderHoverCard(clientX, clientY) {
+  const card = document.getElementById('hover-card');
+  if (!card) return;
+  const pid = state.ui.hoverPeerId;
+  const p = pid ? state.entities.find(e => e.peer_id === pid) : null;
+  const res = p ? resOf(p) : null;
+  // No unit under the cursor: fall back to a one-line card for whatever map
+  // object sits on the hovered hex (building / landmark / scatter).
+  const obj = !p && state.ui.hoverTile ? objectAt(state.ui.hoverTile.q, state.ui.hoverTile.r) : null;
+  // The detail card already shows this object — no one-liner on top of it.
+  const detailOpen = obj && state.ui.objectCard && state.ui.objectCard.q === obj.q && state.ui.objectCard.r === obj.r;
+  if ((!p && !obj) || detailOpen) { card.hidden = true; _hoverCardKey = null; return; }
+  card.hidden = false;
+  card.classList.toggle('object', !!obj);
+  card.classList.toggle('unit', !!p);
+  // Rebuild innerHTML on identity change so the detail section fits whatever
+  // caller is active (unit vs. object). The hover card re-mounts on every
+  // mousemove; keeping it DOM-light avoids layout churn — plus the key below
+  // skips the rebuild when nothing material has changed.
+  const key = p
+    ? `U:${p.peer_id}|${p.life}/${p.life_max}|${p.permanents_csv || ''}|${sourceEpoch()}|${p.peer_id === state.myPeerId ? state.hand.filter(c=>isSkill(c)).map(c=>c.card_id).join(',') : ''}`
+    : `O:${obj.q},${obj.r}|${obj.id || obj.label || obj.kind}`;
+  const dirty = key !== _hoverCardKey;
+  _hoverCardKey = key;
+  if (dirty && p) fillUnitCard(card, p);
+  else if (dirty && obj) {
     const src = obj ? assetUrl(obj.path) : '';
     card.innerHTML = `
       <div class="hc-head">
@@ -1896,7 +2507,29 @@ function renderHoverCard(clientX, clientY) {
 // placer is a pure function of (dim seed, q, r); the catalogs load lazily, so
 // a hex can briefly report "nothing" right after connect. Returns
 // {label, kind, path, id, biome, desc, q, r} or null.
+// The hex card also lists the tile tokens standing there (2026-11-23: the map shows them as small buildings, not
+// numbered dice): a world item "Grove — Vitality +3 while you stand here", an effect token "Earth bonus +4 (by Ana)".
+function tokenLines(q, r) {
+  const out = [];
+  const nm = (el) => elementById.get(el)?.name || String(el || '').replace(/^elem_/, '');
+  for (const p of state.entities) { try { for (const t of JSON.parse(p.tile_tokens_json || '[]')) if (t.q === q && t.r === r) out.push({ t, by: p }); } catch {} }
+  try { for (const t of worldFeatures()) if (t.q === q && t.r === r) out.push({ t, by: null }); } catch {}
+  return out.map(({ t, by }) => ({ t, text: t.world ? `${t.item || 'World item'} — ${nm(t.elem)} +${t.value} while you stand here`
+    : t.kind === 'defence' ? `Defence token +${t.value / 10} HP (cumulative; a hit on this hex is cut by it, then it is used up)${by?.name ? ` — by ${by.name}` : ''}`
+    : `${nm(t.elem)} ${t.kind === 'shield' ? 'shield' : 'bonus'} ${t.kind === 'shield' ? '' : '+'}${t.value}${t.druid ? ' (Druid stone)' : ''}${by?.name ? ` — by ${by.name}` : ''}` }));
+}
 function objectAt(q, r) {
+  const o = objectAtBase(q, r);
+  if (!Number.isInteger(q) || !Number.isInteger(r) || !state.map.has(q, r)) return o;
+  const toks = tokenLines(q, r);
+  if (!toks.length) return o;
+  const list = `Tokens here:\n${toks.map(x => `• ${x.text}`).join('\n')}`;
+  if (o) return { ...o, desc: `${o.desc}\n\n${list}` };
+  const t0 = toks[0].t;
+  return { id: `tokens:${q},${r}`, label: t0.world ? (t0.item || 'World item') : `${elementById.get(t0.elem)?.name || 'Element'} token`, kind: t0.world ? 'world item' : 'tile token',
+    path: tokenSpritePath(t0), q, r, desc: list };
+}
+function objectAtBase(q, r) {
   if (!Number.isInteger(q) || !Number.isInteger(r) || !state.map.has(q, r)) return null;
   // Player-created obstacles (Creation walls) take priority over map scenery:
   // if a wall is standing on this hex, that's what you're asking about. Return
@@ -1919,7 +2552,7 @@ function objectAt(q, r) {
         element: elem, element_name: el?.name || elem.replace(/^elem_/, ''),
         element_tint: el ? elementTint(el.colorHint) : '#78b56a',
         threshold,
-        desc: ob.wall ? `A wall raised by ${ob.label ? `the ${ob.label.replace(/ wall$/, '')}` : 'a building'}${owner ? ` (${owner.name} stood there)` : ''}. Nobody passes it, its raiser included, until it falls${ob.until_turn ? ` at the end of turn ${ob.until_turn}` : ''} or Matter wears it down.` : `${el ? el.name : 'Earth'} wall token placed by Creation. Impassable for low-Matter creatures; destroyed when an enemy emits ${el ? el.name : 'Earth'} and clears every point of its remaining hp (either outright above half, or whittled by Matter-chip damage each action). Allies walk through.`,
+        desc: ob.wall ? `A wall raised by ${ob.label ? `the ${ob.label.replace(/ wall$/, '')}` : 'a building'}${owner ? ` (${owner.name} stood there)` : ''}${ob.dim && Number.isInteger(ob.turn) ? ` on turn ${ob.turn}` : ''}. Nobody passes it, its raiser included. ${ob.dim ? `It stands until destroyed: an enemy of its raiser moving or aiming into it wears it down by round(Matter/10) — ${ob.hp}/${ob.hp_max} hp left.` : `It falls${ob.until_turn ? ` at the end of turn ${ob.until_turn}` : ''} or when Matter wears it down.`}` : `${el ? el.name : 'Earth'} wall token placed by Creation. Impassable for low-Matter creatures; destroyed when an enemy emits ${el ? el.name : 'Earth'} and clears every point of its remaining hp (either outright above half, or whittled by Matter-chip damage each action). Allies walk through.`,
       };
     }
   }
@@ -1947,10 +2580,260 @@ function objectAt(q, r) {
     : broken ? `${desc0}\n\nRuins — someone broke this fortress; the way is open.`
     : fz ? `${desc0}\n\nFortress: ${bonusText(bb.bonus)}.`
     : bb ? `${desc0}\n\nWhile you stand here${bb.source !== o.label ? ` (${bb.source})` : ''}: ${bonusText(bb.bonus)}.${scNote}` : desc0;
-  return { ...o, kind, desc, q, r, fortress: fz && !broken ? fz : null };
+  // R5: a den's guardians / broken; R8: a village tower's HP (its `vtwr:` hits since its last rebuild)
+  const den = dg && denAt(seed, q, r);
+  const dfz = den && !fz && !denState(seed, den, allWorldEdits()).broken ? denFortress(seed, q, r) : null;   // stat-buy a den (2026-12-10)
+  const denNote = den ? `\n\n${denCardText(seed, den, allWorldEdits(), (g) => state.entities.find(p => p.peer_id === `peer:${g.label}`)?.name || '')}` : '';
+  const towerNote = o.tower && o.village ? `\n\nTower now: ${towerHp(allWorldEdits(), q, r)}/${TOWER_HP} HP (each stone 1 damage, range ${TOWER_RANGE}; at 0 HP it falls — ${TOWER_RESPAWN_TURNS} turns later it is rebuilt — 3 turns of building, on its hex or the nearest free one — or the builder mends it sooner, at full HP).` : '';
+  // a hired Builder's tower (2026-11-30, peer.mjs ptowersForUI): whose, its element, its HP, my slots
+  const pt = o.bonus?.tower ? (state.ptowers || []).find(t => t.q === q && t.r === r) : null;
+  const ptNote = pt ? `\n\nTower of ${pt.elem_name} · ${pt.mine ? 'yours' : pt.owner_name || 'a hero\'s'} · ${pt.hp}/${pt.hp_max} HP · shoots range ${pt.range}${pt.mine ? ` · your towers ${pt.my_count}/${pt.max}` : ''}.` : '';
+  const wt = !fz && !dfz ? wallTargetAt(seed, q, r) : null;   // user 2026-12-14: anyone may stat-buy any wall (60 Matter, no bonus)
+  const wallNote = wt ? `\n\nWall — ${wt.value} Matter: stand next to it and emit Matter (Posture / Empty Posture) to stat-buy it down, whoever built it. A wall gives no bonus.${wt.village ? ' Breaking a village wall counts as attacking the village.' : ''}` : '';
+  return { ...o, kind, desc: `${o.village ? `${desc}${villageCardText(o, broken)}` : desc}${towerNote}${ptNote}${denNote}${wallNote}`, q, r, fortress: fz && !broken ? fz : dfz || wt, ...(pt ? { ptower: pt } : {}) };
 }
+// A village building's card (chaosD6-GameModels): whose village it is, what it makes, and — on the centre (the
+// relationship building) — my standing, the thresholds and the open quests with who gives them.
+function villageCardText(o, broken) {
+  const v = o.village, cat = villageCatalog();
+  if (!v || !cat) return '';
+  const full = villageOfCell(state.map.seed, ...v.id.slice(4).split(',').map(Number));
+  const lines = [`\n\n${v.team} — ${v.race_name}.`];
+  if (broken) lines.push('Broken — the village will not forget who did it.');
+  const p = v.produces && cat.npcs[v.produces.npc];
+  if (p && !broken) lines.push(`Makes a ${p.name} every ${v.produces.every_turns} turns while the village has fewer than ${full?.cap ?? 20} units.`);
+  // whom it brings back when they fall (2026-11-25, village-life.mjs rebirthSite: the npc's home; the builders: the centre)
+  const t = villageTemplate(full);
+  const homeOf = (n) => n?.role === 'builder' ? (t?.layout || []).find(l => cat.buildings[l.building]?.role === 'centre')?.building : n?.home;
+  const reborn = [...new Set((t?.residents || []).map(rs => cat.npcs[rs.npc]).filter(n => n && homeOf(n) === v.building).map(n => n.role === 'fighter' ? `${n.name} (50 turns)` : `${n.name} (20 turns)`))];
+  if (reborn.length) lines.push(`${broken ? 'Once mended it brings back' : 'Brings back'} who falls: ${reborn.join(', ')}.`);
+  // the Ministry of Foreign Affairs: a live count of this village's relations with every village found so far
+  if (v.role === 'ministry' && full) {
+    const rel = villageRelations(state.map.seed, full, ledgerUnits(state.entities || []));
+    lines.push(rel.length ? `Relations of ${full.team} (100 − 2 × the alignment gap, +5 per diplomat led between them, −5 per spy mission; under 40% WAR):\n${rel.map(x => `${x.war ? '⚔' : '•'} ${x.village.team} (${x.village.race_name}, ${Math.round(x.dist)} hexes ${compass(full, x.village)}) — ${x.relation}%${x.war ? ' — WAR' : ''}`).join('\n')}`
+      : 'No other village found yet — its diplomats know only rumours.');
+  }
+  if (v.role === 'centre' && full?.towers?.length) {   // the heart's tower counter (2026-12-10): fallen towers rise again 50 turns later
+    const ts = villageTowerStatus(full, allWorldEdits(), state.turn);
+    const now = state.turn ?? 0, inT = (t) => { const n = Math.max(0, t - now); return `${n} turn${n === 1 ? '' : 's'} (turn ${t})`; };
+    const down = ts.filter(t => !t.up).sort((a, b) => (a.back ?? a.done) - (b.back ?? b.done));
+    lines.push(`🗼 Towers ${ts.length - down.length}/${ts.length} standing${down.length ? ` — ${down.map(t => t.stage === 'building' ? `the ${t.dir} tower is being built${t.moved ? ` at (${t.q},${t.r})` : ''}: it stands in ${inT(t.done)}` : t.stage === 'due' ? `the ${t.dir} tower's rebuilding starts this turn` : `the ${t.dir} tower is rebuilt in ${inT(t.back)}`).join('; ')}` : ''}.`);
+  }
+  if (v.role === 'centre') {
+    const rp = full?.reputation || {};
+    const rep = villageRepOf(full, state.myPeerId);
+    const standing = rep < rp.hostile ? 'hostile — its people attack you near the village' : rep >= rp.ally_all ? 'ally — every villager fights at your side' : rep >= rp.enter ? 'welcome — the gate is open to you' : 'stranger — the gate stays shut';
+    // the start (user 2026-11-29 #2): 65 − |my goodness − the village race's goodness| / 2, my alignment live
+    const myGood = heroAlignment(ledgerUnits(state.entities || []), state.myPeerId, myHeroRace()), raceGood = raceAlignment(full?.race);
+    const kin = ` You start at ${startRelation(full, myGood)}% = ${START_RELATION_TOP} − |you ${myGood}% − ${v.race_name} ${raceGood}% good| / 2 (the same goodness 65, a gap of 50 → 40); your deeds move it from there.${sameRace(full, myHeroRace()) ? ` You are of the ${v.race_name}.` : ''}`;
+    const myA = state.entities.find(p => p.peer_id === state.myPeerId)?.alignment_pct, raceA = cat.races[full?.race]?.alignment_pct;
+    if (Number.isFinite(myA) && Number.isFinite(raceA)) lines.push(`Alignment: you ${myA}% good (${alignmentWords(myA)}), the ${v.race_name} ${raceA}% — its wanderers turn hostile beyond ${ALIGN_HOSTILE_GAP}% apart. Helping +5%, attacking someone who meant no harm −5%.`);
+    lines.push(`Your relationship with ${v.team}: ${rep}% (${standing}).${kin}\nUnder ${rp.hostile}% hostile · ${rp.enter}% opens the gate · ${rp.ally_all}% the whole village joins you.\nQuest +5% · a wanderer walked home +5% · its diplomat led to another village +5% · attacking a villager ${rp.villager_attacked}% (once per villager) · breaking a building ${rp.building_broken}% · walking in below ${rp.enter}% ${rp.trespass}% (each time).`);
+    const qs = (cat.villages[full?.template]?.quests || []).map(id => cat.quests[id] && { ...cat.quests[id], id }).filter(Boolean);
+    const done = questsDone(ledgerUnits(state.entities || []), state.myPeerId);
+    if (qs.length) lines.push(`Quests:\n${qs.map(q => done.has(q.id) ? `✓ ${q.name} — done` : `• ${q.name} — ${cat.npcs[q.giver]?.name || 'someone'} asks for ${q.need_text} (${q.rewards.map(rewardText).join(', ')})`).join('\n')}`);
+  }
+  return lines.join('\n');
+}
+const rewardText = (r) => r.kind === 'epic' ? '🌟 an epic Smith item' : r.kind === 'reputation' ? `+${r.value}% relationship` : r.kind === 'allies' ? `${r.count} villager${r.count === 1 ? '' : 's'} join${r.count === 1 ? 's' : ''} you`
+  : r.kind === 'effect' ? `the ${elementlessName(r.id)} effect` : r.kind === 'skill' ? `the ${elementlessName(r.id)} skill` : r.kind === 'enter' ? 'the gates open' : r.kind;
+const elementlessName = (id) => String(id || '').replace(/^(effect|skill)_/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+// My relationship with a village in percent (js/villages.js villageRep over the world-edit ledger: quests, hurt
+// villagers, broken buildings, uninvited entries; from a start of 65 − |its race's goodness − mine| / 2, 2026-11-29 #2).
+// a WBC3 look pick gives its race (= peer.mjs heroRaceOf)
+const heroRaceOfPeer = (peerId) => { const e = (state.entities || []).find(x => x.peer_id === peerId); return wbc3RefRace(e?.resources_id) || resourcesFor(e?.character_id || e?.source_id)?.wbc3_race || ''; };
+const myHeroRace = () => heroRaceOfPeer(state.myPeerId);
+const villageRepOf = (v, peerId) => v ? villageRep(state.map.seed, v, peerId, ledgerUnits(state.entities || []), heroRaceOfPeer(peerId)) : 0;
+// "quest giver + guard" — an NPC's role and the roles it absorbed (the 11-unit village, 2026-11-29)
+const npcRoleWords = (n) => npcRolesOf(n).map(r => r.replace('_', ' ')).join(' + ') || 'villager';
+// Villages that count me an ally (≥ ally_all): the renderer draws their people in the ally green. Refreshed every 2 s.
+setInterval(() => {
+  const s = new Set();
+  for (const e of state.entities || []) if (e.village_id && !s.has(e.village_id)) { const m = /^vil:(-?\d+),(-?\d+)$/.exec(e.village_id); const v = m && villageOfCell(state.map.seed, Number(m[1]), Number(m[2])); if (v && villageRepOf(v, state.myPeerId) >= (v.reputation?.ally_all ?? 90)) s.add(v.id); }
+  state.ui.villageAllies = s;
+}, 2000);
 
-function showObjectCard(obj, clientX, clientY) {
+// Talking with a villager (peer.mjs talkTo): clicking a unit of a village opens its card; my peer sends its questions
+// ({ kind: 'talk', npc, topics, rep, … }) and, after a click, the answer. Refreshed every 2 s while open (live).
+function talkableUnit(e) {
+  const me = state.myPeerId;
+  if (!e || !me || e.peer_id === me || !(e.life > 0)) return false;
+  if (e.npc_id) return true;
+  if (e.rival_party && !e.owner_peer_id) return true;   // a rival band (2026-12-06): talk them into a raid, ride with them, or challenge them
+  if (e.owner_peer_id === me || e.companion_of === me || e.bound_to === me || (e.shadow_of && e.led_by === me)) return true;   // a unit I lead: commands
+  return !!e.character_id && !e.owner_peer_id && !e.shadow_of && sameSide(e);   // another player's hero, not hostile: parley
+}
+function openTalk(e, clientX, clientY) {
+  const prev = state.ui.talk?.npc === e.peer_id ? state.ui.talk : null;
+  state.ui.talk = prev || { npc: e.peer_id, name: e.name, topics: [], dist: null, rep: null };
+  send({ kind: 'talk', npc: e.peer_id });
+  showObjectCard(talkCardOf(state.ui.talk), clientX, clientY);
+  gmProposalMet(e);   // a proposed NPC: talking to it asks for a vote
+}
+// Test Random with other teams' GameModels proposals (2026-11-25): my hero's snapshot lists their vote refs
+// (gm_proposals_json); the first-time vote popup of a foreign card (js/proposal_vote_ui.js, −6…+6, a comment on a
+// minus vote) opens for a proposed NPC once I talk to it, a monster at its first fight (within 2 of me), a building
+// once it is in sight. pvSeen asks once per proposal version.
+function gmProposalRefs() {
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  try { const a = JSON.parse(me?.gm_proposals_json || '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+const gmVoteRef = (r) => ({ ...r, kind: 'gamemodels', repo: r.repo || 'chaosD6-GameModels' });
+// Seeing a proposal entry keeps it in my profile (user 2026-11-28): one gm_met per proposal version per session.
+const gmMetSent = new Set();
+function gmMet(r, name) {
+  if (!r?.id) return;
+  const key = `${r.id}:${r.branch || r.commit || r.sha256 || ''}`;
+  if (gmMetSent.has(key)) return;
+  gmMetSent.add(key);
+  send({ kind: 'gm_met', id: r.id, name: String(name || r.id), ref: { repo: r.repo, branch: r.branch, commit: r.commit, sha256: r.sha256, ns: r.ns, author: r.author, bundle: r.bundle } });
+}
+function gmProposalMet(e) {
+  let own = null; try { own = e?.proposal_ref_json ? JSON.parse(e.proposal_ref_json) : null; } catch { own = null; }
+  const r = own || gmProposalRefs().find(x => x.id === e?.npc_id);
+  if (r) { gmMet(r, e.name); pvSeen(gmVoteRef(r), e.name); }
+}
+function gmProposalTick() {
+  const refs = gmProposalRefs();
+  if (!refs.length) return;
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  if (!me || !Number.isInteger(me.tile_q)) return;
+  const at = { q: me.tile_q, r: me.tile_r };
+  for (const e of state.entities) {   // in sight = met (the vote still waits for a talk / a fight)
+    let own = null; try { own = e.proposal_ref_json ? JSON.parse(e.proposal_ref_json) : null; } catch { own = null; }
+    const r = own || refs.find(x => x.id === (e.npc_id || e.creature_id));
+    if (r && Number.isInteger(e.tile_q) && hexDistanceQR(at, { q: e.tile_q, r: e.tile_r }) <= HERO_SIGHT_RADIUS) gmMet(r, e.name);
+  }
+  for (const e of state.entities) {
+    const r = !e.npc_id && refs.find(x => x.id === e.creature_id);
+    if (r && (e.life ?? 0) > 0 && Number.isInteger(e.tile_q) && hexDistanceQR(at, { q: e.tile_q, r: e.tile_r }) <= 2) pvSeen(gmVoteRef(r), e.name);
+  }
+  const bld = refs.filter(x => /^bld_/.test(x.id)), cat = villageCatalog();
+  if (!bld.length || !cat || !state.map?.seed) return;
+  for (const v of villagesNear(state.map.seed, at.q, at.r, 40)) for (const l of villageTemplate(v)?.layout || []) {
+    const r = bld.find(x => x.id === l.building);
+    if (r && hexDistanceQR(at, { q: v.q + l.at[0], r: v.r + l.at[1] }) <= HERO_SIGHT_RADIUS) { const n = `${v.name} ${cat.buildings[l.building]?.name || l.building}`; gmMet(r, n); pvSeen(gmVoteRef(r), n); }
+  }
+}
+setInterval(() => { try { gmProposalTick(); } catch { /* not in a game yet */ } }, 2000);
+function talkCardOf(t) {
+  const e = state.entities.find(p => p.peer_id === t.npc);
+  if (t.who === 'rival') {   // a rival band's hero (2026-12-06, peer.mjs rivalTopics)
+    const lines = ['🏴 A rival band of heroes. They leave you be unless your standing with the rival bands falls under 40 % — talk them into your raid, ride with them (+10 % when they win), or challenge them.'];
+    if (t.answer?.text) lines.push(`You: “${t.answer.ask}”\n${t.name || 'They'}: “${t.answer.text}”`);
+    return { label: t.name || e?.name || 'Rival', kind: t.title || 'rival band', path: '', q: e?.tile_q, r: e?.tile_r, id: '', desc: lines.join('\n\n'), talk: t };
+  }
+  if (t.who === 'follower' || t.who === 'hero') {   // Phase C: my follower's commands / a friendly hero's parley (peer.mjs unitTalkMenu)
+    const lines = [t.who === 'follower'
+      ? `One command for every unit you lead (${t.followers ?? '?'} now) — it holds until you change it. Hold the line: they stay put. Full back: when enemies come near they get behind you. Follow my lead: they attack the enemy near them, else follow you.`
+      : 'A friendly hero. Ask what they know, invite them to your raid, or offer a trade of archive cards — they answer on their own screen.'];
+    if (t.answer?.text) lines.push(`You: “${t.answer.ask}”\n${t.name || 'They'}: “${t.answer.text}”`);
+    return { label: t.name || e?.name || 'Unit', kind: t.title || t.who, path: '', q: e?.tile_q, r: e?.tile_r, id: '', desc: lines.join('\n\n'), talk: t };
+  }
+  const n = villageCatalog()?.npcs?.[e?.npc_id];
+  const v = t.village;
+  const lines = [n?.persona || ''];
+  if (v) lines.push(`${v.team}: your relationship ${t.rep}% (${t.standing}).`);
+  const qs = (t.quests || []).filter(q => !q.barter);   // a trader's barters are its questions, not quests
+  if (qs.length) lines.push(`Quests:\n${qs.map(q => `${q.done ? '✓' : q.ready ? '📜' : '•'} ${q.name} — ${q.done ? 'done' : q.ready ? `you carry ${q.need}: hand it over` : `asks for ${q.need}`}`).join('\n')}`);
+  if (t.answer?.text) lines.push(`You: “${t.answer.ask}”\n${t.name || 'They'}: “${t.answer.text}”`);
+  return { label: t.name || e?.name || 'Villager', kind: `${npcRoleWords(n)}${v ? ` · ${v.team}` : ''}`, path: n?.resources?.sprites?.info?.path || n?.resources?.sprites?.idle?.path || '',
+    q: e?.tile_q, r: e?.tile_r, id: e?.npc_id || '', desc: lines.filter(Boolean).join('\n\n'), talk: t };
+}
+// Phase C popups (peer.mjs parleyPrompt): "Come with us on our Raid" → "Yes, I'll help" / "No, not interested";
+// "Trade me X for Y" → "That is a deal" / "No". One box per question, stacked top-centre; no answer in 60 s = no.
+function parleyAsk(m) {
+  if (!m?.id) return;
+  let wrap = document.getElementById('parley-asks');
+  if (!wrap) { wrap = document.createElement('div'); wrap.id = 'parley-asks'; document.body.appendChild(wrap); }
+  if (document.querySelector(`.parley-ask[data-id="${CSS.escape(m.id)}"]`)) return;
+  const box = document.createElement('div');
+  box.className = 'parley-ask'; box.dataset.id = m.id;
+  const t = document.createElement('div'); t.className = 'parley-text'; t.textContent = `${m.ask === 'trade' ? '🤝' : '⚔'} ${m.text || ''}`;
+  const row = document.createElement('div'); row.className = 'parley-row';
+  for (const [label, yes] of [[m.yes || 'Yes', true], [m.no || 'No', false]]) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.className = yes ? 'parley-yes' : 'parley-no';
+    b.onclick = (ev) => { ev.stopPropagation(); send({ kind: 'parley_reply', id: m.id, yes }); box.remove(); logUI(`${m.ask === 'trade' ? '🤝' : '⚔'} you answered ${m.name || 'them'}: ${label}`, 'phase'); };
+    row.appendChild(b);
+  }
+  box.append(t, row);
+  wrap.appendChild(box);
+  logUI(`${m.ask === 'trade' ? '🤝' : '⚔'} ${m.text || ''}`, 'phase');
+  setTimeout(() => box.remove(), Math.max(5, Number(m.timeout_s) || 60) * 1000);
+}
+// Trade marks (user 2026-11-29): "⇄ pending: X for Y" / "⇄ done" / "⇄ card returned" over each trading hero, fading
+// after a few seconds; a pending trade shows again on its reconcile tick (peer.mjs setTradeMark, throttled there).
+// Phase D (2026-11-29): the village traps my peer says I may see — the wards of villages not hostile to me, what my
+// trap seeker found, a wizard laying one (✨). A new one in sight gets a log line once.
+const vtLogged = new Set();
+function villageTrapsIn(list) {
+  state.villageTraps = Array.isArray(list) ? list.filter(t => Number.isInteger(t?.q) && Number.isInteger(t?.r)) : [];
+  for (const t of state.villageTraps) {
+    const k = `${t.kind}:${t.q},${t.r}:${t.effect_id}`;
+    if (vtLogged.has(k)) continue;
+    vtLogged.add(k);
+    if (t.kind === 'laying') logUI(`✨ ${t.by || 'The wizard'} lays a ${t.name} trap at (${t.q},${t.r})`, 'phase');
+    else if (t.kind === 'found') logUI(`🔎 ${t.by || 'Your trap seeker'} senses a ${t.name} trap at (${t.q},${t.r})`, 'phase');
+  }
+}
+// From the hero's snapshot (trade_mark_json), so everyone who sees the unit sees it. Drawn by renderer.js drawTradeMarks.
+const TRADE_MARK_MS = 5200;
+function tradeMarkShow(peerId, mark) {
+  if (!peerId || !mark || typeof mark.t !== 'string') return;
+  const seen = (state.ui.tradeMarkSeen ||= {});
+  if (seen[peerId] === mark.at) return;
+  seen[peerId] = mark.at;
+  if (Math.abs(Date.now() - Number(mark.at || 0)) > 60_000) return;   // an old mark in a snapshot is no news
+  const kind = ['pending', 'done', 'returned', 'cancelled'].includes(mark.s) ? mark.s : 'pending';
+  (state.ui.tradeMarks ||= {})[peerId] = { text: cleanSayUI(mark.t, 120), kind, startAt: performance.now(), duration: TRADE_MARK_MS };
+  rendererRef?.render?.();
+}
+function tradeMarksFrom(list) {
+  for (const p of list || []) if (p?.trade_mark_json) { try { tradeMarkShow(p.peer_id, JSON.parse(p.trade_mark_json)); } catch { /* not a mark */ } }
+}
+function parleyDone(id) { document.querySelector(`.parley-ask[data-id="${CSS.escape(String(id || ''))}"]`)?.remove(); }
+// The village Dragon's stash (user 2026-11-30, peer.mjs stashMove): "Depose to dragon stash:" lists my free archive
+// cards, "Withdraw from dragon stash:" what my profile keeps with this Dragon. Click a card = move it; my peer answers
+// with the talk card and the list again (the popup refreshes). ✕ closes it.
+function stashPopup(m) {
+  const s = m.stash;
+  let box = document.getElementById('stash-popup');
+  if (!box) { box = document.createElement('div'); box.id = 'stash-popup'; box.className = 'parley-ask stash-popup'; document.body.appendChild(box); }
+  box.dataset.npc = m.npc; box.dataset.mode = s.mode;
+  box.innerHTML = '';
+  const head = document.createElement('div'); head.className = 'parley-text';
+  head.textContent = `🐉 ${s.dragon || 'The Dragon'} of ${s.village || 'the village'} — ${s.mode === 'withdraw' ? 'Withdraw from dragon stash:' : 'Depose to dragon stash:'}`;
+  const close = document.createElement('button'); close.type = 'button'; close.className = 'parley-no stash-close'; close.textContent = '✕'; close.title = 'close';
+  close.onclick = (ev) => { ev.stopPropagation(); box.remove(); };
+  head.prepend(close);
+  box.appendChild(head);
+  if (m.answer?.text && (m.answer.topic === 'stash_in' || m.answer.topic === 'stash_out')) { const a = document.createElement('div'); a.className = 'stash-answer'; a.textContent = m.answer.text; box.appendChild(a); }
+  const list = document.createElement('div'); list.className = 'stash-list';
+  if (!s.cards?.length) { const e = document.createElement('div'); e.className = 'stash-empty'; e.textContent = s.mode === 'withdraw' ? 'Nothing of yours is kept here.' : 'No free card in your archive.'; list.appendChild(e); }
+  for (const c of s.cards || []) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'parley-yes stash-card';
+    b.textContent = `${c.kind === 'skill' ? '✦' : '◆'} ${c.name || c.id}`; b.title = `${c.kind} ${c.id}${c.card?.ref ? ' (proposal card)' : ''}`;
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      for (const x of list.querySelectorAll('button')) x.disabled = true;   // one move per click; the answer re-draws the list
+      send(s.mode === 'withdraw' ? { kind: 'stash_move', npc: m.npc, op: 'withdraw', dep: c.dep } : { kind: 'stash_move', npc: m.npc, op: 'deposit', card: c.card });
+      logUI(`🐉 ${s.mode === 'withdraw' ? 'withdraw' : 'deposit'}: ${c.name || c.id}`, 'phase');
+    };
+    list.appendChild(b);
+  }
+  box.appendChild(list);
+}
+// Live cards (user 2026-11-24: "my Ivoryglade Tree of Gold relationship should be tracked once I click on the
+// building. Live data."): an open card re-reads its object (relationship, quests, bank) or its villager every 2 s.
+setInterval(() => {
+  const oc = state.ui.objectCard, card = document.getElementById('object-card');
+  if (!oc || !card || card.hidden) return;
+  if (oc.talk) { send({ kind: 'talk', npc: oc.talk }); return; }
+  const obj = Number.isInteger(oc.q) ? objectAt(oc.q, oc.r) : null;
+  if (obj && (obj.desc !== card.querySelector('.oc-desc')?.textContent || obj.fortress)) showObjectCard(obj, NaN, NaN, true);
+}, 2000);
+
+function showObjectCard(obj, clientX, clientY, keepPos = false) {
   const card = document.getElementById('object-card');
   if (!card || !obj) return;
   const img = card.querySelector('img');
@@ -1961,13 +2844,20 @@ function showObjectCard(obj, clientX, clientY) {
     : (assetUrl(obj.path) || '');
   if (img.getAttribute('src') !== src) img.src = src;
   img.hidden = !src;
+  img.classList.toggle('info', !!obj.talk);
   img.alt = obj.label || obj.kind;
   card.querySelector('.oc-name').textContent = obj.label || obj.kind;
   card.querySelector('.oc-kind').textContent = obj.obstacle
     ? `${obj.kind}${obj.owner_short ? ` · ${obj.mine ? 'yours' : obj.owner_name || obj.owner_short}` : ''}`
-    : `${obj.kind}${obj.family ? ` · ${obj.family}` : ''}${obj.biome ? ` · ${obj.biome}` : ''}`;
+    : `${obj.tower || obj.ptower ? 'tower' : obj.kind}${obj.ptower ? ` · ${obj.ptower.elem_name} · ${obj.ptower.mine ? 'yours' : obj.ptower.owner_name}` : ''}${obj.family ? ` · ${obj.family}` : ''}${obj.biome ? ` · ${obj.biome}` : ''}`;   // a village tower stays kind 'wall' for the rules
   // Stat pills: for an obstacle, show the element it answers to and the hp
   // threshold needed to destroy it outright. For anything else, hide the row.
+  // The unit behind a talk card (my follower / summon, a friendly hero): its info block above the commands.
+  let unitEl = card.querySelector('.oc-unit');
+  if (!unitEl) { unitEl = document.createElement('div'); unitEl.className = 'oc-unit'; card.querySelector('.oc-stats')?.before(unitEl); }
+  const talkUnit = (obj.talk?.who === 'follower' || obj.talk?.who === 'hero') ? state.entities.find(e => e.peer_id === obj.talk.npc) : null;
+  unitEl.hidden = !talkUnit;
+  if (talkUnit) fillUnitCard(unitEl, talkUnit); else unitEl.innerHTML = '';
   const statsEl = card.querySelector('.oc-stats');
   if (statsEl) {
     if (obj.obstacle) {
@@ -1977,22 +2867,64 @@ function showObjectCard(obj, clientX, clientY) {
         <span class="oc-pill hp" title="remaining hit points — at 0 the wall crumbles">${obj.hp} hp</span>
         <span class="oc-pill thresh" title="an enemy emitting ${escHtml(obj.element_name)} this high destroys it outright; otherwise Matter chips it">destroy &gt; ${obj.threshold}</span>`;
     } else if (obj.fortress) {
-      // A fortress next to me: aim this action's emission at it (Rule 24 style, user ruling 2026-11-12).
+      // A fortress near me: stat-buy it with this action's emission (user ruling 2026-11-14) — my stat banks once
+      // per action; at bank ≥ its value it breaks and I point-buy value/10 dice — the highest is a stat bonus token.
       const fz = obj.fortress;
       const me = state.entities.find(p => p.peer_id === state.myPeerId);
-      const near = me && hexDistance(me, { q: fz.q, r: fz.r }) <= 1;
-      const mine = me ? (me[`stat_${fz.stat}`] ?? 0) + buildingStatOf(me, fz.stat) : 0;
-      const aimed = state.destroyAim?.building === `${fz.q},${fz.r}`;
+      const near = me && hexDistance(me, { q: fz.q, r: fz.r }) <= FORTRESS.near;
+      const mine = me ? (me[`stat_${fz.stat}`] ?? 0) + buildingStatOf(me, fz.stat) + statTokenSumOf(me, fz.stat) : 0;
+      let bk = null; try { bk = JSON.parse(me?.fortress_bank_json || 'null'); } catch {}
+      const bank = bk?.id === fz.id ? bk.bank : 0;
+      // Aimed = what my peer has queued (hand msg `destroy`): the peer drops it after every action, so a local
+      // flag would keep showing "aimed" while nothing is banked (2026-11-15 fix).
+      const aimed = state.destroy?.building === `${fz.q},${fz.r}`;
       statsEl.hidden = false;
-      statsEl.innerHTML = `<span class="oc-pill thresh" title="emit a ${fz.stat} element next to it with ${fz.stat} above this">${fz.stat} ${fz.value}</span>
-        <button type="button" class="oc-break${aimed ? ' armed' : ''}" ${near && state.phase === 'planning' && !state.locked ? '' : 'disabled'} title="${near ? `your ${fz.stat} is ${mine}` : 'stand next to it first'}">${aimed ? '✓ aimed — click to cancel' : `💥 break it (${fz.stat} ${mine} vs ${fz.value})`}</button>`;
+      statsEl.innerHTML = `${obj.ptower ? `<span class="oc-pill elem" title="this tower's element (picked when it was built): emit it to stat-buy the tower down">${escHtml(obj.ptower.elem_name)}</span><span class="oc-pill hp" title="tower hit points">${obj.ptower.hp}/${obj.ptower.hp_max} hp</span>` : ''}<span class="oc-pill thresh" title="stat-buy it: each ${fz.stat} emission within ${FORTRESS.near} hex banks your ${fz.stat}; the bank must reach this">${fz.stat} ${fz.value}</span>
+        <span class="oc-pill hp" title="what you have banked against it so far">bank ${bank}/${fz.value}</span>
+        <button type="button" class="oc-break${aimed ? ' armed' : ''}" ${near && state.phase === 'planning' && !state.locked ? '' : 'disabled'} title="${near && fz.wall ? `your matter is ${mine}; ${fz.value} Matter breaks it — a wall gives no bonus${fz.village ? ' (a village wall: an attack on the village)' : ''}` : near ? `your ${fz.stat} is ${mine}; breaking it point-buys ${fortressBonusDice(fz.value)} dice — the highest becomes a ${fz.stat} bonus token (like Artifice's)` : `stand within ${FORTRESS.near} hex of it first`}">${aimed ? '✓ aimed — click to cancel' : `💥 stat buy (+${mine} → ${Math.min(fz.value, bank + mine)}/${fz.value})`}</button>`;
+      // City-Heart Relic (2026-12-07): its charge, why it cannot fire now, and the Activate button (peer.mjs relicsForUI)
+      const rl = (state.relics || []).find(x => x.q === fz.q && x.r === fz.r);
+      if (rl) {
+        const armed = state.relic?.q === rl.q && state.relic?.r === rl.r;
+        const ok = rl.ready && state.phase === 'planning' && !state.locked;
+        statsEl.insertAdjacentHTML('beforeend', `<div class="oc-relic">
+          <span class="oc-pill elem" title="the relic's charge: each activation spends ${rl.cost}; +10 comes back 50 turns after the last change">✨ charge ${rl.charge}/${rl.max}</span>
+          <button type="button" class="oc-break oc-relic-go${armed ? ' armed' : ''}" ${ok || armed ? '' : 'disabled'} title="${escHtml(rl.text || '')}${rl.why ? ` — ${escHtml(rl.why)}` : ''}">${armed ? '✓ staged — click to cancel' : rl.ready ? `✨ Activate ${escHtml(rl.name)}${rl.bolt ? ' (on your target)' : ''}` : `✨ ${escHtml(rl.why || 'not ready')}`}</button></div>`);
+        statsEl.querySelector('.oc-relic-go')?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const off = state.relic?.q === rl.q && state.relic?.r === rl.r;
+          state.relic = off ? null : { q: rl.q, r: rl.r };   // optimistic; the next hand msg is the truth
+          const tgt = rl.bolt && state.target && typeof state.target === 'string' ? state.target : null;
+          send({ kind: 'relic', q: rl.q, r: rl.r, ...(tgt ? { target: tgt } : {}) });
+          if (!off) cancelPathJourney('relic');
+          logUI(off ? `${rl.name}: cancelled` : `staged: fire ${rl.name} with this action's Posture`, 'phase');
+          showObjectCard(obj, NaN, NaN);
+        });
+      }
       statsEl.querySelector('.oc-break')?.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        const off = state.destroyAim?.building === `${fz.q},${fz.r}`;
-        state.destroyAim = off ? null : { building: `${fz.q},${fz.r}`, stat: fz.stat };
+        const off = state.destroy?.building === `${fz.q},${fz.r}`;
+        state.destroy = off ? null : { stat: fz.stat, building: `${fz.q},${fz.r}` };   // optimistic; the next hand msg is the truth
         send({ kind: 'destroy', stat: fz.stat, building: `${fz.q},${fz.r}` });
+        if (!off) cancelPathJourney('stat buy');   // a walk onto the building would re-queue an Empty Move every action
         logUI(off ? `break ${obj.label}: cancelled` : `staged: emit ${fz.stat} against the ${obj.label} at (${fz.q},${fz.r}) — Posture / Empty Posture`, 'phase');
         showObjectCard(obj, NaN, NaN);
+      });
+    } else if (obj.talk) {
+      // A villager's questions (peer.mjs talkTopics): click one and it lights up green like an aimed stat-buy, the
+      // villager answers (two speech balloons) and the answer stays under the questions.
+      const t = obj.talk, asked = t.answer?.topic;
+      statsEl.hidden = false;
+      statsEl.innerHTML = `${t.rep != null ? `<span class="oc-pill thresh" title="your relationship with ${escHtml(t.village?.team || '')}: under ${t.village?.hostile}% hostile · ${t.village?.enter}% opens the gate · ${t.village?.ally_all}% the whole village joins you">${t.rep}% · ${escHtml(t.standing || '')}</span>` : ''}
+        <span class="oc-pill hp" title="talking range">${Number.isFinite(t.dist) ? `${t.dist} hex${t.dist === 1 ? '' : 'es'} away` : 'out of sight'}</span>
+        <div class="oc-talk-list">${(t.topics || []).map(q => `<button type="button" class="oc-break oc-talk${asked === q.id ? ' armed' : ''}${q.ready ? ' ready' : ''}" data-topic="${escHtml(q.id)}" ${q.disabled ? `disabled title="${escHtml(q.disabled)}"` : ''}>${asked === q.id ? '✓ ' : q.ready ? '📜 ' : '💬 '}${escHtml(q.ask)}</button>`).join('')}</div>`;
+      for (const b of statsEl.querySelectorAll('.oc-talk')) b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const topic = b.dataset.topic;
+        if (topic === 'bye') { state.ui.talk = { ...t, answer: { topic } }; send({ kind: 'talk', npc: t.npc, topic }); setTimeout(hideObjectCard, 1200); return; }
+        state.ui.talk = { ...t, answer: { topic, ask: b.textContent.replace(/^\S+\s/, ''), text: '…' } };   // optimistic; the peer's answer is the truth
+        send({ kind: 'talk', npc: t.npc, topic });
+        showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
       });
     } else {
       statsEl.hidden = true;
@@ -2001,8 +2933,10 @@ function showObjectCard(obj, clientX, clientY) {
   }
   card.querySelector('.oc-desc').textContent = obj.desc;
   card.querySelector('.oc-coords').textContent = `hex (${obj.q}, ${obj.r})${obj.id && obj.id !== obj.label ? ` · ${obj.id}` : ''}`;
+  const wasOpen = !card.hidden;
   card.hidden = false;
-  state.ui.objectCard = { q: obj.q, r: obj.r };
+  state.ui.objectCard = { q: obj.q, r: obj.r, talk: obj.talk?.npc || null };
+  if (keepPos && wasOpen) return;   // a live refresh: the card stays where it is
   // Place beside the click, clamped to the viewport.
   const w = card.offsetWidth || 300, h = card.offsetHeight || 140;
   const x = Number.isFinite(clientX) ? clientX + 18 : window.innerWidth / 2 - w / 2;
@@ -2033,9 +2967,18 @@ function myPermCards() {
   const every = new Set(String(me?.every_csv || '').split(',').filter(Boolean));
   return myPermanents().filter(id => !id.startsWith('class_')).map(id => ({
     id, name: id.replace(/^(skill|effect)_/, '').replace(/_/g, ' '), die: power[id] || 0, every: every.has(id),
-    action: id === 'effect_aura' && every.has(id) ? 'aura' : (id === 'effect_haste' || id === 'effect_balefire') ? 'bonus'
-      : id === 'effect_blessing_curse' ? 'bless' : id === 'effect_possess_phylactery' ? 'phylactery' : null,
-  }));
+    action: fxUi(id).perm_action === 'aura' && every.has(id) ? 'aura' : fxUi(id).perm_action === 'bonus' ? 'bonus'
+      : fxUi(id).perm_action === 'bless' ? 'bless' : fxUi(id).perm_action === 'retrap' ? 'retrap' : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast' : fxUi(id).possess && state.possessMode === 'phylactery' ? 'phylactery' : null,
+  })).map(p => !fxUi(p.id).possess ? p : { ...p, name: state.possessMode === 'phylactery' ? 'phylactery' : 'possess' });
+}
+// Possess (user ruling 2026-11-17): what the Possess permanent holds — the creature I play, or the Phylactery's aim.
+function possessPermLine() {
+  if (state.possessMode === 'phylactery') {
+    const t = state.phylacteryTarget;
+    return state.queuedPhylactery ? `💀 ${t ? `${t.name}: ${String(t.perm).replace(/^(skill|effect)_/, '').replace(/_/g, ' ')}` : 'this action'}` : t ? '💀 ready' : '💀 inactive';
+  }
+  const who = state.possessing && state.entities.find(p => p.peer_id === state.possessing);
+  return who ? `👁 ${who.name}` : '👁 entering…';
 }
 // Which permanents actually bind to a strip shortcut (key 9 / 0 / - / =).
 // `every_csv` from the owner's snapshot is what flips Aura on; a non-owner
@@ -2049,10 +2992,12 @@ function permShortcutsForIds(permIds, entity) {
   let ki = 0;
   for (const id of permIds || []) {
     if (!id || id.startsWith('class_')) { out.push({ id, key: null }); continue; }
-    const action = id === 'effect_aura' && every.has(id) ? 'aura'
-      : (id === 'effect_haste' || id === 'effect_balefire') ? 'bonus'
-      : id === 'effect_blessing_curse' ? 'bless'
-      : id === 'effect_possess_phylactery' ? 'phylactery'
+    const action = fxUi(id).perm_action === 'aura' && every.has(id) ? 'aura'
+      : fxUi(id).perm_action === 'bonus' ? 'bonus'
+      : fxUi(id).perm_action === 'bless' ? 'bless'
+      : fxUi(id).perm_action === 'retrap' ? 'retrap'
+      : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast'
+      : fxUi(id).possess && (entity?.possess_mode || (entity?.peer_id === state.myPeerId ? state.possessMode : null)) === 'phylactery' ? 'phylactery'
       : null;
     const key = action && ki < PERM_SHORTCUT_KEYS.length ? PERM_SHORTCUT_KEYS[ki++] : null;
     out.push({ id, key });
@@ -2060,24 +3005,51 @@ function permShortcutsForIds(permIds, entity) {
   return out;
 }
 
-// What the permanents of the 2026-10-29 batch do, for the strip's tooltips.
-const PERM_HELP = {
-  effect_balefire: 'Balefire (6) — until the end of your next turn every card in hand is an instant: queue up to 9 bonus plans per action (one element emission per action still); falls to a Fire/Harmony/Time die of 6',
-  effect_traps_mastery: 'Traps Mastery (6) — the effect card under you is a trap (power 20 per element): it springs on the first enemy that targets you while you stand on it',
-  effect_sleep: 'Sleep (6) — the enemy who stepped onto your trap cannot cast effects while in contact with you',
-  effect_confusion: 'Confusion (6) — the enemy who stepped onto your trap may only Empty-Posture',
-  effect_delay_time: 'Delay Time — each adjacent enemy loses the last action of every turn per holder next to them',
-  effect_empower: 'Empower — your next cast puts two elements out in one action; spent then',
-  effect_spirit_link: 'Spirit Link — the linked ally stat is added to yours (not a token); your life maximum follows',
-  effect_blessing_curse: 'Blessing / Curse — the effect card under it fires every action for free; click it, then an effect card in hand, to replace what it holds (old card discarded)',
-  effect_phantom: 'Phantom — a mirror of you fights next to you; it shatters at the first point of damage',
-  effect_possess_phylactery: 'Possess / Phylactery (6) — the possessed enemy fights for you (your hero only Empty-Moves / Empty-Postures); click it, then an enemy permanent in the unit list, to shatter that permanent at this action\'s end (spends Possess)',
-  effect_super_sense: 'Super Sense — the traps on the six tiles around you are shown to you; the first point of damage that would land on you is evaded and the permanent spent',
-  effect_harm: 'Harm (channel) — re-fires every action while you keep the Posture and emit nothing else; Attack / Block / Move / Empty Move break it',
-  effect_combustion: 'Combustion (channel) — a Harmony penalty token on the target every action while you keep the channel',
-  effect_the_void: 'The Void (channel) — you take no damage while you keep the channel',
-  effect_light_darkness: 'Light / Darkness (channel) — the no-damage zone around you is renewed every action while you keep the channel',
-};
+// The roster's permanent cards (user 2026-12-01): a tap = its info card; a double tap on an enemy's = Rule 24.
+let rosterPermTap = { key: '', at: 0 };
+function showPermInfo(e, pid, enemyStats, clientX, clientY) {
+  const info = skillInfo(pid), cls = pid.startsWith('class_') ? classById.get(pid) : null;
+  let power = null; try { power = JSON.parse(e.perm_power_json || '{}')?.[pid] ?? null; } catch { /* none */ }
+  const name = cls?.name || info?.name || pid.replace(/^(skill|effect|class)_/, '').replace(/_/g, ' ');
+  const text = cls ? (state.classTexts?.[pid] || cls.description || '') : (info?.text || fxUi(pid).perm_help || '');
+  const lines = [text];
+  if (power) lines.push(`Power ${power}: an enemy's emission must roll at least ${power} to destroy it (Rule 24).`);
+  if (enemyStats?.length) {
+    const me = state.entities.find(p => p.peer_id === state.myPeerId);
+    const best = bestStatOf(me, enemyStats);
+    const aimed = state.destroy?.perm === pid && state.destroy?.owner === e.peer_id;
+    lines.push(aimed ? `⚒ Aimed: your ${best} (${myStatOf(me, best)}) is emitted at it this action — a roll of ${power ?? '?'} or more destroys it. Tap it again to withdraw.`
+      : `Tap it to emit your ${best} (${myStatOf(me, best)}, your best of ${enemyStats.join(' / ')}) at it — ${e.name} must stand next to your hero.`);
+  }
+  const elems = info?.elementCost?.length ? ` · ${elemGlyphsOf(info.elementCost)}` : '';
+  showObjectCard({ label: name, kind: `${cls ? 'class' : 'permanent'} of ${e.peer_id === state.myPeerId ? 'you' : e.name}${elems}`, path: info?.iconPath || cls?.iconPath || '',
+    q: e.tile_q, r: e.tile_r, id: pid, desc: lines.filter(Boolean).join('\n\n') }, clientX, clientY);
+}
+const myStatOf = (me, k) => Number(me?.[`stat_${k}`] ?? me?.stats?.[k]) || 0;
+const bestStatOf = (me, stats) => stats.slice().sort((a, b) => myStatOf(me, b) - myStatOf(me, a))[0];
+function destroyRosterPerm(e, pid, stats, name = null) {
+  const nm = name || pid.replace(/^(skill|effect)_/, '').replace(/_/g, ' ');
+  if (state.locked || !stats.length) { if (!stats.length) logUI(`⚒ ${e.name}'s ${nm} has no element a stat can answer (Rule 24)`, 'phase'); return; }
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  if (!me || !Number.isInteger(me.tile_q) || !Number.isInteger(e.tile_q) || hexDistanceQR({ q: me.tile_q, r: me.tile_r }, { q: e.tile_q, r: e.tile_r }) > 1) {
+    logUI(`⚒ get next to ${e.name} first — Rule 24 emits at an adjacent enemy's permanent`, 'phase');
+    return;
+  }
+  const best = bestStatOf(me, stats);
+  const off = state.destroy?.perm === pid && state.destroy?.owner === e.peer_id && state.destroy?.stat === best;
+  uilog('destroy-perm', { detail: `${e.peer_id} ${pid} via ${best}${off ? ' (withdrawn)' : ''}` });
+  send({ kind: 'destroy', stat: best, perm: pid, owner: e.peer_id });
+  state.destroy = off ? null : { stat: best, perm: pid, owner: e.peer_id };   // optimistic; the next hand msg is the truth
+  if (!off) cancelPathJourney('manual pick');
+  logUI(off ? `⚒ emission at ${e.name}'s ${nm} withdrawn` : `⚒ emit ${best} at ${e.name}'s ${nm} (Rule 24 point-buy against its power)`, 'phase');
+}
+
+// The permanents' strip tooltips: the definitions' ui.perm_help (F8, via fxUi).
+// Each card also prints its description, clamped to three lines (user 2026-11-27); the full text stays on hover / tap.
+function permDesc(id) {
+  const t = skillInfo(id)?.text || fxUi(id).perm_help || '';
+  return t ? `<div class="ds">${escHtml(t)}</div>` : '';
+}
 let lastPermsHtml = '';
 function renderPerms() {
   const el = document.getElementById('perms');
@@ -2101,35 +3073,63 @@ function renderPerms() {
     // Passive classes (Elementalist, Rogue) fire by themselves once per turn; a Necromancer with no corpse
     // around and no archived creature is tilted (user ruling 2026-11-12).
     const passive = cs.kind === 'passive';
-    const usedNow = cs.kind !== 'tap' && cs.used_turn === state.turn;
+    // Rogue (user ruling 2026-11-14): two passive charges per turn — trap and threat — shown as uses left.
+    const ch = cs.charges || null;
+    const usedNow = ch ? !ch.trap_left && !ch.threat_left : cs.kind !== 'tap' && cs.used_turn === state.turn;
     const ready = !mode && !cs.blocked && (cs.kind === 'tap' ? !cs.tapped : !usedNow);
-    const need = cs.needs === 'enemy' ? 'an adjacent enemy (right-click it)' : cs.needs === 'ally_or_self' ? 'an adjacent ally (right-click it) or nobody for yourself' : cs.needs === 'tile' ? 'a tile within one hex (click it)' : cs.needs === 'attach_effect' ? 'an effect card in hand (click it as the attached card)' : cs.needs === 'attach_nonaction' ? 'a non-action card in hand (click it as the attached card)' : null;
-    const title = `${cs.name} (${cs.kind === 'tap' ? 'tap' : passive ? 'passive — fires by itself, once per turn' : 'once per turn'}) — ${cs.text}\nStats: ${classStatsLine(cs.class_id, cs.colours)}.${need ? ` Needs ${need}.` : ''}${cs.blocked && !mode ? ` NOT NOW: ${cs.blocked}.` : ''}${mode === 'recast' ? ' ARCHIVED: emit every colour (any successful roll) to recast it.' : mode === 'untap' ? ' TAPPED: emit every colour (any successful roll) to untap it.' : ''} (key Q)`;
-    const cd = mode ? `${mode} ${done.size}/${cols.length}` : passive ? (usedNow ? '✓ used this turn' : '◈ passive') : cs.blocked ? '⤵ no corpse' : state.queuedClassAbility ? '⚜ this action' : ready ? 'ready' : 'used this turn';
-    return `<div class="perm class-card${ready && !mode && !passive ? ' clickable' : ''}${cs.blocked && !mode ? ' blocked' : ''}${passive ? ' passive' : ''}${usedNow && !mode ? ' spent' : ''}${state.queuedClassAbility ? ' active' : ''}${mode ? ' ' + mode : ''}" data-class="${cs.class_id}" title="${title.replace(/"/g, '&quot;')}"><div class="k">Q</div><div class="nm">⚜ ${cs.name}</div><div class="cd">${cd}</div><div class="chips">${chips}</div></div>`;
+    // Phase 5: the definition's ui block (chaosd6.class/2) — needs_hint replaces the generic text per needs.
+    const ui = state.classUi?.[cs.class_id] || {};
+    const need = ui.needs_hint ? ui.needs_hint
+      : cs.needs === 'enemy' ?'an adjacent enemy (right-click it)' : cs.needs === 'enemy_near' ? 'an enemy within 3 hexes (right-click it first, else the nearest)' : cs.needs === 'monster_near' ? 'nothing — every wild monster within 10 hexes starts chasing you' : cs.needs === 'ally_or_self' ? 'an adjacent ally (right-click it) or nobody for yourself' : cs.needs === 'tile' ? 'a tile within one hex (click it)' : cs.needs === 'attach_effect' ? 'an effect card in hand (click it as the attached card)' : cs.needs === 'attach_nonaction' ? 'a non-action card in hand (click it as the attached card)' : null;
+    const title = `${cs.name} (${cs.kind === 'tap' ? 'tap' : passive ? `passive — fires by itself, once per turn` : 'once per turn'}) — ${cs.text}\nStats: ${classStatsLine(cs.class_id, cs.colours)}.${need ? ` Needs ${need}.` : ''}${cs.blocked && !mode ? ` NOT NOW: ${cs.blocked}.` : ''}${mode === 'recast' ? ' ARCHIVED: emit every colour (any successful roll) to recast it.' : mode === 'untap' ? ' TAPPED: emit every colour (any successful roll) to untap it.' : ''} (key Q)`;
+    const cd = mode ? `${mode} ${done.size}/${cols.length}` : passive && ch ? `trap ${ch.trap_left}/${ch.trap_per_turn} · threat ${ch.threat_left}/${ch.threat_per_turn}` : passive ? (usedNow ? '✓ used this turn' : '◈ passive') : cs.blocked ? '⤵ no corpse' : state.queuedClassAbility ? '⚜ this action' : ready ? escHtml(ui.ability_label || 'ready') : 'used this turn';
+    return `<div class="perm class-card${ready && !mode && !passive ? ' clickable' : ''}${cs.blocked && !mode ? ' blocked' : ''}${passive ? ' passive' : ''}${usedNow && !mode ? ' spent' : ''}${state.queuedClassAbility ? ' active' : ''}${mode ? ' ' + mode : ''}" data-class="${cs.class_id}" title="${title.replace(/"/g, '&quot;')}"><div class="k">Q</div><div class="nm">${escHtml(ui.icon || "⚜")} ${cs.name}</div>${effectSourceBadge(cs.source ? { class_id: cs.class_id, source: cs.source } : cs.class_id, { compact: true })}<div class="cd">${cd}</div><div class="chips">${chips}</div></div>`;
   })() : '';
   const html = classHtml + perms.map((p, k) => {
     const plans = state.bonus?.plans || [];
     const key = p.action ? KEYS[ki++] : null;
-    const blessed = (state.channels || []).find(ch => ch.holder === 'effect_blessing_curse');
+    const blessed = (state.channels || []).find(ch => ch.holder === p.id && fxUi(ch.holder).perm_action === 'bless');
+    const permCasting = !!p.action && state.permCast === p.id;   // 2026-12-05: its held card is being cast
     // Haste (user ruling 2026-11-12): once per turn — grey from the moment its bonus round is committed until the next turn.
     const hasteSpent = p.action === 'bonus' && !state.bonus?.balefire && (!!state.bonus?.haste_spent || (plans.length > 0 && !state.bonusMode));
-    const active = (p.action === 'aura' && state.withAura) || (p.action === 'bonus' && !hasteSpent && (state.bonusMode || plans.length > 0)) || (p.action === 'bless' && state.blessMode) || (p.action === 'phylactery' && (state.phylacteryMode || state.queuedPhylactery));
-    const title = p.action === 'aura' ? `Aura ∀ — cast the queued effect on everyone within 10 hexes; the Aura is spent (key ${key || '·'})`
+    const active = (p.action === 'aura' && state.withAura) || (p.action === 'bonus' && !hasteSpent && (state.bonusMode || plans.length > 0)) || (p.action === 'bless' && state.blessMode) || (p.action === 'retrap' && state.retrapMode) || permCasting || (p.action === 'phylactery' && !!state.queuedPhylactery);
+    // Phylactery with nothing to shatter in reach: greyed, the click does nothing (user ruling 2026-11-17).
+    const phylInactive = p.action === 'phylactery' && !state.queuedPhylactery && !state.phylacteryTarget;
+    const hint = p.action === 'aura' ? `Aura ∀ — cast the queued effect on everyone within 10 hexes; the Aura is spent (key ${key || '·'})`
       : p.action === 'bonus' ? `Bonus rounds (${state.bonus?.max || 0}) — pick an action, skills and an effect, Space commits each; they resolve first, alone, against everyone's Empty Posture; then pick your normal action (key ${key || '·'})`
-      : SUMMON_PERM_IDS.has(p.id) ? `${p.name} (6) — holds ${mySummoned().map(x => x.name).join(', ') || 'your creature / ward'}; an enemy needs a 6 to destroy it, then the creature vanishes and its card goes to your archive`
-      : p.id === 'effect_blessing_curse' ? `${PERM_HELP[p.id]} — holds ${blessed?.name || 'nothing'} (key ${key || '·'})`
-      : PERM_HELP[p.id] ? `${PERM_HELP[p.id]}${key ? ` (key ${key})` : ''}` : p.name;
+      : fxUi(p.id).summon ? `${p.name} (6) — holds ${mySummoned().map(x => x.name).join(', ') || 'your creature / ward'}; an enemy needs a 6 to destroy it, then the creature vanishes and its card goes to your archive`
+      : p.action === 'bless' ? `${fxUi(p.id).perm_help || p.name} — holds ${blessed?.name || 'nothing'}${blessed ? ': click to cast it from here (its card stays); click again to cancel and pick another card' : ': click, then an effect card in hand'} (key ${key || '·'})`
+      : p.action === 'cast' ? `${fxUi(p.id).perm_help || p.name} — click to cast ${p.name} from it (the permanent stays) (key ${key || '·'})`
+      : p.action === 'retrap' ? `${p.name} — click, then an effect card in hand: it becomes the trap under it (the old card is discarded) (key ${key || '·'})`
+      : fxUi(p.id).perm_help ? `${fxUi(p.id).perm_help}${key ? ` (key ${key})` : ''}` : '';
+    // Every permanent's hover / tap shows its card's full rule first, then what the holder does with it (2026-11-28:
+    // Barricade / Force Shield showed only their name, Aura only its key hint).
+    const rule = skillInfo(p.id)?.text || '';
+    // Phylactery: why it is one, and the way back to Possess (2026-11-28)
+    const phylWhy = fxUi(p.id).possess && state.possessMode === 'phylactery' ? 'Possess found no creature in your archive when it landed, so it is the Phylactery: click it while an enemy with a permanent is within reach — the best permanent of that enemy shatters. To play a creature instead: put the creature card back into your archive (archive pile, then the card) and cast a Possess card again.' : '';
+    // Traps Mastery: the trap lying under it (my traps_json, holder = this permanent)
+    const meE = state.entities.find(e => e.peer_id === state.myPeerId);
+    const trapUnder = fxUi(p.id).trap_attach || /trap/i.test(p.id) ? (() => { try { const l = JSON.parse(meE?.traps_json || '[]'); return l.find(t => t.holder === p.id && t.card_id) || l.find(t => t.holder === p.id); } catch { return null; } })() : null;
+    const trapLine = trapUnder ? `🪤 ${skillInfo(trapUnder.effect_id)?.name || trapUnder.effect_id}` : '';
+    const trapHow = trapUnder ? `Under it: ${skillInfo(trapUnder.effect_id)?.name || trapUnder.effect_id} (power ${trapUnder.power} per element) — it springs on the first enemy that targets you while you stand on (${trapUnder.q},${trapUnder.r}).`
+      : /trap/i.test(p.id) ? 'No trap under it. To lay one: queue the Traps Mastery card, then click a second effect card in your hand — it rides on the cast and becomes the trap.' : '';
+    const title = [`${p.name}${rule ? ` — ${rule}` : ''}`, hint && hint !== rule ? `▸ ${hint}` : '', phylWhy ? `▸ ${phylWhy}` : '', trapHow ? `▸ ${trapHow}` : ''].filter(Boolean).join('\n');
     const cd = hasteSpent ? (plans.length ? `⚡ ${plans.map(b => b.action).join('▸')} ✓` : '⚡ next turn') : p.action === 'bonus' && plans.length ? `⚡ ${plans.map(b => b.action).join('▸')}` : p.action === 'bonus' && state.bonusMode ? `⚡ pick ${plans.length + 1}/${state.bonus?.max || 1}`
-      : p.action === 'bless' ? (state.blessMode ? '📎 pick a card' : blessed ? `📎 ${blessed.name}` : 'empty')
-      : p.action === 'phylactery' ? (state.queuedPhylactery ? `💀 ${state.queuedPhylactery.perm.replace(/^(skill|effect)_/, '').replace(/_/g, ' ')}` : state.phylacteryMode ? '💀 pick a perm' : `⚄${p.die || 6}`)
+      : p.action === 'bless' ? (permCasting ? `✨ ${blessed?.name || 'cast'}` : state.blessMode ? '📎 pick a card' : blessed ? `📎 ${blessed.name}` : 'empty')
+      : p.action === 'cast' ? (permCasting ? '✨ casting' : '✨ cast')
+      : fxUi(p.id).possess ? possessPermLine()
+      : p.action === 'retrap' && state.retrapMode ? '🪤 pick a card'
+      : trapLine ? `${trapLine}${p.die ? ` ⚄${p.die}` : ''}`
       : p.die ? `⚄${p.die}` : 'perm';
     const powerBadge = p.die ? `<span class="perm-power" title="power ${p.die} — an enemy's emission must beat it to destroy this perm (Rule 24)">${p.die}</span>` : '';
-    return `<div class="perm${p.action && !hasteSpent ? ' clickable' : ''}${active ? ' active' : ''}${hasteSpent ? ' spent' : ''}" data-k="${k}" title="${hasteSpent ? `Haste — used this turn; it comes back next turn. ${title}` : title}">${powerBadge}${key ? `<div class="k">${key}</div>` : ''}<div class="nm">${p.every ? '∀ ' : ''}${SUMMON_PERM_IDS.has(p.id) ? '🐾 ' : ''}${p.name}</div><div class="cd">${cd}</div></div>`;
+    return `<div class="perm${p.action && !hasteSpent && !phylInactive ? ' clickable' : ''}${active ? ' active' : ''}${hasteSpent || phylInactive ? ' spent' : ''}${votedLow(p.id) ? ' voted-low' : ''}" data-k="${k}" title="${hasteSpent ? `Haste — used this turn; it comes back next turn. ${title}` : title}">${powerBadge}${key ? `<div class="k">${key}</div>` : ''}<div class="pi" data-icon="${escHtml(p.id)}"></div><div class="nm">${p.every ? '∀ ' : ''}${fxUi(p.id).summon ? '🐾 ' : ''}${p.name}</div>${effectSourceBadge(p.id, { compact: true })}<div class="cd">${cd}</div>${permDesc(p.id)}</div>`;
   }).join('');
   if (html === lastPermsHtml) return;
   lastPermsHtml = html;
   el.innerHTML = html;
+  // the card's icon (2026-11-28: the holder showed none, the roster did) — a live node, as the roster's stack
+  for (const m of el.querySelectorAll('.pi[data-icon]')) m.appendChild(makeSkillIcon(m.dataset.icon, { size: IS_MOBILE_UI ? 18 : 22, srcMark: false }));
+  el.classList.toggle('many', perms.length + (classHtml ? 1 : 0) > 3);   // two rows: six fit where three did
   el.hidden = perms.length === 0 && !classHtml;
   moveTitlesToData(el);
   el.querySelectorAll('.perm.clickable:not(.class-card)').forEach(d => d.addEventListener('click', () => { clickPermanent(Number(d.dataset.k)); if (tapCount(`perm:${d.dataset.k}`) >= 3) commitNow('triple-click'); }));
@@ -2147,11 +3147,19 @@ function classStatsLine(classId, colours = null) {
   return Object.entries(cols).map(([st, els]) => `${st[0].toUpperCase()}${st.slice(1)} (${els.map(x => x.replace('elem_', '')).join('/')})`).join(' · ');
 }
 // My class card clicked: the ability goes out with this action (toggle). Card-attach classes need the hand card first.
-// Clicking / tapping any unit plays its mapped sound (select, else order / spawn / fx).
+// Clicking / tapping any unit plays its mapped sounds — the next voice line on every tap (select → ready → order, else
+// spawn / fx), per unit (sprites.js voice; media only, user 2026-11-25).
+// A skill's / cast's sound is heard only within HEAR_RADIUS hexes of my unit (user 2026-12-05). No unit of mine on the
+// map (spectating, dead) → heard as before.
+const HEAR_RADIUS = 5;
+function inEarshot(q, r) {
+  const me = state.entities.find(e => e.peer_id === driverId());
+  const t = me && Number.isInteger(me.tile_q) && Number.isInteger(me.tile_r) && (me.life ?? 1) > 0 ? { q: me.tile_q, r: me.tile_r } : null;
+  if (!t || !Number.isInteger(q) || !Number.isInteger(r)) return true;
+  return hexDistance({ q, r }, t) <= HEAR_RADIUS;
+}
 function playUnitSound(p) {
-  const res = resOf(p);
-  for (const k of ['select', 'order', 'spawn', 'fx']) if (sounds.play(res, k)) return true;
-  return false;
+  return sounds.voice(resOf(p), { key: p.peer_id || '' });
 }
 function clickClassCard() {
   const cs = state.classState;
@@ -2177,7 +3185,6 @@ function clickClassColour(stat) {
   cancelPathJourney('manual pick');
   logUI(`⚒ emit ${stat} to ${mode} ${cs.name}`, 'phase');
 }
-const SUMMON_PERM_IDS = new Set(['effect_summoning', 'effect_golems_earth', 'effect_golems_water', 'effect_golems_air', 'effect_elementals_air', 'effect_elementals_water', 'effect_elementals_earth', 'effect_resurrect_death_ward']);
 // The creatures my permanents hold, as the roster knows them.
 function mySummoned() {
   const me = state.entities.find(p => p.peer_id === state.myPeerId);
@@ -2185,10 +3192,19 @@ function mySummoned() {
 }
 // Teams, as peer.mjs sideOf(): A = player + npc_a (and their summons), B = npc_b,
 // C = the third team (player_c + npc_c). Ally / enemy is always relative to me.
-function sideOfAlliance(a) { return (a === 'player' || a === 'npc_a') ? 'A' : a === 'npc_b' ? 'B' : (a === 'player_c' || a === 'npc_c') ? 'C' : a; }
+// D = the fourth team (player_d + npc_d, user ruling 2026-11-15).
+function sideOfAlliance(a) { return (a === 'player' || a === 'npc_a') ? 'A' : a === 'npc_b' ? 'B' : (a === 'player_c' || a === 'npc_c') ? 'C' : (a === 'player_d' || a === 'npc_d') ? 'D' : a; }
 function sameSide(e) {
   const me = state.entities.find(p => p.peer_id === state.myPeerId);
   return sideOfAlliance(e?.alliance) === sideOfAlliance(me?.alliance || 'player');
+}
+// Invisibility (user ruling 2026-11-14): an ENEMY holding the permanent is off my map, roster, hover and
+// click targets unless I am invisible too; allies still see it (drawn faded). Per-viewer filter only — the
+// resolver decides hits from the same permanents_csv on every peer.
+const hasInvis = (e) => String(e?.permanents_csv || '').split(',').some(id => fxUi(id).hides);
+function hiddenFromMe(e) {
+  if (!e || e.peer_id === state.myPeerId || !hasInvis(e) || sameSide(e)) return false;
+  return !hasInvis(state.entities.find(p => p.peer_id === state.myPeerId));
 }
 // Team label (user spec): a creature belongs to "<Owner> Team" when summoned, bound or
 // raised, else it is a "Monster"; characters read You / <name> Team / Ally / Enemy.
@@ -2196,9 +3212,9 @@ function teamLabel(e) {
   const isFoe = !sameSide(e);
   const owner = e.owner_peer_id ? state.entities.find(p => p.peer_id === e.owner_peer_id) : null;
   if (e.owner_peer_id) return `${owner?.peer_id === state.myPeerId ? 'Your' : (owner?.name || peerShort(e.owner_peer_id))} Team`;
-  if (e.creature_id || e.source_id?.startsWith('mon_')) return isFoe ? (sideOfAlliance(e.alliance) === 'C' ? 'Team C' : 'Monster') : 'Ally';
+  if (e.creature_id || e.source_id?.startsWith('mon_')) return isFoe ? (sideOfAlliance(e.alliance) === 'C' ? 'Team C' : sideOfAlliance(e.alliance) === 'D' ? 'Team D' : 'Monster') : 'Ally';
   if (e.peer_id === state.myPeerId) return 'You';
-  if (e.alliance === 'player' || e.alliance === 'player_c') return `${e.name} Team`;
+  if (e.alliance === 'player' || e.alliance === 'player_c' || e.alliance === 'player_d') return `${e.name} Team`;
   return isFoe ? 'Enemy' : 'Ally';
 }
 // Keys 9 0 - = address the n-th permanent WITH an ability.
@@ -2226,16 +3242,43 @@ function clickPermanent(k) {
     renderDeck();
   }
   if (p.action === 'bless') {
-    // Blessing held: the next effect card clicked in hand replaces the one under it.
-    state.blessMode = !state.blessMode;
-    logUI(state.blessMode ? '📎 Blessing: click an effect card in hand — it replaces the one under the Blessing (old card discarded)' : 'blessing pick cancelled', 'phase');
+    // 2026-12-05 (user): a Blessing holding an effect casts it on a click (its card stays under it); a second click
+    // cancels that and picks another card (the next effect card clicked in hand replaces it); empty → the pick.
+    const blessed = (state.channels || []).find(ch => ch.holder === p.id);
+    if (state.permCast === p.id) {
+      send({ kind: 'perm_cast', holder: p.id }); state.blessMode = true;
+      logUI('📎 Blessing: click an effect card in hand — it goes under the Blessing (the old card is discarded); click the Blessing again to cancel', 'phase');
+    } else if (state.blessMode || !blessed) {
+      state.blessMode = !state.blessMode;
+      logUI(state.blessMode ? '📎 Blessing: click an effect card in hand — it goes under the Blessing (the old card is discarded)' : 'blessing pick cancelled', 'phase');
+    } else {
+      send({ kind: 'perm_cast', holder: p.id }); clearQueuePick();
+      logUI(`✨ casting ${blessed.name} from the Blessing — Posture / Empty Posture emits it`, 'phase');
+    }
+    renderDeck(); renderPerms();
+  }
+  if (p.action === 'retrap') {
+    // Traps Mastery (user 2026-12-07): click, then an effect card in hand — it becomes the trap under the permanent.
+    state.retrapMode = !state.retrapMode;
+    logUI(state.retrapMode ? '🪤 Traps Mastery: click an effect card in hand — it becomes the trap (the old card is discarded)' : 'trap swap cancelled', 'phase');
+    renderDeck(); renderPerms();
+  }
+  if (p.action === 'cast') {
+    // Confusion ∀ (user 2026-12-05): cast its effect from the permanent without losing it (toggle).
+    send({ kind: 'perm_cast', holder: p.id });
+    if (state.permCast !== p.id) clearQueuePick();
+    logUI(state.permCast === p.id ? 'cast from the permanent cancelled' : `✨ casting ${p.name} from its permanent — Posture / Empty Posture emits it`, 'phase');
     renderDeck(); renderPerms();
   }
   if (p.action === 'phylactery') {
-    if (state.queuedPhylactery) { send({ kind: 'phylactery', peer_id: state.queuedPhylactery.peer_id, perm: state.queuedPhylactery.perm }); state.phylacteryMode = false; logUI('phylactery pick cleared', 'phase'); renderPerms(); return; }
-    state.phylacteryMode = !state.phylacteryMode;
-    logUI(state.phylacteryMode ? '💀 Phylactery: click an enemy permanent in the unit list — it shatters at the end of this action (spends Possess)' : 'phylactery pick cancelled', 'phase');
-    renderRoster(); renderPerms();
+    // User ruling 2026-11-17: one click — the peer's resolver shatters the nearest enemy's best permanent (toggle).
+    state.phylacteryMode = false;
+    if (!state.queuedPhylactery && !state.phylacteryTarget) { logUI('💀 Phylactery inactive — no enemy with a permanent near you', 'phase'); return; }
+    const t = state.phylacteryTarget;
+    send({ kind: 'phylactery' });
+    uilog('phylactery', { detail: t ? `${t.peer_id} ${t.perm}` : 'clear' });
+    logUI(state.queuedPhylactery ? 'phylactery cancelled' : `💀 Phylactery → ${t.name}'s ${String(t.perm).replace(/^(skill|effect)_/, '').replace(/_/g, ' ')} shatters at the end of this action (spends the Phylactery)`, 'phase');
+    renderPerms();
   }
 }
 function clearQueuePick() {
@@ -2276,8 +3319,21 @@ const inBonusPlan = (card) => {
   }
   return true;
 };
-const inSanctuary = () => myPermanents().includes('skill_sanctuary');
+// A permanent whose holder is safe while resting (ui.rest_keeps ∋ EP: Sanctuary today).
+const sanctuaryPerm = () => myPermanents().find(p => skUi(p).rest_keeps?.includes('EP')) || null;
+const inSanctuary = () => !!sanctuaryPerm();
 
+// Smith charges (user 2026-12-05): no charge is spent by a default pick while nothing threatens me — THREAT_AREA as
+// peer.mjs (a hostile unit within 2 hexes: another side, or a villager hostile to me; never a neutral villager).
+const THREAT_AREA_UI = 2;
+function chargesHeld() { return Object.values(state.charges || {}).some(c => c && c.n > 0 && !c.broken); }
+function threatNear() {
+  const me = state.entities.find(p => p.peer_id === driverId());
+  if (!me || !Number.isInteger(me.tile_q)) return true;   // unknown: keep the old default
+  return state.entities.some(e => e.peer_id !== me.peer_id && (e.life ?? 0) > 0 && Number.isInteger(e.tile_q) && !hiddenFromMe(e)
+    && (e.npc_id ? String(e.hostile_to_csv || '').split(',').includes(state.myPeerId) : !sameSide(e))
+    && hexDistance(me, e) <= THREAT_AREA_UI);
+}
 function autoselectFirstHandCard() {
   // Rule-of-thumb UX: default the queue to the first hand card so the auto-
   // commit at timer-0 picks something sensible when the player doesn't act.
@@ -2290,7 +3346,13 @@ function autoselectFirstHandCard() {
     state.queued = ['EMPTY']; state.target = null;
     logUI('Sanctuary: resting in Empty Posture — nothing can hurt you; picking any action or skill leaves it', 'phase');
   }
-  else if (firstIdx >= 0) state.queued = [firstIdx];
+  else if (firstIdx >= 0 && chargesHeld() && !threatNear()) {
+    // charged and nothing near: Empty Posture, so standing / waiting never burns a charge
+    state.queued = ['EMPTY']; state.target = null;
+    if (!state.ui._chgIdleSaid) logUI('⚒ charged gear: resting in Empty Posture until an enemy comes within 2 hexes — pick a card yourself to spend a charge', 'phase');
+    state.ui._chgIdleSaid = true;
+  }
+  else if (firstIdx >= 0) { state.queued = [firstIdx]; state.ui._chgIdleSaid = false; }
   else state.queued = ['EMPTY'];
   state.queuedSkills = [];
   state.queuedExtra = null;
@@ -2308,13 +3370,17 @@ function castContinue() {
   const ids = state.casting?.card_ids || [];
   if (!ids.length || state.lostActions > 0) return false;
   const k = state.hand.findIndex(c => c && c.card_id === ids[0]);
-  if (k < 0) return false;
+  // A cast from my class / a permanent (the Summoner's Summoning, 2026-12-09): its card is not in hand — the peer keeps
+  // it going on its own (permCast re-queued at the end of the action); I only queue the Posture / Empty Posture.
+  const fromPerm = k < 0 && !!state.casting.from_perm;
+  if (k < 0 && !fromPerm) return false;
   const pi = firstActionIdx('P');
   const keepCarrier = typeof state.queued[0] === 'number' && !castLocksOut(state.hand[state.queued[0]]) && isAction(state.hand[state.queued[0]]);
   state.queued = [keepCarrier ? state.queued[0] : pi >= 0 ? pi : 'EMPTY'];
   state.queuedSkills = []; state.queuedExtra = null;
-  state.queuedEffect = k;
-  const k2 = state.casting.every ? state.hand.findIndex((c, j) => j !== k && c && ids.includes(c.card_id)) : -1;
+  state.queuedEffect = fromPerm ? null : k;
+  state.ui.castGoesOnAt = fromPerm ? `${state.turn}.${state.round}` : null;   // (no hand card to mark it: once per action)
+  const k2 = state.casting.every && !fromPerm ? state.hand.findIndex((c, j) => j !== k && c && ids.includes(c.card_id)) : -1;
   state.queuedEffect2 = k2 >= 0 ? k2 : null;
   state.queuedChain = [];
   state.withAura = !!state.casting.aura;
@@ -2325,8 +3391,148 @@ function castContinue() {
   return true;
 }
 
+// ---- HUD telemetry pill: RAM · hexes held · map share (peer `telemetry` message, every ~5 s) ----
+// One short segment in the top bar; the per-node detail lives in the tooltip (desktop) and in a
+// tap popover (phone). Text is only written when it changed, so this never touches the DOM per frame.
+const TELEM_ALL_KEY = 'chaosd6.telemShareAll';   // '1' → companions & monsters count too (default: players only)
+let telemLast = null, telemBarText = '', telemTitle = '', telemPopHtml = '';
+const fmtMB = b => `${Math.round(b / 1048576)}`;
+const fmtInt = n => Number(n || 0).toLocaleString('en-US');
+function telemShareAll() { try { return localStorage.getItem(TELEM_ALL_KEY) === '1'; } catch { return false; } }
+// Network table (peer net-stats.mjs, rolling last minute): per layer msgs + KB out/in, Gun wire + graph size.
+function telemNetLines(n) {
+  if (!n?.layers) return [];
+  const kb = b => { const k = (b || 0) / 1024; return k < 10 ? k.toFixed(1) : String(Math.round(k)); };
+  const row = (name, om, ob, im, ib) => `${name.padEnd(9)}${String(om).padStart(6)}${kb(ob).padStart(7)}${String(im).padStart(6)}${kb(ib).padStart(7)}`;
+  const out = ['Network, last minute:', `${'layer'.padEnd(9)}${'↑msg'.padStart(6)}${'↑KB'.padStart(7)}${'↓msg'.padStart(6)}${'↓KB'.padStart(7)}`];
+  for (const [name, l] of Object.entries(n.layers)) {
+    if (!l.out.msgs && !l.in.msgs && name !== 'gun') continue;
+    out.push(row(name, l.out.min_msgs, l.out.min_bytes, l.in.min_msgs, l.in.min_bytes));
+  }
+  const w = n.gun_wire;
+  if (w) out.push(row('gun wire', w.out_msgs, w.out_bytes, w.in_msgs, w.in_bytes));
+  const g = n.graph || {};
+  const wr = Object.entries(n.gun_writes || {}).map(([k, v]) => `${k} ${v.min}`).join(', ');
+  out.push(`Gun graph: ${fmtInt(g.nodes)} nodes ~${((g.approx_bytes || 0) / 1048576).toFixed(1)} MB${wr ? `; field writes/min ${wr}` : ''}`);
+  return out;
+}
+// Memory per unit (peer telemetry `units`, peer.mjs pollUnitMem, each unit's report ≤ 10 s old): me first, then every
+// other unit this game runs sorted by memory, a total, and on the phone the part of the app process that is not Node.
+// Desktop: every unit is its own Node process (rss its own). Phone: one app process, every unit a worker thread — heap /
+// external are that isolate's, rss is the app's, so the units are sorted and summed by heap_total + external there.
+const NODE_RUNTIME_MB = { base: 30, worker: 8 };   // phone estimate of Node's native memory outside the heaps (binary, libuv; per worker: thread stack + isolate + env)
+function telemUnitLines(m) {
+  const units = Array.isArray(m.units) ? m.units : null;
+  if (!units) return [];   // an older peer
+  const MB = 1048576, heapOf = u => (u.heap_total || 0) + (u.external || 0);
+  // villager / siege: the role says it (smith, catapult); otherwise kind · role
+  const kindTxt = u => [u.kind && !['other', 'villager'].includes(u.kind) && !(u.kind === 'siege' && u.role) ? u.kind : '', u.role || (u.kind === 'villager' ? 'villager' : ''), u.follower ? 'follows' : ''].filter(Boolean).join(' · ') || 'unit';
+  const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const me = { name: m.self?.name || 'me', kind: 'hero', role: m.self?.kind && m.self.kind !== 'hero' ? m.self.kind : '', heap_used: m.mem?.heap_used || 0, heap_total: m.mem?.heap_total || 0, external: m.mem?.external || 0, rss: m.mem?.rss || 0, at: m.at };
+  const key = u => (m.mobile ? heapOf(u) : (u.rss || heapOf(u)));
+  // Team hosts (T2, 2026-12-02; team-hosts.mjs): the units of one host share its isolate — every one of them reports
+  // the same heap (and on the desktop the same process rss). One row per host with its numbers, its units below it
+  // without numbers; the totals count each host once.
+  const hosts = new Map(), solo = [];
+  for (const u of units) {
+    if (!u.host) { solo.push(u); continue; }
+    let g = hosts.get(u.host);
+    if (!g) hosts.set(u.host, g = { name: u.host_name || 'team', members: [], rep: u });
+    g.members.push(u);
+    if ((u.at || 0) > (g.rep.at || 0)) g.rep = u;
+  }
+  const items = [...solo.map(u => ({ u })), ...[...hosts.values()].map(g => ({ g, u: { ...g.rep, name: `${g.name} host`, kind: 'host', role: `${g.members.length} unit${g.members.length > 1 ? 's' : ''}`, follower: false } }))];
+  const sorted = items.sort((a, b) => key(b.u) - key(a.u) || String(a.u.name).localeCompare(String(b.u.name)));
+  const row = (u) => {
+    const stale = m.at && u.at && m.at - u.at > 30_000 ? '~' : '';
+    const heap = `${fmtMB(u.heap_used || 0)}/${fmtMB(u.heap_total || 0)}`;
+    const last = m.mobile ? fmtMB(u.external || 0) : fmtMB(u.rss || 0);
+    const k = cut(kindTxt(u), 17);
+    return `${`${cut(`${stale}${u.name || u.label}`, 32 - k.length - 3)} (${k})`.padEnd(32)}${heap.padStart(9)}${last.padStart(6)}`;
+  };
+  const member = (u) => { const k = cut(kindTxt(u), 14); return `  · ${cut(u.name || u.label, 32 - 4 - k.length - 3)} (${k})`; };
+  const isolates = 1 + solo.length + hosts.size;
+  const out = [`Memory by unit, MB (${units.length + 1} unit${units.length ? 's' : ''}${hosts.size ? ` in ${isolates} heaps, ${hosts.size} team host${hosts.size > 1 ? 's' : ''}` : ''}${m.mobile ? ', one app process' : ', one process each'}):`,
+    `${'unit'.padEnd(32)}${'heap'.padStart(9)}${(m.mobile ? 'ext' : 'rss').padStart(6)}`, row(me),
+    ...sorted.flatMap(({ u, g }) => (g ? [row(u), ...g.members.slice().sort((a, b) => String(a.name).localeCompare(String(b.name))).map(member)] : [row(u)]))];
+  const all = [me, ...sorted.map(x => x.u)];
+  const sumUsed = all.reduce((a, u) => a + (u.heap_used || 0), 0), sumTot = all.reduce((a, u) => a + (u.heap_total || 0), 0);
+  if (!m.mobile) {
+    out.push(`Total: rss ${fmtMB(all.reduce((a, u) => a + (u.rss || 0), 0))} MB · heaps ${fmtMB(sumUsed)}/${fmtMB(sumTot)} MB`);
+  } else {
+    const heaps = all.reduce((a, u) => a + heapOf(u), 0), runtime = (NODE_RUNTIME_MB.base + NODE_RUNTIME_MB.worker * (isolates - 1)) * MB;
+    const app = m.mem?.rss || 0, rest = Math.max(0, app - heaps - runtime);
+    out.push(`Total Node heaps + external: ${fmtMB(heaps)} MB (used ${fmtMB(sumUsed)}/${fmtMB(sumTot)})`,
+      `Node runtime ≈ ${fmtMB(runtime)} MB (estimate: ${NODE_RUNTIME_MB.base} + ${NODE_RUNTIME_MB.worker} per worker)`,
+      `Godot + WebView + graphics ≈ ${fmtMB(rest)} MB (estimate: app rss ${fmtMB(app)} − heaps − runtime)`);
+  }
+  if (sorted.some(({ u }) => m.at && u.at && m.at - u.at > 30_000)) out.push('~ = no fresh report for 30 s (booting or busy)');
+  return out;
+}
+function renderTelemetry() {
+  const m = telemLast; if (!m) return;
+  const el = document.getElementById('telem'); if (!el) return;
+  const ui = performance?.memory?.usedJSHeapSize;   // Chrome / Android WebView only
+  const all = telemShareAll();
+  const shares = (m.shares || []).filter(s => all || s.role === 'player');
+  const known = shares.filter(s => typeof s.pct === 'number');
+  const top = known.length ? Math.max(...known.map(s => s.pct)) : null;
+  const avg = known.length ? known.reduce((a, s) => a + s.pct, 0) / known.length : null;
+  const rss = m.mem?.rss || 0, heap = m.mem?.heap_used || 0;
+  const bar = `RAM ${fmtMB(rss)} MB${ui ? ` (UI ${fmtMB(ui)})` : ''} · ⬡ ${fmtInt(m.map?.tiles)}${top != null ? ` · ⇄ ${Math.round(top)}%` : ''}`;
+  const pctTxt = s => (typeof s.pct === 'number' ? `${s.exact ? '' : '~'}${Math.round(s.pct)}%` : '?');
+  const rssLabel = m.mobile ? 'app process (Godot + Node + WebView host)' : 'peer process (Node)';
+  const lines = [
+    `RAM: ${fmtMB(rss)} MB rss — ${rssLabel}; Node heap ${fmtMB(heap)} / ${fmtMB(m.mem?.heap_total || 0)} MB`,
+    ui ? `UI (this page) JS heap: ${fmtMB(ui)} MB` : 'UI JS heap: n/a in this browser',
+    ...telemUnitLines(m),
+    `Hexes held locally: ${fmtInt(m.map?.tiles)} in ${fmtInt(m.map?.blocks)} blocks`,
+    shares.length ? `Share of my hexes they also hold (${all ? 'all nodes' : 'players'}${avg != null ? `, avg ${Math.round(avg)}%` : ''}):` : `No other ${all ? 'node' : 'player'} known in this dimension`,
+    ...shares.slice().sort((a, b) => (b.pct ?? -1) - (a.pct ?? -1)).map(s => `  ${s.name}${s.role !== 'player' ? ` (${s.role})` : ''} ${pctTxt(s)}${s.tiles != null ? ` of ⬡ ${fmtInt(s.tiles)}` : ''}${s.source === 'door' ? ' · via Door' : s.fresh ? '' : ' · stale'}`),
+    ...telemNetLines(m.net),
+  ];
+  const title = lines.join('\n');
+  if (bar !== telemBarText) { el.textContent = bar; telemBarText = bar; }
+  if (title !== telemTitle) { el.title = title; telemTitle = title; }
+  const pop = document.getElementById('telem-pop');
+  if (pop && !pop.hidden) {
+    const html = `${lines.map(l => `<div>${escHtml(l)}</div>`).join('')}<label class="tp-opt"><input type="checkbox" id="telem-all"${all ? ' checked' : ''}> include companions &amp; monsters</label>`;
+    if (html !== telemPopHtml) { pop.innerHTML = html; telemPopHtml = html; }
+  }
+}
+function onTelemetry(m) { telemLast = m; renderTelemetry(); }
+function toggleTelemPop(ev) {
+  ev?.stopPropagation?.();
+  let pop = document.getElementById('telem-pop');
+  if (!pop) {
+    pop = document.createElement('div'); pop.id = 'telem-pop'; pop.hidden = true;
+    pop.addEventListener('click', e => e.stopPropagation());
+    pop.addEventListener('change', e => {
+      if (e.target?.id !== 'telem-all') return;
+      try { localStorage.setItem(TELEM_ALL_KEY, e.target.checked ? '1' : '0'); } catch {}
+      telemPopHtml = ''; renderTelemetry();
+    });
+    document.body.appendChild(pop);
+    document.addEventListener('click', () => { pop.hidden = true; });
+  }
+  pop.hidden = !pop.hidden;
+  if (!pop.hidden) {
+    const r = document.getElementById('telem').getBoundingClientRect();
+    pop.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 364))}px`; pop.style.top = `${r.bottom + 4}px`;
+    telemPopHtml = ''; renderTelemetry();
+  }
+}
+document.getElementById('telem')?.addEventListener('click', toggleTelemPop);
+
 function setPhase(name, seconds, heartbeat, m = {}) {
   state.phase = name; state.seconds = seconds; state.heartbeat = heartbeat;
+  // My hero's tile as my peer has it right now (phone test 2026-12-03, 10 units on the phone: the roster's entry for my
+  // hero still had the tile before the last step — the peer publishes its own state after entering planning — so the
+  // journey aimed its next Empty Move at the hex I already stood on and the hero walked only every third action).
+  if (m.me_tile && Number.isInteger(m.me_tile.q)) {
+    const me = state.entities.find(p => p.peer_id === state.myPeerId);
+    if (me) { me.tile_q = m.me_tile.q; me.tile_r = m.me_tile.r; }
+  }
   renderComboMarker();   // only lit during planning
   if (typeof m.turn === 'number') state.turn = m.turn;
   if (typeof m.round === 'number') state.round = m.round;
@@ -2337,6 +3543,19 @@ function setPhase(name, seconds, heartbeat, m = {}) {
   // flash by in well under a second when the mesh is healthy.
   if (name === 'planning') logUI(`→ turn ${state.turn} · round ${state.round + 1}/${state.roundsPerTurn} (${seconds}s)`, 'phase');
   else if (name === 'game over') logUI(`→ game over${m.winner ? ` — ${m.winner}` : ''}`, 'phase');
+  // Clock catch-up (2026-11-27): my peer was behind and jumped ahead; the skipped actions are gone but my staged pick
+  // is kept for this one — a journey goes on as one EM at the farthest straight hex of its path (EM walks half the
+  // way), anything else is re-sent as it was.
+  if (name === 'planning' && m.catchup && (state.ui.pathPlan || state.queued.length)) {
+    state.locked = false;
+    if (state.ui.pathPlan && !state.ui.chasePeerId && resumeJourney()) { journeyLeap(); return; }
+    if (!state.ui.pathPlan && state.queued.length) {
+      sendQueue();
+      if (state.target) send({ kind: 'target', target: state.target });
+      logUI('clock catch-up — skipped actions forfeited, your pick is kept', 'phase');
+      return;
+    }
+  }
   if (name === 'planning') {
     // New action — unlock, drop the stale target, auto-select a card. Discard
     // marks persist across the turn's rounds; the peer clears them at turn end.
@@ -2407,6 +3626,9 @@ function connect() {
         if (m.entity?.stats) mergeEntities([{ peer_id: m.peer_id, stats: m.entity.stats }]);
         if (m.class_colours) state.classColours = m.class_colours;
         if (m.class_texts) state.classTexts = m.class_texts;
+        if (m.class_ui) state.classUi = m.class_ui;   // phase 5: per class {needs_hint, ability_label, icon, notice, reanim}
+        if (m.effect_ui) state.effectUi = m.effect_ui;   // F8: per effect {every_instant, hides, link, perm_action, target_hint, perm_help}
+        applySkillUi(m, false);   // skill isolation: hello.skill_ui + hello.building_skills, before applyMap / any render
         if (m.class_state) state.classState = m.class_state;
         state.dimension = m.dimension || state.dimension;
         applyMap(m.map);
@@ -2423,10 +3645,12 @@ function connect() {
         renderComboMarker();
       }
       if (m.kind === 'map') applyMap(m.map);
+      if (m.kind === 'telemetry') onTelemetry(m);
       if (m.kind === 'phase') setPhase(m.name, m.seconds || 0, !!m.heartbeat, m);
       if (m.kind === 'skill-fx') playSkillFx(m);
       if (m.kind === 'hand')  {
         state.hand = m.hand || state.hand;
+        if (typeof m.raid_status === 'string') { const rp = document.getElementById('raid-pill'); if (rp) { rp.hidden = !m.raid_status; rp.textContent = m.raid_status; rp.title = m.raid_status; } }   // R6: the raid I joined / am asked to
         if (typeof m.deck_count    === 'number') state.deckCount    = m.deck_count;
         if (typeof m.discard_count === 'number') state.discardCount = m.discard_count;
         if (Array.isArray(m.archive)) state.archive = m.archive;
@@ -2434,8 +3658,13 @@ function connect() {
         if (typeof m.deck_min === 'number') state.deckMin = m.deck_min;
         if (typeof m.circulating === 'number') state.circulating = m.circulating;
         if (m.notice) logUI(m.notice, 'phase');
+        if (typeof m.loot_notice === 'string') floatOverMe(cleanSayUI(m.loot_short || m.loot_notice, 120), m.loot_ok !== false, '', cleanSayUI(m.loot_notice, 160));   // 2026-12-05 loot
         // Profile moments (card won / lost on a kill, a teammate's gate) also get a banner over the map.
-        if (m.notice && /^(🏆|☠|⚑)/u.test(m.notice)) profileBanner(m.notice, m.notice.startsWith('☠') ? 'loss' : m.notice.startsWith('🏆') ? 'gain' : 'gate');
+        // Hidden building / dungeon traps too: they hurt without a killer, so the banner is the only clue.
+        const trapNotice = /^⚠ (A hidden trap|You explore the dungeon)/u.test(m.notice || '');
+        // A won player-branch skill / effect (🏆 You took <name> from …) carries its source badge on the banner.
+        const won = m.notice?.startsWith('🏆') ? [...state.archive].reverse().find(c => (isSkill(c) || isEffect(c)) && m.notice.includes(`took ${c.name} from`)) : null;
+        if (m.notice && (/^(🏆|☠|⚑|🐉)/u.test(m.notice) || trapNotice)) profileBanner(m.notice, m.notice.startsWith('☠') || trapNotice ? 'loss' : m.notice.startsWith('🏆') ? 'gain' : 'gate', { badge: won ? effectSourceBadge(won) : '' });
         if (Array.isArray(m.queued)) state.queued = m.queued;
         if (Array.isArray(m.queued_skills)) state.queuedSkills = m.queued_skills;
         if (m.queued_extra !== undefined) state.queuedExtra = typeof m.queued_extra === 'number' ? m.queued_extra : null;
@@ -2448,6 +3677,8 @@ function connect() {
         if (typeof m.round === 'number') state.round = m.round;
         if (m.casting !== undefined) state.casting = m.casting || null;
         if (m.destroy !== undefined) state.destroy = m.destroy || null;
+        if (Array.isArray(m.relics)) state.relics = m.relics;   // City-Heart Relics near me (2026-12-07)
+        if (m.relic !== undefined) state.relic = m.relic || null;
         if (typeof m.lost_actions === 'number') { if (m.lost_actions > state.lostActions) logUI(`you lose ${m.lost_actions} action${m.lost_actions > 1 ? 's' : ''} — Empty Posture until it passes`, 'phase'); state.lostActions = m.lost_actions; }
         if (m.turn_end) { state.willDiscard.clear(); logUI(`turn end — hand refilled to ${state.hand.length}`, 'phase'); }
         // 2026-10-29 batch: what rides on the queued cast and what my permanents hold.
@@ -2462,15 +3693,23 @@ function connect() {
         if (m.possessing !== undefined && (m.possessing || null) !== (state.possessing || null)) {
           state.possessing = m.possessing || null;
           const who = state.entities.find(p => p.peer_id === state.possessing);
-          logUI(state.possessing ? `👁 you play ${who?.name || peerShort(state.possessing)} now — your action and target drive it, your hero holds, until its Possess permanent is destroyed` : 'possession over — you play your own hero again', 'phase');
+          logUI(state.possessing ? `👁 you play ${who?.name || peerShort(state.possessing)} now — your action and target drive it, your hero holds, until your Possess permanent is destroyed or it dies` : 'possession over — you play your own hero again', 'phase');
         }
+        // Possess 2026-11-17: the archive creature picked for my next Possess, my permanent's mode, the Phylactery's aim.
+        if (m.possess_pick !== undefined) state.possessPick = m.possess_pick || null;
+        if (m.possess_mode !== undefined) state.possessMode = m.possess_mode || null;
+        if (m.phylactery_target !== undefined) state.phylacteryTarget = m.phylactery_target || null;
         if (Array.isArray(m.channels)) state.channels = m.channels;
+        if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
+        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 4).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
+        if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;
+        if (m.banned && typeof m.banned === 'object') state.banned = m.banned;   // 2026-11-30: codes my charged items forbid this action   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
         if (Array.isArray(m.sensed_traps)) {
           const seen = new Set(state.sensedTraps.map(t => `${t.by}:${t.q},${t.r}:${t.effect_id}`));
           for (const t of m.sensed_traps) if (!seen.has(`${t.by}:${t.q},${t.r}:${t.effect_id}`)) showPeek(`Super Sense: a ${t.name} trap (${t.elements.map(e => e.replace('elem_', '')).join('+')}) lies at (${t.q},${t.r}), laid by ${t.by_name} — it ${t.trigger === 'enter' ? 'springs on whoever steps in' : 'springs when its owner is targeted'}.`);
           state.sensedTraps = m.sensed_traps;
         }
-        if (state.queuedEffect === null) { state.blessMode = false; }
+        if (m.perm_cast !== undefined) state.permCast = m.perm_cast || null;   // 2026-12-05: the permanent whose held card I cast
         renderPerms(); renderRoster();
         // Combo marker + auto-pick (user ruling 2026-11-05): after the hand
         // settles, redraw the slot pips and, if the combo is armed with no
@@ -2478,10 +3717,26 @@ function connect() {
         renderComboMarker();
         comboAutoSelect();
         // The cast state can land after the planning phase message: re-pick it then.
-        if (state.phase === 'planning' && !state.locked && !state.castBroken && state.queuedIsAuto && state.queuedEffect === null && state.casting?.card_ids?.length && !comboNeed()) castContinue();
+        if (state.phase === 'planning' && !state.locked && !state.castBroken && state.queuedIsAuto && state.queuedEffect === null && state.casting?.card_ids?.length && !comboNeed() && state.ui.castGoesOnAt !== `${state.turn}.${state.round}`) castContinue();
       }
       // Vision / Super Sense: a popup with what was seen (a tile, an enemy's hand).
-      if (m.kind === 'peek') showPeek(m.text || (m.what === 'hand' ? `${m.of_name}: ${(m.cards || []).map(c => c.name).join(', ')}` : `tile (${m.q},${m.r})`), m.cards || null);
+      // Effect provenance (chaosD6-Effects, E4 → E6): learned / shared / missing — see effectSourceNotice().
+      if (m.kind === 'class_catalog') { state.classColours = { ...(state.classColours || {}), ...(m.class_colours || {}) }; state.classTexts = { ...(state.classTexts || {}), ...(m.class_texts || {}) }; state.classUi = { ...(state.classUi || {}), ...(m.class_ui || {}) }; renderRoster(); }   // CH: a foreign class became runnable here
+      if (m.kind === 'skill_catalog') { applySkillUi(m, true); renderRoster(); }   // skill isolation: a foreign skill became runnable here
+      if (m.kind === 'effect_source' || m.kind === 'skill_source' || m.kind === 'class_source') effectSourceNotice(m);   // skills: chaosD6-Skills (S4 → S6); CH: classes (chaosD6-Classes)
+      if ((m.kind === 'effect_source' || m.kind === 'skill_source' || m.kind === 'class_source') && m.event !== 'missing') pvSeen(m.ref);   // PV: received for testing → vote control
+      if (m.kind === 'proposal_votes' || m.kind === 'proposal_vote_saved') pvOnMessage(m);   // PV: my votes / save result
+      if (m.kind === 'effect_result') onEffectResults(m);
+      // A Manipulator swap (user 2026-12-04: "diminishing text, not a window"): a line rising and fading over my hero.
+      // A tower's stone (2026-12-09): hop it there hex by hex (js/renderer.js) — the path once, here.
+      if (m.kind === 'tower_shot' && m.from && m.to) {
+        const a = (state.ui.towerShots ||= []);
+        const path = [m.from, ...hexLine(m.from, m.to)];
+        if (!a.some(x => x.id === m.id) && path.length > 1) a.push({ id: m.id, from: m.from, to: m.to, hit: !!m.hit, path, n: path.length - 1, startAt: performance.now() });
+        if (a.length > 40) a.splice(0, a.length - 40);
+      }
+      if (m.kind === 'peek' && m.what === 'forced') floatOverMe(m.short || m.text, !!m.ok, '🎭', m.text);
+      else if (m.kind === 'peek') showPeek(m.text || (m.what === 'hand' ? `${m.of_name}: ${(m.cards || []).map(c => c.name).join(', ')}` : `tile (${m.q},${m.r})`), m.cards || null);
       // Merge peer updates so a transient broadcast missing an entity doesn't
       // flicker it off the map / roster. The server never *removes* a peer
       // from its view, so we don't need an opposing delete path here.
@@ -2489,12 +3744,24 @@ function connect() {
         mergeEntities(m.peers || []);
         // The peer prunes stale members and flags the broadcast; mirror the
         // removal so ghosts from dead processes leave the roster and map.
-        if (m.dropped) { const keep = new Set((m.peers || []).map(p => p.peer_id)); state.entities = state.entities.filter(e => keep.has(e.peer_id)); }
+        if (m.dropped) { const keep = new Set((m.peers || []).map(p => p.peer_id)); state.entities = state.entities.filter(e => keep.has(e.peer_id)); syncPlacedBuildings(); }
         renderComboMarker();
         comboAutoSelect();   // combo_slot may have just advanced: pick that slot's action
       }
       if (m.kind === 'evt') {
         const env = m.env;
+        // AI skirmish (game/llm-brain.mjs): a unit's line rides on its reveal → a speech balloon over it (renderer.js
+        // drawSpeech) and a log line. Once per (turn, action, unit): my own reveal and the mesh echo carry the same line.
+        if (env.type === 'evt_action_reveal' && typeof env.payload?.say === 'string') {
+          const text = cleanSayUI(env.payload.say, 160);
+          const key = `${env.turn}:${env.round}:${env.actor_peer_id}`;
+          state._saidKeys ||= new Set();
+          if (text && !state._saidKeys.has(key)) {
+            state._saidKeys.add(key); if (state._saidKeys.size > 500) state._saidKeys = new Set([...state._saidKeys].slice(-100));
+            const who = env.actor_peer_id;
+            sayBalloon(who, text, SPEECH_MS, { onShow: () => logUI(`💬 ${peerShort(who)}: “${text}”`, 'evt', { peerId: who }) });   // queued: one balloon at a time
+          }
+        }
         // Fold commit/reveal/state_hash/push into one row per (actor, turn, round).
         if (env.type === 'evt_action_commit' || env.type === 'evt_action_reveal' || env.type === 'evt_state_hash' || env.type === 'evt_radicle_push') {
           onEnvelopeFold(env, !!m.from_peer);
@@ -2515,7 +3782,9 @@ function connect() {
             const dmgDelay = d.bonus ? 0 : seqDelay;
             if (state._loggedDmg.has(key)) continue;
             state._loggedDmg.add(key);
-            logUI(`  DMG ${d.amount} → ${peerShort(d.target)}`, 'damage', { peerId: d.target });
+            // the two actions behind an action hit, "(A > EM)" (user 2026-12-07: on any non-zero damage)
+            const vs = typeof d.vs === 'string' && /^[A-Z]{1,2} > [A-Z]{1,2}$/.test(d.vs) ? d.vs : '';
+            logUI(`  DMG ${d.amount} → ${peerShort(d.target)}${vs ? ` (${vs})` : ''}`, 'damage', { peerId: d.target });
             // Floating "-N❤️" over the map, lerping dealer→victim.
             const atk = d.attacker ? state.entities.find(e => e.peer_id === d.attacker) : null;
             const tgt = state.entities.find(e => e.peer_id === d.target);
@@ -2532,6 +3801,7 @@ function connect() {
                 toQ: tgt.tile_q,
                 toR: tgt.tile_r,
                 amount: d.amount,
+                vs,
                 startAt: performance.now() + dmgDelay,
                 duration: 2200,
               });
@@ -2562,7 +3832,13 @@ function connect() {
             // plan — otherwise next planning phase would auto-stage EM toward
             // the same contested tile and lose again.
             // (A chase re-routes to the enemy's new tile every action, so a lost step does not end it.)
-            if (j.actor === state.myPeerId && j.outcome === 'blocked' && !state.ui.chasePeerId) cancelPathJourney('blocked by Rule 8');
+            // (2026-12-13: only after JOURNEY_MAX_BLOCKS in a row — with 20+ units about, one tie with a villager ended every journey)
+            if (j.actor === state.myPeerId && j.outcome === 'complete') state.ui.journeyBlocks = 0;
+            if (j.actor === state.myPeerId && j.outcome === 'blocked' && !state.ui.chasePeerId && state.ui.pathPlan) {
+              state.ui.journeyBlocks = (state.ui.journeyBlocks || 0) + 1;
+              if (state.ui.journeyBlocks >= JOURNEY_MAX_BLOCKS) cancelPathJourney(`blocked ${state.ui.journeyBlocks}× in a row`);
+              else logUI(`journey: step blocked (${state.ui.journeyBlocks}/${JOURNEY_MAX_BLOCKS}) — I go around`, 'phase');
+            }
           }
           if (state._loggedJourney.size > 500) state._loggedJourney = new Set([...state._loggedJourney].slice(-100));
           // Per-actor action icons for every revealer — heroes, allies and
@@ -2597,7 +3873,7 @@ function connect() {
             const chainedBonus = a.bonus && prevBadge?.bonusKey === `${env.turn}:${env.round}`;
             state.ui.revealBadges[a.actor] = {
               text: chained || chainedBonus ? `${prevBadge.text} ▸ ${composeLabel(a)}` : `${a.bonus ? '⚡ ' : ''}${composeLabel(a)}`,
-              skills: (a.skills || []).filter(id => id && id !== 'skill_battle_trance'),
+              skills: (a.skills || []).filter(id => id && !skUi(id).trance),
               trance: Array.isArray(a.trance) ? a.trance.slice() : null,
               action: a.action,
               startAt: performance.now(),
@@ -2657,12 +3933,37 @@ function connect() {
               a.trance.forEach((c, i) => { if (!Array.isArray(a.played) || a.played.includes(i)) icons.push({ action: c }); });
               icons.push({ action: 'BT' });
             } else icons.push({ action: a.action });
-            for (const id of a.skills || []) if (id !== 'skill_battle_trance') icons.push({ skill: id });
+            for (const id of a.skills || []) if (!skUi(id).trance) icons.push({ skill: id });
             // Each revealed skill plays its mapped WBC3 fx sound (data/skills.json
             // resources.sounds.fx) — one shot per skill, the bank throttles repeats.
-            for (const id of a.skills || []) sounds.play(resourcesFor(id), 'fx', { volume: 0.55 });
+            // Only within HEAR_RADIUS of my unit (user 2026-12-05): a skill farther off is seen, not heard.
+            const heard = inEarshot(fromQ, fromR);
+            if (heard) for (const id of a.skills || []) sounds.play(resourcesFor(id), 'fx', { volume: 0.55 });
             for (const e of a.effects || []) icons.push({ effect: e.effect_id, glyph: `✺${elemGlyphs(e.elements)}` });
             const startAt = at0;
+            // A cast that completed (the "✓ cast" pill, user 2026-11-28): its WBC3 strip (resources.sprites.effect) plays
+            // big over the target hex — the caster's own hex for a self / area effect — with the spell sound as it starts
+            // and the impact (fx) sound a beat later. Desktop and phone share this canvas.
+            if (cs && cs.status !== 'retry' && cs.status !== 'blocked' && !(cs.step < cs.of) && !a.bonus) {
+              const res = resourcesFor(cs.effect_id);
+              const bq = hasAim ? a.target_q : fromQ, br = hasAim ? a.target_r : fromR;
+              const burstAt = startAt + 450;
+              (state.ui.castBursts ||= []).push({ effect_id: cs.effect_id, q: bq, r: br, startAt: burstAt, duration: 1600 });
+              // …and over every unit / hex it affected (user 2026-12-05): the hexes the peer listed, plus for an area
+              // effect every hex within its radius of the caster (Blizzard: the adjacent ring; Meteor Shower: 10).
+              const extra = new Map((a.fx_hexes || []).filter(h => Array.isArray(h) && Number.isInteger(h[0]) && Number.isInteger(h[1])).map(h => [`${h[0]},${h[1]}`, h]));
+              const R = Math.min(12, Number(a.fx_area?.radius) || 0);
+              for (let dq = -R; dq <= R; dq++) for (let dr = Math.max(-R, -dq - R); dr <= Math.min(R, -dq + R); dr++) if (dq || dr) extra.set(`${fromQ + dq},${fromR + dr}`, [fromQ + dq, fromR + dr]);
+              extra.delete(`${bq},${br}`);
+              if (R) extra.delete(`${fromQ},${fromR}`);
+              for (const [q, r] of extra.values()) state.ui.castBursts.push({ effect_id: cs.effect_id, q, r, startAt: burstAt + ((q * 7 + r * 13) & 7) * 40, duration: 1400, small: true });
+              if (res && heard) {
+                const lag = Math.max(0, burstAt - performance.now());
+                const spell = !!res.sounds?.spell?.length;
+                setTimeout(() => sounds.play(res, spell ? 'spell' : 'fx', { volume: 0.6 }), lag);
+                if (spell && res.sounds?.fx?.length) setTimeout(() => sounds.play(res, 'fx', { volume: 0.55 }), lag + 380);
+              }
+            }
             icons.forEach((ic, i) => state.ui.floatingIcons.push({
               ...ic,
               dx: (i - (icons.length - 1) / 2) * 22,
@@ -2716,11 +4017,32 @@ function connect() {
       if (m.kind === 'vision-grant' && Number.isInteger(m.q) && Number.isInteger(m.r)) {
         const until = Number.isFinite(Number(m.until_turn)) ? Number(m.until_turn) : (state.turn ?? 0) + 1;
         if (!visionGrants.some(g => g.q === m.q && g.r === m.r && g.until_turn === until)) {
-          visionGrants.push({ q: m.q, r: m.r, until_turn: until, from_name: m.from_name || '' });
-          logUI(`👁 ${m.from_name || 'a teammate'} opened a gate at (${m.q},${m.r})${m.reason ? ` — ${m.reason}` : ''}: in sight until the end of turn ${until}`, 'phase');
+          visionGrants.push({ q: m.q, r: m.r, until_turn: until, from_name: m.from_name || '', ...(Number.isInteger(m.radius) ? { radius: m.radius } : {}) });
+          logUI(m.from_name === 'Seeker'
+            ? `👁 Seeker: ${m.reason || 'your trap'} lies at (${m.q},${m.r}) — it and ${m.radius ?? DEFAULT_REVEAL_RADIUS} hexes around are in sight until the end of turn ${until}`
+            : `👁 ${m.from_name || 'a teammate'} opened a gate at (${m.q},${m.r})${m.reason ? ` — ${m.reason}` : ''}: in sight until the end of turn ${until}`, 'phase');
           recomputeSightSet();
         }
       }
+      // Dimension Out (rule_dimension_out): started / interrupted — and done: back to the menu.
+      if (m.kind === 'dim_out') {
+        if (m.refused) { logUI(`⇱ can't leave at once: ${m.why || 'the encounter is not over'}`, 'phase'); profileBanner(`⇱ Can't leave at once — ${m.why || 'the encounter is not over'}`, 'loss'); }
+        else logUI(m.active ? `⇱ Dimension Out — you leave at turn ${m.until_turn}; moving, attacking or casting interrupts it` : `⇱ Dimension Out interrupted${m.why ? ` (${m.why})` : ''}`, 'phase');
+        updateDimOutButton();
+      }
+      if (m.kind === 'dim_out_done') dimOutDone(m);
+      if (m.kind === 'banter') playBanter(m.lines);   // AI skirmish banter scene (maybeBanter)
+      if (m.kind === 'parley_ask') parleyAsk(m);     // Phase C: another hero invites me to its raid / offers a trade
+      if (m.kind === 'parley_done') parleyDone(m.id);
+      if (m.kind === 'trade_mark') tradeMarkShow(m.peer_id, m.mark);   // my own hero's trade mark, at once
+      if (m.kind === 'village_traps') villageTrapsIn(m.traps);   // phase D: the village traps my map shows
+      if (m.kind === 'talk' && state.ui.talk?.npc === m.npc) {   // a villager's questions / its answer (openTalk)
+        const keep = state.ui.talk.answer;
+        if (m.answer?.text && m.answer.text !== '…' && m.answer.text !== keep?.text) ttsSpeak(m.npc, m.answer.text);   // its answer, in its voice
+        state.ui.talk = { ...m, answer: m.answer || (keep?.text && keep.text !== '…' ? keep : null) };
+        if (state.ui.objectCard?.talk === m.npc) showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
+      }
+      if (m.kind === 'talk' && m.stash) stashPopup(m);   // the village Dragon's stash (2026-11-30): its card list
       if (m.kind === 'standoff') {
         logUI(m.winner ? `standoff — only ${m.winner} remains; rounds continue until a challenger joins` : 'a challenger has arrived — the fight resumes', 'damage');
       }
@@ -2745,21 +4067,195 @@ function connect() {
 // Desktop + phone: banners for the moments a player must not miss (user ruling 2026-11-13) —
 // a card won or lost to the profile, a teammate's gate, the encounter defeated. Sticky ones
 // stay until closed; a card won / lost fades after 25 s, the rest after 12 s. At most three, newest on top.
-function profileBanner(text, kind = '', { sticky = false } = {}) {
+// `action: { label, title, run }` adds a button; the banner text is clickable too (run(banner) → true removes it).
+function profileBanner(text, kind = '', { sticky = false, badge = '', action = null } = {}) {
   let box = document.getElementById('pf-banners');
   if (!box) { box = document.createElement('div'); box.id = 'pf-banners'; document.body.appendChild(box); }
   const b = document.createElement('div');
   b.className = `pf-banner ${kind}`;
   const span = document.createElement('span');
   span.textContent = text;
+  if (badge) span.insertAdjacentHTML('beforeend', ` ${badge}`);   // source badge (effect_source.js HTML, escaped there)
   const x = document.createElement('button');
   x.type = 'button'; x.className = 'pf-banner-x'; x.textContent = '✕'; x.title = 'dismiss';
-  x.onclick = () => b.remove();
-  b.append(span, x);
+  x.onclick = (e) => { e.stopPropagation(); b.remove(); };
+  if (action) {
+    const go = document.createElement('button');
+    go.type = 'button'; go.className = 'pf-banner-go'; go.textContent = action.label; go.title = action.title || '';
+    const run = (e) => { e.stopPropagation(); if (action.run(b)) b.remove(); };
+    go.onclick = run;
+    span.classList.add('pf-banner-click'); span.title = action.title || ''; span.onclick = run;
+    b.append(span, go, x);
+  } else b.append(span, x);
   box.prepend(b);
   while (box.children.length > 3) box.lastChild.remove();
   const ms = kind === 'gain' || kind === 'loss' ? 25000 : 12000;
   if (!sticky) { setTimeout(() => b.classList.add('out'), ms); setTimeout(() => b.remove(), ms + 600); }
+}
+
+// Effect provenance notices (program chaosD6-Effects, E6 — 2026-11-15). peer.mjs (E4) emits over the UI
+// WebSocket:
+//   { kind: 'effect_source', event: 'learned' | 'shared' | 'missing', ref, peer }
+//   ref  = { repo: 'chaosD6-Effects', branch: 'players/ana/fire-whip', commit, sha256, id: 'effect_fire_whip',
+//            author?, verdict?: 'ok'|'nerf'|'boost'|'reject', name?: 'Fire Whip' }   (the source contract,
+//            js/effect_source.js)
+//   peer = the other side: a peer_id string or { peer_id, name } — who we learned it from / shared it with /
+//          whose cast needs it. Optional.
+// learned → "📥 learned Fire Whip from players/ana/fire-whip (commit abc1234)" and the ref is registered, so every
+//           card of that effect gets its source badge; shared → "📤 shared Fire Whip with P-Larkin";
+//           missing → "⚠ couldn't load Fire Whip from players/ana/fire-whip — cast postponed".
+// Each goes to the event log and to a banner over the map (desktop + phone); a repeat of the same line within
+// 10 s only logs. Also callable as window.chaosHud.effectSourceNotice(msg) (dev / tests).
+//
+// SKILLS (chaosD6-Skills, S6 — 2026-11-16) — S4 may emit EITHER form, both give the same banners with the skill name:
+//   { kind: 'skill_source',  event: 'learned' | 'shared' | 'missing', ref, peer }
+//   { kind: 'effect_source', event: …, ref: { kind: 'skill', … }, peer }          (effects message + ref.kind)
+//   ref = { repo: 'chaosD6-Skills', branch: 'players/ana/quick-dodge', commit, sha256, id: 'skill_dodge' (or 'dodge'
+//           with kind 'skill'), author?, verdict?, name?: 'Dodge' }
+// learned → "📥 learned Dodge from players/ana/quick-dodge (commit abc1234) (via Ana)"; every Dodge card (hand, perms,
+// roster, hover, archive, peek, reveal chip `✦Do⎇`, profile editor) then shows its badge. shared / missing as above
+// ("⚠ couldn't load Dodge from … — cast postponed"). A skill_source ref without kind / skill_ prefix is a skill.
+const _fxNoticeSeen = new Map();   // text -> last banner time
+function effectSourceNotice(m) {
+  const isSkillMsg = m?.kind === 'skill_source', isClassMsg = m?.kind === 'class_source';   // CH: class_source (foreign classes)
+  const ref0 = m?.ref || {};
+  const ref = (isSkillMsg || isClassMsg) && !ref0.kind ? { ...ref0, kind: isClassMsg ? 'class' : 'skill' } : ref0;
+  const ev = m?.event;
+  if (!ev) return;
+  const id = refId(ref);
+  const skill = ref.kind === 'skill' || /^skill_/.test(id || '');
+  const klass = ref.kind === 'class' || /^class_/.test(id || '');
+  if (ev === 'learned' && id) setEffectSource(id, ref);
+  const name = ref.name || (id && skillInfo(id)?.name) || (id ? String(id).replace(/^(effect|skill|class)_/, '').replace(/_/g, ' ') : klass ? 'a class' : skill ? 'a skill' : 'an effect');
+  const pid = typeof m.peer === 'string' ? m.peer : m.peer?.peer_id;
+  const who = (typeof m.peer === 'object' && m.peer?.name) || (pid ? peerShort(pid).replace(/ - \d+❤️$/u, '') : '');
+  const text = ev === 'learned' ? `📥 learned ${name} from ${refText(ref)}${who ? ` (via ${who})` : ''}`
+    : ev === 'shared' ? `📤 shared ${name}${who ? ` with ${who}` : ''}`
+    : ev === 'missing' ? `⚠ couldn't load ${name} from ${refText(ref)} — ${klass ? 'the class sits out (dormant)' : 'cast postponed'}`
+    // class isolation phase 6 (user ruling 3): a built-in class in another version — the hard version gate
+    : ev === 'version' ? `⛔ ${who || 'a player'} plays ${name} in another version (${m.got || 'an older build'} vs ours ${m.want}) — this game publishes no state hash while it is in play; update the game`
+    : `${ev}: ${name} (${refText(ref)})`;
+  logUI(text, 'phase', pid ? { peerId: pid } : null);
+  const now = Date.now();
+  if (now - (_fxNoticeSeen.get(text) || 0) < 10000) return;
+  _fxNoticeSeen.set(text, now);
+  if (_fxNoticeSeen.size > 50) _fxNoticeSeen.delete(_fxNoticeSeen.keys().next().value);
+  profileBanner(text, ev === 'missing' || ev === 'version' ? 'fx-missing' : ev === 'learned' ? 'fx-learned' : 'fx-shared');
+  if (ev === 'learned' || ev === 'missing') { renderDeck(); renderPerms(); renderRoster(); }
+}
+window.chaosHud = Object.assign(window.chaosHud || {}, { effectSourceNotice, setEffectSource, showPeek,
+  // test hook: open the talk card of the villager whose name contains `name` (puppeteer can't hit a walking sprite)
+  talkWithUnit: (name) => { const e = state.entities.find(p => talkableUnit(p) && !p.npc_id && String(p.name || p.peer_id).includes(name)); if (e) openTalk(e, NaN, NaN); return e?.name || null; },
+  parleyAnswer: (yes) => { const b = document.querySelector(`.parley-ask .${yes ? 'parley-yes' : 'parley-no'}`); b?.click(); return !!b; },
+  talkWith: (name) => { const all = state.entities.filter(p => p.npc_id && String(p.name || '').includes(name)), e = all.find(p => (p.life ?? 0) > 0) || all[0]; if (e) openTalk(e, NaN, NaN); return e?.name || null; },
+  me: () => { const e = state.entities.find(p => p.peer_id === driverId()); return e ? { q: e.tile_q, r: e.tile_r, life: e.life } : null; },
+  // test hook: right-click the hex (q, r) on screen (a journey there), as a player would
+  walkTo: (q, r) => {
+    const canvas = document.getElementById('stage'), renderer = rendererRef;
+    const p = renderer.tilePx(q, r), a = renderer.toWorld(0, 0), b = renderer.toWorld(1, 1), rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new MouseEvent('contextmenu', { clientX: rect.left + (p.x - a.x) / (b.x - a.x), clientY: rect.top + (p.y - a.y) / (b.y - a.y), bubbles: true, cancelable: true }));
+    return true;
+  },
+  // test hook: a journey to (q, r) as a right-click outside planning sets it (no pixel picking — in a crowd the
+  // units' sprites take the click); it walks from the next planning on → the path length (0: no path)
+  journeyTo: (q, r) => {
+    const me = state.entities.find(p => p.peer_id === driverId());
+    if (!me || !Number.isInteger(me.tile_q)) return 0;
+    const path = findPath({ q: me.tile_q, r: me.tile_r }, { q, r }, blockedTilesExcluding(me.peer_id), knownHex);
+    state.ui.chasePeerId = null;
+    state.ui.destinationTile = { q, r };
+    state.ui.pathPlan = path.length ? path : null;
+    state.ui.selectedTarget = path.length ? path[0] : { q, r };
+    return path.length;
+  } });
+// Dev: ?fxsrc=demo|all&fxnotice=1 — fire one notice of each kind a few seconds after load (screenshots / tests).
+if (DEV_FIXTURE && new URL(location.href).searchParams.get('fxnotice') === '1') {
+  setTimeout(() => {
+    const ref = { repo: 'chaosD6-Effects', branch: 'players/ana/fire-whip', commit: 'abc1234def567890', sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', id: 'effect_fire_whip', author: 'ana', verdict: 'nerf', name: 'Fire Whip' };
+    effectSourceNotice({ kind: 'effect_source', event: 'learned', ref, peer: { peer_id: 'dev-ana', name: 'Ana' } });
+    effectSourceNotice({ kind: 'effect_source', event: 'shared', ref, peer: { peer_id: 'dev-larkin', name: 'P-Larkin' } });
+    effectSourceNotice({ kind: 'effect_source', event: 'missing', ref: { ...ref, branch: 'players/oran/frost-lance', id: 'effect_frost_lance', name: 'Frost Lance', commit: 'def9876' } });
+  }, 3000);
+}
+// Dev (S6): …&fxnotice=skill — the same three for skills, in both wire forms S4 may emit (names come from the catalog).
+if (DEV_FIXTURE && new URL(location.href).searchParams.get('fxnotice') === 'skill') {
+  setTimeout(() => {
+    const ref = { repo: 'chaosD6-Skills', branch: 'players/ana/quick-dodge', commit: 'abc1234def567890', id: 'dodge', author: 'ana', verdict: 'ok' };
+    effectSourceNotice({ kind: 'skill_source', event: 'learned', ref, peer: { peer_id: 'dev-ana', name: 'Ana' } });
+    effectSourceNotice({ kind: 'effect_source', event: 'shared', ref: { ...ref, kind: 'skill' }, peer: { peer_id: 'dev-larkin', name: 'P-Larkin' } });
+    effectSourceNotice({ kind: 'skill_source', event: 'missing', ref: { repo: 'chaosD6-Skills', branch: 'players/oran/iron-grip', id: 'skill_grapple', commit: 'def9876' } });
+  }, 3000);
+}
+
+// Banter (user 2026-11-23): "funny fantasy lines … conversation balloons between the units". In an AI skirmish
+// dimension (some unit carries an ai_role) my peer asks the llama-server for ONE bulk scene between me and the units
+// in my sight (peer.mjs banterFor → llm-brain.mjs askBanter) and this plays it, a line every BANTER_GAP_MS, as
+// speech balloons + 💬 log lines. A unit new to my sight asks again (≥ 20 s apart); a quiet scene every 75 s.
+// A line stays up long enough to read (≈ 2.4 s + 55 ms a character, 3.5–7 s) and the answer appears while it is
+// still up, so two balloons read as an exchange. The 💬 strip over the map keeps the last lines (✕ mutes banter).
+const banterMs = (text) => Math.max(3500, Math.min(7000, 2400 + 55 * text.length));
+function maybeBanter(sight) {
+  const b = (state.ui.banter ||= { heard: new Set(), askedAt: 0, playingUntil: 0 });
+  if (!state.myPeerId || !state.entities?.some(e => e.ai_role) || localStorage.getItem('chaosd6.banter') === 'off') return;
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  if (!me || !(me.life > 0)) return;
+  const now = Date.now();
+  if (now < b.playingUntil || now - b.askedAt < 20000) return;
+  const seen = state.entities.filter(e => e.peer_id !== state.myPeerId && e.life > 0 && !isGone(e) && !hiddenFromMe(e)
+    && Number.isInteger(e.tile_q) && sight.has(`${e.tile_q},${e.tile_r}`));
+  if (!seen.length) return;
+  if (!seen.some(e => !b.heard.has(e.peer_id)) && now - b.askedAt < 75000) return;
+  b.askedAt = now;
+  for (const e of seen) b.heard.add(e.peer_id);
+  const d = (e) => (Math.abs(e.tile_q - me.tile_q) + Math.abs(e.tile_r - me.tile_r) + Math.abs(e.tile_q + e.tile_r - me.tile_q - me.tile_r)) / 2;
+  send({ kind: 'banter', ids: seen.sort((a, b2) => d(a) - d(b2)).slice(0, 5).map(e => e.peer_id) });
+}
+function playBanter(lines) {
+  const b = (state.ui.banter ||= { heard: new Set(), askedAt: 0, playingUntil: 0 });
+  const ok = (Array.isArray(lines) ? lines : []).filter(l => typeof l?.peer_id === 'string')
+    .map(l => ({ id: l.peer_id, text: cleanSayUI(l.text, 160) })).filter(l => l.text).slice(0, 8);
+  if (!ok.length) return;
+  // 2026-12-06: through the conversation queue — each line waits until the one before it is gone (was 70 % overlap)
+  let at = Math.max(0, speechQ.busyUntil - Date.now());
+  for (const l of ok) {
+    const dur = banterMs(l.text);
+    sayBalloon(l.id, l.text, dur, { kind: 'banter', onShow: (e) => { logUI(`💬 ${peerShort(l.id)}: “${l.text}”`, 'evt', { peerId: l.id }); banterStrip(e, l.text); } });
+    at += dur + SPEECH_GAP_MS;
+  }
+  b.playingUntil = Date.now() + at + 3000;
+}
+// The 💬 strip: the scene's last six lines, small and translucent over the map's bottom-left corner, click-through
+// except its ✕ (mutes banter); it fades 24 s after the last line (user 2026-11-27: 3× slower, twice the lines). textContent only (lines and names are untrusted).
+function banterStrip(e, text) {
+  let box = document.getElementById('banter-strip');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'banter-strip';
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'banter-x'; x.textContent = '✕'; x.title = 'mute the units’ banter (AI skirmish)';
+    x.onclick = () => { localStorage.setItem('chaosd6.banter', 'off'); box.remove(); logUI('💬 banter muted (localStorage chaosd6.banter = off)', 'phase'); };
+    const sp = document.createElement('button');   // 🔊 / 🔇 the spoken balloons (2026-12-07)
+    sp.type = 'button'; sp.className = 'banter-x banter-tts'; sp.textContent = ttsOn() ? '🔊' : '🔇'; sp.title = 'speak the balloons (edge-tts)';
+    sp.onclick = () => { const on = !ttsOn(); localStorage.setItem('chaosd6.tts', on ? '1' : '0'); sp.textContent = on ? '🔊' : '🔇'; if (!on) ttsAudio?.pause(); logUI(`🔊 spoken balloons ${on ? 'on' : 'off'}`, 'phase'); };
+    box.append(x, sp, document.createElement('ol'));
+    document.body.appendChild(box);
+  }
+  // Pinned to the map's bottom-left corner (fixed: the map sits in a grid / fills the phone screen).
+  const r = document.getElementById('stage')?.getBoundingClientRect();
+  // Phone (user 2026-11-25 "the discussion on the mobile as well"): the hand covers the map's bottom → just above the deck bar.
+  const deckTop = IS_MOBILE_UI ? document.getElementById('deck-bar')?.getBoundingClientRect().top : null;
+  if (r) { box.style.left = `${Math.round(r.left + 8)}px`; box.style.bottom = `${Math.round(Number.isFinite(deckTop) && deckTop > 40 ? window.innerHeight - deckTop + 6 : window.innerHeight - r.bottom + (IS_MOBILE_UI ? 150 : 8))}px`; }
+  const li = document.createElement('li');
+  const who = document.createElement('b');
+  who.textContent = `${String(e.name || peerShort(e.peer_id)).replace(/^(Builder|Rival|Ally) — /, '')}: `;
+  who.className = e.peer_id === state.myPeerId || sameSide(e) ? 'friend' : 'foe';
+  li.append(who, document.createTextNode(text));
+  const ol = box.querySelector('ol');
+  ol.appendChild(li);
+  while (ol.children.length > 6) ol.firstChild.remove();
+  box.classList.remove('idle');
+  clearTimeout(banterStrip.t);
+  banterStrip.t = setTimeout(() => box.classList.add('idle'), 24000);
 }
 
 // Encounter defeated (user ruling 2026-11-13): once every enemy the team has seen is down and none
@@ -2785,7 +4281,11 @@ function checkEncounter(sight) {
   encounter.done = true;
   const text = `🏁 Encounter defeated — every enemy you saw (${ids.length}) is down. You may quit safely: your profile is already saved.`;
   logUI(text, 'phase');
-  profileBanner(text, 'win', { sticky: true });
+  // User 2026-11-23: clicking the banner (or its button) leaves the dimension at once — no 10-round channel.
+  // The peer refuses if an enemy has come into sight since (dimOutNow in peer.mjs) and the HUD logs why.
+  profileBanner(text, 'win', { sticky: true, action: {
+    label: '⇱ Leave now', title: 'Leave this dimension now (the encounter is cleared — no Dimension Out channel needed)',
+    run: () => { send({ kind: 'dim_out', now: true }); return true; } } });
 }
 
 // Phone: short-lived notices over the map (HP changes, deaths) — the event log
@@ -2839,6 +4339,8 @@ function mergeEntities(incoming) {
     byId.set(p.peer_id, { ...(cur || {}), ...upd });
   }
   state.entities = [...byId.values()];
+  tradeMarksFrom(incoming);   // Phase C: a hero's new trade mark (snapshot trade_mark_json) → a vanishing text over it
+  syncPlacedBuildings();
   // Suppress spawn sounds during the first cold-sync window of a (re)connect —
   // otherwise every pre-existing unit would ring on reload.
   const coldSync = (state.ui.coldSyncUntil || 0) > performance.now();
@@ -2951,6 +4453,7 @@ connect();
 
 function send(obj) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj)); }
 
+pvInit({ send, cards: () => [...(state.hand || []), ...(state.archive || []), state.classState] });   // PV: 🗳 Test votes button + panel (js/proposal_vote_ui.js)
 // Forward every meaningful user input to the peer process so it lands in the
 // per-dimension log file alongside the server-side envelopes. This gives us a
 // unified timeline when diagnosing "the hero moved on its own" or "my commit
@@ -2978,10 +4481,24 @@ function queueSlot(key) {
     renderDeck();
     return;
   }
+  // A creature / class card back from the archive plays no action (2026-11-28: it showed as "undefined"): the way
+  // back is the archive pile — Possess and Summoning take their creature from there.
+  if (card?.kind === 'creature' || card?.kind === 'class') { logUI(`${card.name} does nothing in your hand — click the archive pile, then this card: it goes back to the archive at this resolution${card.kind === 'creature' ? ' (Possess / Summoning take creatures from there)' : ''}`, 'phase'); return; }
   if (inBonusPlan(card)) { logUI('that card is already committed to a bonus round', 'phase'); return; }
+  // 2026-11-30: a card my charged items forbid this action is not queued (the peer refuses it too)
+  if (card?.kind === 'action' && state.banned?.[card.code]) { logUI(`⛔ ${card.code} not this action — ${state.banned[card.code]}`, 'phase'); return; }
+  if (key === 'EMPTY' && state.banned?.EP && state.banned?.EM && !state.banned?._pass) {   // a dead end (_pass): the Empty action is a pass
+  logUI(`⛔ no Empty action this action — ${state.banned.EP}`, 'phase'); return; }
   if (isEffect(card)) {
     const first = state.queuedEffect !== null ? state.hand[state.queuedEffect] : null;
     // Blessing held and clicked: this card goes under it (replaces the old one).
+    if (state.retrapMode) {
+      state.retrapMode = false;
+      if (card.takes_attach) { logUI('Traps Mastery cannot hold a Blessing / another trap layer', 'phase'); renderDeck(); renderPerms(); return; }
+      send({ kind: 'retrap', slot: key }); uilog('retrap', { detail: card.card_id });
+      logUI(`🪤 ${card.name} becomes the trap under Traps Mastery`, 'phase');
+      renderDeck(); renderPerms(); return;
+    }
     if (state.blessMode) {
       state.blessMode = false;
       if (card.takes_attach) { logUI('a Blessing cannot hold another Blessing / trap layer', 'phase'); renderDeck(); return; }
@@ -3100,7 +4617,7 @@ function queueSlot(key) {
       setTimeout(renderDeck, 1600);
       return;
     }
-    logUI(state.lostActions > 0 ? `you sit this action out (${state.lostActions} left)` : `${(eff || state.casting)?.name || 'the effect'} is being cast — only Posture${isReaver() ? ', Attack' : ''}${isMonk() ? ', Move' : ''} or Empty Posture until it lands (moving interrupts it)`, 'phase');
+    logUI(state.lostActions > 0 ? `you sit this action out (${state.lostActions} left)` : `${(eff || state.casting)?.name || 'the effect'} is being cast — only Posture${clsEmits('A') ? ', Attack' : ''}${clsEmits('B') ? ', Block' : ''}${clsEmits('M') ? ', Move' : ''} or Empty Posture until it lands (moving interrupts it)`, 'phase');
     return;
   }
   // Armed combo: only the slot's action (unqueuing it would leave EP — also
@@ -3192,6 +4709,41 @@ function tripleCommit(key) {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
 
+// Unit list drag-scroll (user 2026-11-27 "make it dragable instead of scroller"): the roster hides its scrollbars;
+// press and drag up / down with the mouse to scroll it (a finger scrolls natively). Same rules as the cards row:
+// past a few pixels it is a drag, and the click that ends it is swallowed (no row toggles, no stat pill fires).
+(function rosterDrag() {
+  const init = () => {
+    const box = document.getElementById('roster');
+    if (!box) return;
+    let drag = null, swallowClick = false;
+    box.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType !== 'mouse' || ev.button !== 0) return;
+      if (box.scrollHeight <= box.clientHeight + 1) return;
+      drag = { id: ev.pointerId, y: ev.clientY, top: box.scrollTop, moved: false };
+    });
+    window.addEventListener('pointermove', (ev) => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      const dy = ev.clientY - drag.y;
+      if (!drag.moved && Math.abs(dy) < 6) return;
+      drag.moved = true;
+      box.classList.add('dragging');
+      box.scrollTop = drag.top - dy;
+      ev.preventDefault();
+    }, { passive: false });
+    const end = (ev) => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      if (drag.moved) { swallowClick = true; setTimeout(() => { swallowClick = false; }, 0); }
+      box.classList.remove('dragging');
+      drag = null;
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    box.addEventListener('click', (ev) => { if (swallowClick) { ev.stopPropagation(); ev.preventDefault(); swallowClick = false; } }, true);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+
 // Full text of a card / permanent / ability: hover on desktop, tap or click
 // anywhere. The text lives in data-full (the native title tooltip is moved
 // there each frame so it doesn't pop up on top of this panel).
@@ -3250,6 +4802,8 @@ function wireInput() {
   if (chipBtn) chipBtn.addEventListener('click', () => setLogFilter(null));
   // Combo marker: click / tap toggles the combo (lit when it can start).
   document.getElementById('combo-marker')?.addEventListener('click', (e) => { e.stopPropagation(); toggleCombo(); });
+  document.getElementById('dimout-btn')?.addEventListener('click', (e) => { e.stopPropagation(); send({ kind: 'dim_out', active: myDimOutLeft() == null }); });
+  document.getElementById('village-pill')?.addEventListener('click', (e) => { e.stopPropagation(); walkTowardsVillage(); });
   document.querySelectorAll('#slots .slot').forEach(slotEl => {
     const key = slotEl.dataset.slot;
     const slotKey = key === 'EMPTY' ? 'EMPTY' : Number(key);
@@ -3274,7 +4828,7 @@ function wireInput() {
       hideObjectCard();
       const peek = document.getElementById('peek-popup');
       if (peek && !peek.hidden) { peek.hidden = true; return; }
-      if (state.blessMode || state.phylacteryMode) { state.blessMode = false; state.phylacteryMode = false; renderPerms(); renderRoster(); return; }
+      if (state.blessMode || state.phylacteryMode || state.retrapMode) { state.blessMode = false; state.phylacteryMode = false; state.retrapMode = false; renderPerms(); renderRoster(); return; }
       if (!document.getElementById('archive-popup')?.hidden) openArchive(false);
       else if (state.archiveMode) { state.archiveMode = false; renderDeck(); }
       return;
@@ -3313,49 +4867,61 @@ function wireInput() {
 
   const canvas = document.getElementById('stage');
   // Test hook (tools/ui-check.mjs): the canvas chip text is not in the DOM.
-  window.__chaosDebug = () => ({ queuedLabel: queuedLabel(), badges: { ...(state.ui.revealBadges || {}) }, icons: state.ui.floatingIcons.map(f => f.skill || f.action) });
+  window.__chaosDebug = () => ({ queuedLabel: queuedLabel(), badges: { ...(state.ui.revealBadges || {}) }, icons: state.ui.floatingIcons.map(f => f.skill || f.action), towerShots: (state.ui.towerShots || []).map(s => ({ id: s.id, from: s.from, to: s.to, hit: s.hit, ageMs: Math.round(performance.now() - s.startAt) })) });
 
   // ws handler needs this to trigger attack animations on reveal.
   const renderer = rendererRef = createRenderer(canvas, {
     get entities() {
-      return state.entities.map(p => {
+      return state.entities.filter(p => !hiddenFromMe(p)).map(p => {
         const isMe = p.peer_id === state.myPeerId;
         return {
           peerId: p.peer_id, alliance: p.alliance, name: p.name,
           tile: { q: p.tile_q, r: p.tile_r }, life: p.life, lifeMax: p.life_max,
           isSelf: isMe,
           sourceId: sourceIdOf(p),
+          villageId: p.village_id || null, follower: !!p.follower, ownedByMe: !!p.owner_peer_id && p.owner_peer_id === state.myPeerId,
           queuedCode: isMe ? queuedLabel() : null,
           locked: isMe ? state.locked : false,
           revealBadge: state.ui.revealBadges?.[p.peer_id] || null,
+          speech: state.ui.speech?.[p.peer_id] || null,   // AI skirmish speech balloon
+          tradeMark: state.ui.tradeMarks?.[p.peer_id] || null,   // Phase C: "⇄ pending / done / card returned"
           lostActions: p.lost_actions || 0,
           emitTrail: state.ui.emitTrails?.[p.peer_id]?.elems || null,
           gone: isGone(p),
           armor: Number(p.armor) || 0, illusion: Number(p.illusion) || 0,
+          invisible: hasInvis(p),
+          shadow: !!p.shadow_of,   // unattended (rule_unattended_character): drawn dimmed, "follow <leader>" / "unattended" tag
+          leader: Number(p.leader) || 0,   // ⚑ flag: a master of unattended characters
+          aiRole: p.ai_role || '',   // AI skirmish: a builder gets a 🔨 before its name
+          siegeShots: p.siege_shots_json ? (() => { try { return JSON.parse(p.siege_shots_json); } catch { return []; } })() : null, siegeAction: Number(p.action) || 0,   // a siege engine's ammunition in flight
+          followName: p.shadow_of ? followLeaderName(p) : '',
+          // Dimension Out countdown (rule_dimension_out): rounds left before it leaves, null = not channelling.
+          dimOutLeft: Number(p.dim_out_until_turn) >= 0 && typeof state.turn === 'number' ? Math.max(0, Number(p.dim_out_until_turn) - state.turn) : null,
         };
       });
     },
     ui: state.ui,
     get brokenBuildings() { return brokenBuildings(); },
+    get buildingDamage() { return buildingDamage(); },
     dungeonIsExplored,
-    get tileTokens() {
+    get tileTokens() {   // read several times a frame: rebuilt only when a peer's tokens or the world features changed
+      const world = worldFeatures(), ents = state.entities, m = tileTokensMemo;
+      if (m.world === world && ents.length === m.srcs.length && ents.every((p, i) => (p.tile_tokens_json || '') === m.srcs[i] && p.peer_id === m.ids[i] && p.alliance === m.alls[i])) return m.out;
       const out = [];
-      for (const p of state.entities) { try { for (const t of JSON.parse(p.tile_tokens_json || '[]')) out.push({ ...t, owner: p.peer_id, alliance: p.alliance }); } catch {} }
-      out.push(...worldFeatures());
+      for (const p of ents) { try { for (const t of JSON.parse(p.tile_tokens_json || '[]')) out.push({ ...t, owner: p.peer_id, alliance: p.alliance }); } catch {} }
+      out.push(...world);
+      tileTokensMemo = { world, srcs: ents.map(p => p.tile_tokens_json || ''), ids: ents.map(p => p.peer_id), alls: ents.map(p => p.alliance), out };
       return out;
     },
     // Obstacles (Creation walls) from everyone's snapshot; traps only as I may know them:
     // my own, and the ones Super Sense shows me around my tile.
-    get obstacles() {
-      const out = [];
-      for (const p of state.entities) { try { for (const o of JSON.parse(p.obstacles_json || '[]')) out.push({ ...o, owner: p.peer_id, alliance: p.alliance }); } catch {} }
-      return out;
-    },
+    get obstacles() { return allObstacles(); },   // + building walls (world edits, 2026-12-01)
     get traps() {
       const me = state.entities.find(p => p.peer_id === state.myPeerId);
       const out = [];
       try { for (const t of JSON.parse(me?.traps_json || '[]')) out.push({ ...t, mine: true }); } catch {}
       for (const t of state.sensedTraps || []) out.push({ ...t, mine: false });
+      for (const t of state.villageTraps || []) out.push({ ...t, mine: false, village: t.kind });   // phase D
       return out;
     },
     get map() { return state.map; },
@@ -3370,6 +4936,9 @@ function wireInput() {
     bar.id = 'm-tools';
     bar.innerHTML = `<button type="button" data-t="commit" title="commit">✔</button><button type="button" data-t="centre" title="recentre on my hero">⌖</button><button type="button" data-t="mute" title="sound"></button><button type="button" data-t="log" title="event log">☰</button>`;
     document.body.appendChild(bar);
+    // Dimension Out joins the column, last (user 2026-12-07): the same button (its click handler and hide rules stay)
+    const dob = document.getElementById('dimout-btn');
+    if (dob) { bar.appendChild(dob); updateDimOutButton(); }
     const muteBtn = bar.querySelector('[data-t="mute"]');
     const paintMute = () => { muteBtn.textContent = sounds.muted ? '🔇' : '🔊'; };
     paintMute();
@@ -3422,7 +4991,7 @@ function wireInput() {
     const w = renderer.toWorld(px, py);
     let best = null, bestD2 = HEX_SIZE_SQ_HIT;
     for (const p of state.entities) {
-      if (!p || (!includeDead && p.life <= 0)) continue;
+      if (!p || (!includeDead && p.life <= 0) || hiddenFromMe(p)) continue;
       if (!Number.isInteger(p.tile_q) || !Number.isInteger(p.tile_r)) continue;
       const pos = renderer.tilePx(p.tile_q, p.tile_r);
       const dx = w.x - pos.x;
@@ -3474,7 +5043,9 @@ function wireInput() {
     // A hex holding a map object and no unit opens the object info card
     // (units keep their hover/hero cards). Any other click closes it.
     const obj = occupant ? null : objectAt(t.q, t.r);
-    if (obj) showObjectCard(obj, ev.clientX, ev.clientY); else hideObjectCard();
+    if (talkableUnit(occupant)) openTalk(occupant, ev.clientX, ev.clientY);   // a villager / my follower / a friendly hero: talk
+    else if (occupant) { ttsClick(occupant); hideObjectCard(); }   // a monster / an enemy: a word in its voice
+    else if (obj) showObjectCard(obj, ev.clientX, ev.clientY); else hideObjectCard();
     // Left-click never stages a movement or journey — that's exclusively a
     // right-click gesture now. All left-click does is:
     //   - narrow the event log to the clicked entity (or clear the filter)
@@ -3531,7 +5102,7 @@ function wireInput() {
     uilog('rightclick', { tile: t });
     if (!t) return;
     state.ui.chasePeerId = null;   // any other move / target gesture ends a chase
-    const me = state.entities.find(p => p.peer_id === state.myPeerId);
+    const me = state.entities.find(p => p.peer_id === driverId());   // Possess: the creature I play
     if (!me || typeof me.tile_q !== 'number') return;
 
     // If we're past the planning window (reveal / resolution) or already
@@ -3548,7 +5119,7 @@ function wireInput() {
     // clicked". Suppress pathPlan in that case so the right-click is just a
     // target binding.
     const occAtT = state.entities.find(p =>
-      p.peer_id !== state.myPeerId && (p.life ?? 0) > 0
+      p.peer_id !== me.peer_id && (p.life ?? 0) > 0
       && p.tile_q === t.q && p.tile_r === t.r);
     const alreadyAdjacentToOccupant = !!occAtT
       && hexDistance({ tile_q: me.tile_q, tile_r: me.tile_r }, occAtT) <= 1;
@@ -3571,7 +5142,7 @@ function wireInput() {
         state.ui.selectedTarget = { q: t.q, r: t.r };
         logUI(`journey override — target ${occAtT.name} bound, no walk queued`, 'phase');
       } else {
-        const blocked = blockedTilesExcluding(state.myPeerId);
+        const blocked = blockedTilesExcluding(me.peer_id);
         const path = findPath({ q: me.tile_q, r: me.tile_r }, t, blocked, knownHex);
         state.ui.destinationTile = { q: t.q, r: t.r };
         state.ui.pathPlan = path.length ? path : null;
@@ -3622,9 +5193,9 @@ function wireInput() {
       state.ui.destinationTile = { q: occupant.tile_q, r: occupant.tile_r };
       state.ui.pathPlan = null;
       const eff = state.queuedEffect !== null ? state.hand[state.queuedEffect] : null;
-      const counter = state.queuedSkills.some(i => state.hand[i]?.skill_id === 'skill_counter_spell');
+      const counter = state.queuedSkills.map(i => state.hand[i]).find(c => c?.skill_id && skUi(c.skill_id).keeps_target) || null;   // a queued skill that aims (Counter spell)
       label = eff || counter
-        ? `${eff ? eff.name : 'Counter spell'} → ${occupant.name} (on ${queuedCode || 'EP'})`
+        ? `${eff ? eff.name : counter.name || skillTag(counter.skill_id)} → ${occupant.name} (on ${queuedCode || 'EP'})`
         : `target → ${occupant.name} (keeping ${queuedCode || 'EP'})`;
       send({ kind: 'target', target: state.target });
       sounds.play(resOf(me), 'order');
@@ -3694,7 +5265,7 @@ function wireInput() {
         state.ui.pathPlan = null;
         label = `${codeTag} → (${t.q},${t.r}) (already in contact)`;
       } else {
-        const blocked = blockedTilesExcluding(state.myPeerId);
+        const blocked = blockedTilesExcluding(me.peer_id);
         const path = findPath({ q: me.tile_q, r: me.tile_r }, t, blocked, knownHex);
         if (path.length) {
           const step = path[0];
@@ -3743,9 +5314,16 @@ function wireInput() {
     const rect = canvas.getBoundingClientRect();
     const occupant = t ? entityAtPixel(ev.clientX - rect.left, ev.clientY - rect.top) : null;
     uilog('tap', { tile: t, detail: occupant ? occupant.peer_id : 'ground' });
+    if (talkableUnit(occupant)) {   // a villager / my follower / a friendly hero: talk (phone tap)
+      playUnitSound(occupant);
+      openTalk(occupant, ev.clientX, ev.clientY);
+      setLogFilter(occupant.peer_id);
+      return;
+    }
     if (occupant) {
       hideObjectCard();
       playUnitSound(occupant);
+      ttsClick(occupant);   // a monster / an enemy: a word in its voice (2026-12-07)
       state.ui.hoverPeerId = occupant.peer_id; state.ui.hoverTile = t;
       renderHoverCard(ev.clientX, ev.clientY);
       hc?.classList.add('tap');
@@ -3775,17 +5353,30 @@ function wireInput() {
     document.getElementById('timer').textContent = `${state.seconds.toFixed(0)}s`;
     document.getElementById('turn').textContent = `turn ${state.turn} · round ${state.round + 1}/${state.roundsPerTurn}`;
   }, 250);
-  function raf() {
-    renderRoster();
-    renderPerms();
-    renderDeck();
-    renderHeroCard();
-    if (!readyPlayed && state.myPeerId) {
-      const me = state.entities.find(p => p.peer_id === state.myPeerId);
-      const res = me ? resOf(me) : null;
-      if (res) { readyPlayed = true; sounds.play(res, 'ready', { volume: 0.7 }); }
+  // The frame loop (2026-11-27 "irresponsive on desktop and mobile"): it rebuilt the unit list, permanents, hand and
+  // hero card (each serialising every unit to see whether anything changed), the sight set (every hex in sight, as
+  // strings) and the whole map canvas 60 times a second. Now the map draws at FRAME_MS (30 fps; the phone 20), the
+  // panels and the sight set at PANEL_MS (10 a second — every click and message still repaints them at once), and
+  // nothing while the page is hidden.
+  const FRAME_MS = IS_MOBILE_UI ? 50 : 33, PANEL_MS = 100;
+  let lastFrame = 0, lastPanels = 0;
+  function raf(now = performance.now()) {
+    requestAnimationFrame(raf);
+    if (document.hidden || now - lastFrame < FRAME_MS - 4) return;
+    lastFrame = now;
+    if (now - lastPanels >= PANEL_MS) {
+      lastPanels = now;
+      renderRoster();
+      renderPerms();
+      renderDeck();
+      renderHeroCard();
+      if (!readyPlayed && state.myPeerId) {
+        const me = state.entities.find(p => p.peer_id === state.myPeerId);
+        const res = me ? resOf(me) : null;
+        if (res) { readyPlayed = true; sounds.play(res, 'ready', { volume: 0.7 }); }
+      }
+      recomputeSightSet();
     }
-    recomputeSightSet();
     renderer.render();
     // Floating SkillCard DOM over revealing units — pinned to the canvas each
     // frame so it tracks the camera / zoom (positions read renderer.toWorld
@@ -3793,7 +5384,6 @@ function wireInput() {
     renderRevealOverlay();
     renderElementEmitOverlay();
     renderFeatureVanishOverlay();
-    requestAnimationFrame(raf);
   }
   raf();
 }

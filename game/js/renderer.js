@@ -1,9 +1,108 @@
 // 2D isometric hex renderer. Flat-top hexes with vertical squash for the iso feel.
+import { bodySpots } from './sprite-clean.js';
 import { hexToPixel, hexCorners, pixelToHex, HEX_SIZE, H_SQUASH, stepToward, hexDistance } from './hex.js';
-import { createUnitAnim, resourcesFor, dirIndexFromVector, loadFrames, loadResources, loadTerrain, terrainTile, terrainMeta, onAssetsChanged, effectStrip, drawEffectFrame } from './sprites.js';
+import { createUnitAnim, resourcesFor, dirIndexFromVector, loadFrames, loadResources, loadTerrain, terrainTile, terrainMeta, onAssetsChanged, effectStrip, drawEffectFrame, teamSource } from './sprites.js';
+import { villageColour, ALLY_GREEN, villageAround, villageWallRing, raceWallSprites, villageLayoutOf } from './villages.js';
 import { hash32 } from './map.js';
+import { shotPosAt, hexLine } from './siege.js';
 import { loadScatter, scatterAt, scatterImage, onScatterChanged } from './scatter.js';
-import { loadFeatures, featureAt, featureImage, onFeaturesChanged } from './features.js';
+
+// Speech balloons (AI skirmish): the speaker's name on top, the line word-wrapped to ~180 px (as many lines as it needs —
+// never cut with '…', user 2026-12-05; the senders cap a line at a word), the tail
+// pointing down at the unit. Friends get a blue rim, foes a red one. Drawn AFTER every unit (a conversation layer on
+// top), a newer balloon lifted above an older one it would cover. Plain fillText — the text never reaches the DOM.
+const DRAGON_RE = /(^|[:_/])(mon_)?[a-z_]*dragon$/;   // a unit source id that is a dragon (npc_knights_dragon, mon_dragon) — not a dragon knight / rider
+const SPEECH_FONT = '12px system-ui, -apple-system, Segoe UI, sans-serif';
+const SPEECH_NAME_FONT = 'bold 10px system-ui, -apple-system, Segoe UI, sans-serif';
+function layoutSpeech(ctx, text, name) {
+  ctx.font = SPEECH_FONT;
+  const maxW = 180, lh = 14, pad = 6, nameH = name ? 12 : 0;
+  const lines = [];
+  let cur = '';
+  for (const w of String(text).split(' ')) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(next).width > maxW && cur) { lines.push(cur); cur = w; } else cur = next;
+  }
+  if (cur) lines.push(cur);
+  const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
+  ctx.font = SPEECH_NAME_FONT;
+  const nameW = name ? ctx.measureText(name).width : 0;
+  const w = Math.min(maxW, Math.max(nameW, textW)) + pad * 2;
+  return { lines, w, h: nameH + lines.length * lh + pad * 2, lh, pad, nameH };
+}
+// Phase C trade marks: a small dark pill with a drawn ⇄ icon (two arrows, no font glyph needed) and the text, rising
+// and fading over its last 30 %. Colour by outcome: pending gold, done green, card returned orange, cancelled grey.
+const TRADE_MARK_COLOUR = { pending: '#ffd36e', done: '#7fe08a', returned: '#ffa66e', cancelled: '#b8b8b8' };
+function drawTradeMarks(ctx, labels) {
+  for (const l of labels) {
+    const col = TRADE_MARK_COLOUR[l.kind] || TRADE_MARK_COLOUR.pending;
+    const text = String(l.text || '').replace(/^⇄\s*/, '');
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, l.alpha));
+    ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+    const w = ctx.measureText(text).width, iw = 14, pad = 5, h = 17;
+    const x0 = l.x - (w + iw + pad * 3) / 2, y0 = l.y - h / 2;
+    ctx.fillStyle = 'rgba(11,13,18,0.82)';
+    ctx.strokeStyle = col; ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x0, y0, w + iw + pad * 3, h, 8); else ctx.rect(x0, y0, w + iw + pad * 3, h);
+    ctx.fill(); ctx.stroke();
+    // the ⇄ icon: an arrow right on top, an arrow left below
+    const ix = x0 + pad, iy = l.y;
+    ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ix, iy - 3); ctx.lineTo(ix + iw, iy - 3); ctx.lineTo(ix + iw - 3.5, iy - 6);
+    ctx.moveTo(ix + iw, iy + 3); ctx.lineTo(ix, iy + 3); ctx.lineTo(ix + 3.5, iy + 6);
+    ctx.stroke();
+    ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, ix + iw + pad, l.y + 0.5);
+    ctx.restore();
+  }
+}
+function drawSpeechBalloons(ctx, balloons) {
+  const placed = [];
+  for (const b of balloons.sort((a, c) => a.startAt - c.startAt)) {   // older first: the newest ends on top
+    const L = layoutSpeech(ctx, b.text, b.name);
+    const bx = b.x - L.w / 2;
+    let by = b.yTip - 8 - L.h;
+    for (let guard = 0; guard < 6; guard++) {
+      const hit = placed.find(r => bx < r.x + r.w + 4 && bx + L.w + 4 > r.x && by < r.y + r.h + 4 && by + L.h + 4 > r.y);
+      if (!hit) break;
+      by = hit.y - L.h - 6;
+    }
+    placed.push({ x: bx, y: by, w: L.w, h: L.h });
+    const rr = 7, tx = Math.max(bx + rr + 6, Math.min(bx + L.w - rr - 6, b.x));
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, b.alpha)) * 0.94;
+    ctx.beginPath();
+    ctx.moveTo(bx + rr, by);
+    ctx.arcTo(bx + L.w, by, bx + L.w, by + L.h, rr);
+    ctx.arcTo(bx + L.w, by + L.h, bx, by + L.h, rr);
+    ctx.lineTo(tx + 5, by + L.h); ctx.lineTo(b.x, b.yTip); ctx.lineTo(tx - 5, by + L.h);
+    ctx.arcTo(bx, by + L.h, bx, by, rr);
+    ctx.arcTo(bx, by, bx + L.w, by, rr);
+    ctx.closePath();
+    ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+    ctx.fillStyle = 'rgba(250,247,238,0.96)';
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = b.foe ? '#c94a4a' : '#4a86c9';
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    if (b.name) {
+      ctx.font = SPEECH_NAME_FONT;
+      ctx.fillStyle = b.foe ? '#a33434' : '#2f6aa8';
+      ctx.fillText(b.name, bx + L.pad, by + L.pad - 1);
+    }
+    ctx.font = SPEECH_FONT;
+    ctx.fillStyle = '#1b1d22';
+    L.lines.forEach((l, i) => ctx.fillText(l, bx + L.pad, by + L.pad + L.nameH + i * L.lh));
+    ctx.restore();
+  }
+}
+import { loadFeatures, featureAt, featureImage, onFeaturesChanged, isVacantHex, LAB_WALL_PATHS } from './features.js';
 import { buildingBonusAt } from './building-bonus.js';
 import { loadBigFeatures, bigFeatureAt, bigFeatureImage, onBigFeaturesChanged } from './bigfeature.js';
 
@@ -13,16 +112,106 @@ const ALLIANCE_COLOR = {
   'npc_b':    '#e36666',
   'player_c': '#c79bff',
   'npc_c':    '#b07cff',
+  'player_d': '#ffc266',
+  'npc_d':    '#f0a040',
 };
 // Teams (same mapping as peer.mjs sideOf): A = the player, npc_a allies and
-// their summons; B = npc_b; C = the third team (player_c / npc_c).
-const sideOf = (a) => (a === 'player' || a === 'npc_a') ? 'A' : a === 'npc_b' ? 'B' : (a === 'player_c' || a === 'npc_c') ? 'C' : a;
+// their summons; B = npc_b; C = the third team (player_c / npc_c); D = the fourth (player_d / npc_d).
+const sideOf = (a) => (a === 'player' || a === 'npc_a') ? 'A' : a === 'npc_b' ? 'B' : (a === 'player_c' || a === 'npc_c') ? 'C' : (a === 'player_d' || a === 'npc_d') ? 'D' : a;
 // HP pip colour per team — filled / spent.
-const TEAM_HP = { A: ['#5fe08a', '#16301f'], B: ['#ff6b6b', '#3a1616'], C: ['#b07cff', '#261a3a'] };
+const TEAM_HP = { A: ['#5fe08a', '#16301f'], B: ['#ff6b6b', '#3a1616'], C: ['#b07cff', '#261a3a'], D: ['#ffa83a', '#3a2610'] };
 // Shield life points sit on top of life (user ruling 2026-11-12): Overlord armor gold, Illusionist illusion cyan.
 const HP_ARMOR = '#ffcc33', HP_ILLUSION = '#7fe8ff';
 const DRUID_ORB = 'assets/Sprites/Buildings/Wood Elves/Healing Orb/Healing Orb - base [BPHO].png';
+// A damaged building burns (user 2026-12-08): WBC3 flames and smoke puffs over it — strips, frame counts as in
+// assets/frames.json. The pack's effect names do not match their pictures (its "Fire flames (torchburning)" is grey puffs,
+// "Grey smoke wisps" the word HIC): EZ50 ("Pinkred sparkles") is the burning flame — it flares up, burns, dies down; the
+// fire loops its burning frames 3..8 — and EMX0 ("Smokedust puff animation") a grey puff that grows; each puff rises and fades.
+const FIRE_FX = { path: 'assets/Sprites/Effects/Effects1/Pinkred sparkles/Pinkred sparkles - idle [EZ50].png', cols: 10, loop: [3, 8], ms: 90 };
+const SMOKE_FX = { path: 'assets/Sprites/Effects/Effects1/Smokedust puff animation/Smokedust puff animation - idle [EMX0].png', cols: 8, ms: 160, rise: 1 };
+// flames by the damaged share: any damage smokes, 25 % one flame, 50 % two, 75 % three, 90 % four; a broken one smoulders
+const flamesFor = (d) => (d >= 0.9 ? 4 : d >= 0.75 ? 3 : d >= 0.5 ? 2 : d >= 0.25 ? 1 : 0);
+function drawFx(ctx, fx, i, x, y, scale, now, alpha = 1) {
+  const tex = featureImage(fx.path);
+  if (!tex) return;
+  const fw = (tex.img.naturalWidth || 1) / fx.cols, fh = tex.img.naturalHeight || 1;
+  const [a, b] = fx.loop || [0, fx.cols - 1], n = b - a + 1, t = Math.floor(now / fx.ms) + i * 3;
+  const f = a + (t % n);
+  if (fx.rise) {   // a puff: grows (its frames), drifts up and fades over its life
+    const life = ((t % n) + (now % fx.ms) / fx.ms) / n;
+    y -= life * fh * scale * 1.6; alpha *= 1 - life * 0.85;
+  }
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(tex.img, f * fw, 0, fw, fh, x - fw * scale / 2, y - fh * scale, fw * scale, fh * scale);
+  ctx.globalAlpha = 1;
+}
+// Fire on a building drawn in the rect (x, y, w, h): `d` = its damaged share, `seedKey` keeps the spots still per building.
+// `spots`: bodySpots of the picture (js/sprite-clean.js) — the flames burn on the building itself, never on its shadow.
+// `body` [u0, v0, u1, v1] (0..1 of the frame): the building without its shadow (sprite_body) — the flames stand in its
+// middle (user 2026-12-09: "the fire is still not over the center of the building"): the central half of its width,
+// from a third to three quarters down (a tower's cone roof stays above), on its own opaque pixels there when it has some.
+function drawBurning(ctx, seedKey, d, ruined, x, y, w, h, now, spots = null, body = null) {
+  const n = ruined ? 0 : flamesFor(d), smokes = ruined ? 2 : d > 0 ? (d >= 0.5 ? 2 : 1) : 0;
+  const B = body || [0, 0, 1, 1], bw = (B[2] - B[0]) * w;
+  const sc = Math.max(0.9, Math.min(2.2, bw / 150));
+  const win = [B[0] + (B[2] - B[0]) * 0.25, B[1] + (B[3] - B[1]) * 0.32, B[0] + (B[2] - B[0]) * 0.75, B[1] + (B[3] - B[1]) * 0.72];
+  const inWin = spots?.filter(([u, v]) => u >= win[0] && u <= win[2] && v >= win[1] && v <= win[3]) || [];
+  const at = (h32, fu, fv) => inWin.length >= 3 ? inWin[h32 % inWin.length]
+    : [win[0] + (win[2] - win[0]) * fu * ((h32 & 0xFFFF) / 65536) + (win[2] - win[0]) * (1 - fu) / 2, win[1] + (win[3] - win[1]) * fv * ((h32 >>> 16) / 65536)];
+  for (let i = 0; i < n; i++) {
+    const [u, v] = at(hash32(`${seedKey}:fire:${i}`), 1, 1);
+    drawFx(ctx, FIRE_FX, i, x + w * u, y + h * v + 12 * sc, sc, now);   // the flame's foot a little into the roof
+  }
+  for (let i = 0; i < smokes; i++) {
+    const [su, sv] = at(hash32(`${seedKey}:smoke:${i}`), 0.6, 0.4);
+    const sx = x + w * su, sy = y + h * sv;
+    drawFx(ctx, SMOKE_FX, i, sx, sy, sc * 1.3, now, 0.7);
+  }
+}
 const DRUID_OBELISK = 'assets/terrain_scatter/standing_stone_obelisk_on_round_base_fgm0.png';
+// Effect-placed Earth / Vitality tile tokens (Fossilization's bonus + shield, user ruling 2026-11-18 "map the tile-token
+// permanent to an appropriate building"): a stone guardian statue for Earth (petrified), a Healing Orb for Vitality,
+// standing on the hex while the token(s) do. Druid stones keep their own sprites; world features keep theirs.
+// Effect tile tokens (Fossilization, Ice Blast, Artifice on a tile …) — one building per element (user 2026-11-23: no
+// numbered dice on the map; the values are in the hex card, main.js tokenLines). None shared with WORLD_ITEM_BUILDING.
+const TOKEN_BUILDING = {
+  elem_earth: 'assets/Sprites/Buildings/Shared/Stone Golem (guardian statue)/Stone Golem (guardian statue) - base [BWGS].png',
+  elem_vitality: 'assets/Sprites/Buildings/Wood Elves/Healing Orb/Healing Orb - base [BPHO].png',
+  elem_souls: 'assets/Sprites/Buildings/Dark Elves/Tomb/Tomb - base [BPTO].png',
+  elem_time: 'assets/Sprites/Buildings/High Elves/Dragonstone/Dragonstone - base [BPDI].png',
+  elem_space: 'assets/Sprites/Buildings/Daemons/Portal/Portal - base [BPPO].png',
+  elem_air: 'assets/Sprites/Buildings/Minotaurs/Lookout/Lookout - base [BPLO].png',
+  elem_water: 'assets/Sprites/Buildings/Ssrathi/Sacred Pool/Sacred Pool - base [BPCP].png',
+  elem_fire: 'assets/Sprites/Buildings/Neutral/Infernal Temple/Infernal Temple - base [BTIN].png',
+  elem_concentration: 'assets/Sprites/Buildings/Ssrathi/Scrying Pool/Scrying Pool - base [BPYP].png',
+  elem_harmony: 'assets/Sprites/Buildings/Fey/Magic Pool/Magic Pool - base [BPMP].png',
+};
+// World bonus items (map.js featureAt: Grove, Graveyard, Ruins, Crystals, Wells …) as a small building of their element
+// instead of a numbered die (user 2026-11-23: "a number over the tile … is ugly"). One sprite per element, none shared
+// with the effect / Druid tokens above; the item, element and value stay in the hover / object card.
+const WORLD_ITEM_BUILDING = {
+  elem_vitality: 'assets/Sprites/Buildings/Wood Elves/White Tree/White Tree - base [BPWT].png',
+  elem_souls: 'assets/Sprites/Buildings/Undead/Gravestone/Gravestone - base [BAGR].png',
+  elem_time: 'assets/Sprites/Buildings/Minotaurs/Henge/Henge - base [BPHG].png',
+  elem_space: 'assets/Sprites/Buildings/Neutral/Black Portal/Black Portal - base [BMBP].png',
+  elem_air: 'assets/Sprites/Buildings/Orcs/Totem/Totem - base [BWTP].png',
+  elem_water: 'assets/Sprites/Buildings/Wood Elves/Magic Well/Magic Well - base [BPMW].png',
+  elem_earth: 'assets/Sprites/Buildings/Neutral/Stone Quarry (size 1)/Stone Quarry (size 1) - base [BRS0].png',
+  elem_fire: 'assets/Sprites/Buildings/Plaguelords/Fire Cave/Fire Cave - base [BPFC].png',
+  elem_concentration: 'assets/Sprites/Buildings/Neutral/Shrine/Shrine - base [BMSH].png',
+  elem_harmony: 'assets/Sprites/Buildings/Fey/Faerie Ring/Faerie Ring - base [BPFR].png',
+};
+// Skill isolation (2026-11-22): per-skill UI facts { tag, glyph, color, card_glyph?, card_color?, rest_hint?, trance, … }
+// keyed by skill id = skills.mjs SKILL_UI, sent by the peer as hello.skill_ui; main.js calls setSkillUi() with it.
+let _skillUi = {};
+// The sprite a tile token is drawn as (main.js shows it in the hex card): world item, Druid stone or effect token.
+export function tokenSpritePath(t) {
+  if (!t) return null;
+  if (t.world) return WORLD_ITEM_BUILDING[t.elem] || null;
+  if (t.druid) return t.elem === 'elem_vitality' ? DRUID_ORB : DRUID_OBELISK;
+  return TOKEN_BUILDING[t.elem] || null;
+}
+export function setSkillUi(map) { _skillUi = map instanceof Map ? Object.fromEntries(map) : (map && typeof map === 'object' ? { ...map } : {}); }
 // Threat area: an enemy goes for whoever steps within this many hexes of it.
 const THREAT_RADIUS = 2;
 // Enemies my planned journey (pathPlan, else the destination) walks into the
@@ -47,6 +236,10 @@ const ELEM_COLOR = {
   elem_vitality: '#ff6b6b', elem_souls: '#b48cff', elem_time: '#d9c36a', elem_space: '#8fa3ff',
   elem_air: '#dfe3e8', elem_water: '#6ad9ff', elem_earth: '#c49a6c', elem_fire: '#ff9a3c',
   elem_concentration: '#6ad99f', elem_harmony: '#ffb6e6',
+};
+const ELEM_LETTER = {
+  elem_vitality: 'V', elem_souls: 'S', elem_time: 'T', elem_space: 'Sp', elem_air: 'A',
+  elem_water: 'W', elem_earth: 'E', elem_fire: 'F', elem_concentration: 'C', elem_harmony: 'H',
 };
 
 // How long an entity's position change takes to animate, in ms. The move is
@@ -76,6 +269,157 @@ const ease = t => t < 0 ? 0 : t > 1 ? 1 : (t * t * (3 - 2 * t));
 const CAM_FOLLOW = 0.12;
 const ZOOM_MIN = 0.35, ZOOM_MAX = 1.6;
 
+// A village wall built the WBC3 way (user 2026-11-24: no holes): horizontal pieces along the two flat rows, vertical
+// pieces stacked down the slanted sides as a screen staircase (the WBC3 tiles only run left-right or up-down), a joint
+// tower at the six corners and either side of the gate. Each piece is cropped to its opaque body (the baked shadow
+// left out) and stretched centre to centre, so neighbouring pieces always overlap. Geometry only here
+// ({ kind, x | x0..x1, y | y0..y1, key }); images resolve at draw time.
+const WALL_S = 0.64;   // sprite px → map px: a horizontal piece's body (≈62 px) spans about half a hex step
+// ~v5 maps (village layout ≥ 4, user 2026-12-08 "the same game experience"): walls and watchtowers at native WBC3 size,
+// like the buildings and the units — the 0.64 walls looked thin beside the native buildings
+const wallScaleOf = (seed) => (villageLayoutOf(seed) >= 4 ? 1 : WALL_S);
+const WALL_RANK = { vertical: 0, horizontal: 1, joint: 2, tower: 3 };
+function buildVillageWalls(seed, features) {
+  const shown = new Set(), firstOf = new Map(), pieces = [], towerPath = new Map();
+  for (const it of features) if (it.f.village?.wall) {
+    shown.add(`${it.q},${it.r}`);
+    if (it.f.tower && it.f.path) towerPath.set(`${it.q},${it.r}`, it.f.path);   // layout 2: a watchtower stands in the run
+    if (!firstOf.has(it.f.village.id)) firstOf.set(it.f.village.id, it);
+  }
+  for (const [vid, it] of firstOf) {
+    const v = villageAround(seed, it.q, it.r), ring = villageWallRing(v);
+    if (!ring) continue;
+    // a wall hex broken by a siege ram (vacated) is a gap like the gate
+    const H = ring.hexes.map(h => isVacantHex(h.q, h.r) ? { ...h, gate: true } : h), n = H.length, cy = hexToPixel(v.q, v.r).y;
+    const add = (p, key) => pieces.push({ ...p, key, vid, cy, sprites: ring.sprites });
+    const seen = (h) => shown.has(`${h.q},${h.r}`);
+    for (let i = 0; i < n; i++) {
+      const a = H[i], b = H[(i + 1) % n];
+      if (a.gate || b.gate || !(seen(a) || seen(b))) continue;
+      const A = hexToPixel(a.q, a.r), B = hexToPixel(b.q, b.r);
+      if (Math.abs(A.y - B.y) < 1) { add({ kind: 'horizontal', x0: Math.min(A.x, B.x), x1: Math.max(A.x, B.x), y: A.y }, A.y); continue; }
+      const [U, L] = A.y < B.y ? [A, B] : [B, A];   // down the upper hex's column, then across the lower hex's row
+      add({ kind: 'vertical', x: U.x, y0: U.y, y1: L.y }, L.y);
+      add({ kind: 'horizontal', x0: Math.min(U.x, L.x), x1: Math.max(U.x, L.x), y: L.y }, L.y);
+    }
+    for (let i = 0; i < n; i++) {
+      const h = H[i];
+      if (h.gate || !seen(h)) continue;
+      const P = hexToPixel(h.q, h.r), tp = towerPath.get(`${h.q},${h.r}`);
+      if (tp) { add({ kind: 'tower', x: P.x, y: P.y, path: tp }, P.y); continue; }   // a broken tower is vacant → a gap
+      if (h.corner || H[(i + 1) % n].gate || H[(i + n - 1) % n].gate) add({ kind: 'joint', x: P.x, y: P.y }, P.y);
+    }
+  }
+  return pieces.sort((a, b) => a.key - b.key || WALL_RANK[a.kind] - WALL_RANK[b.kind]);
+}
+// An NPC builder's Barricades (made_by npc_builder) and the Creation walls, drawn as a WBC3 wall too (2026-11-27 "a
+// proper wall … a consistent wall, a circle around the hamlet"): in the race's wall (a hamlet's = its race's full
+// village's) and the village's colour inside a village, the neutral wall outside. Neighbouring Barricades join like
+// a village wall — a horizontal piece along a row, a vertical + horizontal staircase on the slants — with a joint
+// tower where a run ends or turns.
+const NEUTRAL_WALL = { joint: LAB_WALL_PATHS[0], horizontal: LAB_WALL_PATHS[1], vertical: LAB_WALL_PATHS[2] };
+function wallLookAt(seed, q, r) {
+  const v = villageAround(seed, q, r);
+  return { vid: v?.id || null, sprites: (v && raceWallSprites(v.race)) || NEUTRAL_WALL };
+}
+const HEX_DIRS6 = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];   // d and d + 3 are opposite
+function buildBarricadeWalls(seed, features) {
+  const at = new Map();
+  for (const it of features) if (it.f.made_by === 'npc_builder' && it.f.kind === 'wall') at.set(`${it.q},${it.r}`, it);
+  return joinedWalls(seed, at);
+}
+// Wall pieces for a set of wall hexes ("q,r" → {q, r}): neighbours joined, a joint tower where a run ends or turns.
+// Barricades and the obstacles (Creation, a building's wall arc — user 2026-11-28: "holes between the wall images").
+function joinedWalls(seed, at) {
+  const pieces = [];
+  for (const it of at.values()) {
+    const look = wallLookAt(seed, it.q, it.r), A = hexToPixel(it.q, it.r);
+    const add = (p, key) => pieces.push({ ...p, key, ...look });
+    const dirs = [];
+    for (let d = 0; d < 6; d++) {
+      const b = at.get(`${it.q + HEX_DIRS6[d][0]},${it.r + HEX_DIRS6[d][1]}`);
+      if (!b) continue;
+      dirs.push(d);
+      if (d >= 3) continue;   // each pair once
+      const B = hexToPixel(b.q, b.r);
+      if (Math.abs(A.y - B.y) < 1) { add({ kind: 'horizontal', x0: Math.min(A.x, B.x), x1: Math.max(A.x, B.x), y: A.y }, A.y); continue; }
+      const [U, L] = A.y < B.y ? [A, B] : [B, A];
+      add({ kind: 'vertical', x: U.x, y0: U.y, y1: L.y }, L.y);
+      add({ kind: 'horizontal', x0: Math.min(U.x, L.x), x1: Math.max(U.x, L.x), y: L.y }, L.y);
+    }
+    if (!(dirs.length === 2 && dirs[1] - dirs[0] === 3)) add({ kind: 'joint', x: A.x, y: A.y }, A.y);
+  }
+  return pieces.sort((a, b) => a.key - b.key || WALL_RANK[a.kind] - WALL_RANK[b.kind]);
+}
+// Some WBC3 building sprites are a row of animation frames (Black Portal 736×112, Shrine 1184×147: 8 frames each) —
+// drawn whole they read as a row of 8 buildings (2026-11-24, the "purple domes" along the village wall). The frame
+// width: the even split of a wide sheet whose frames come out closest to square.
+const _frameW = new WeakMap();
+function frameW(img) {
+  let f = _frameW.get(img);
+  if (f) return f;
+  const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+  f = w;
+  if (w > 1.8 * h) {
+    let best = Infinity;
+    for (let n = 2; n <= 16; n++) if (w % n === 0 && Math.abs(Math.log(w / n / h)) < best) { best = Math.abs(Math.log(w / n / h)); f = w / n; }
+  }
+  _frameW.set(img, f);
+  return f;
+}
+const _wallBody = new WeakMap();
+function wallBody(img) {   // the opaque body of a wall sprite (the shadow is alpha ≈ 112)
+  let b = _wallBody.get(img);
+  if (b) return b;
+  const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+  b = { x: 0, y: 0, w, h };
+  try {
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, w, h).data;
+    // the body = the widest run of mostly-opaque columns (the shadow's edge has stray opaque pixels: BWN1, BWG0 at x 0)
+    const col = new Array(w).fill(0), row = new Array(h).fill(0);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 200) col[x]++;
+    const cMin = Math.max(...col) * 0.25;
+    let x0 = -1, x1 = -2;
+    for (let x = 0, s = -1; x <= w; x++) {
+      if (x < w && col[x] >= cMin) { if (s < 0) s = x; continue; }
+      if (s >= 0 && x - 1 - s > x1 - x0) { x0 = s; x1 = x - 1; }
+      s = -1;
+    }
+    for (let y = 0; y < h; y++) for (let x = Math.max(0, x0); x <= x1; x++) if (d[(y * w + x) * 4 + 3] > 200) row[y]++;
+    const rMin = Math.max(...row) * 0.1;
+    const y0 = row.findIndex(n => n >= rMin), y1 = h - 1 - [...row].reverse().findIndex(n => n >= rMin);
+    if (x0 >= 0 && x1 >= x0 && y0 >= 0 && y1 >= y0) b = { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  } catch { /* tainted canvas: draw the whole sprite */ }
+  _wallBody.set(img, b);
+  return b;
+}
+function drawWallPiece(ctx, p, seed, hexH) {
+  const S = wallScaleOf(seed);
+  if (p.kind === 'tower') {   // the village's watchtower (its building sprite, first frame), a little taller than a building
+    const tex = featureImage(p.path);
+    if (!tex) return;
+    const sx = frameW(tex.img), sy = tex.img.naturalHeight || 1, k = S === 1 ? 1 : Math.min(1.4, Math.max(0.25, hexH * 1.5 / sy));
+    ctx.drawImage(teamSource(tex, villageColour(seed, p.vid)), 0, 0, sx, sy, p.x - sx * k / 2, p.y + hexH * 0.2 - sy * k, sx * k, sy * k);
+    return;
+  }
+  const tex = featureImage(p.sprites[p.kind] || p.sprites.joint);
+  if (!tex) return;
+  const src = teamSource(tex, villageColour(seed, p.vid)), b = wallBody(tex.img);
+  const base = hexH * 0.18, dw = b.w * S, dh = b.h * S;   // the wall's foot sits just below the hex centre
+  if (p.kind === 'horizontal') {
+    const len = p.x1 - p.x0, k = Math.max(1, Math.round(len / dw)), step = len / k;
+    for (let i = 0; i < k; i++) ctx.drawImage(src, b.x, b.y, b.w, b.h, p.x0 + i * step - 1, p.y + base - dh, step + 2, dh);
+  } else if (p.kind === 'vertical') {
+    const len = p.y1 - p.y0, k = Math.max(1, Math.ceil(len / (32 * S * 0.75)));
+    for (let i = 0; i <= k; i++) ctx.drawImage(src, b.x, b.y, b.w, b.h, p.x - dw / 2, p.y0 + i * len / k + base - dh, dw, dh);
+  } else ctx.drawImage(src, b.x, b.y, b.w, b.h, p.x - dw / 2, p.y + base + 2 - dh, dw, dh);
+}
+
+const SHOT_MS = 900, shotSeen = new Map();   // siege shots: "peer@action" → when that action counter was first drawn
+// A tower's stone (2026-12-09, peer.mjs towerShotUI): hops from the tower hex by hex to its target, then a burst there.
+const TOWER_HOP_MS = 170, TOWER_BURST_MS = 450;
 export function createRenderer(canvas, state) {
   const ctx = canvas.getContext('2d');
 
@@ -142,14 +486,38 @@ export function createRenderer(canvas, state) {
       tileCache.scatter = [];
       tileCache.bigfeatures = [];
       tileCache.features = [];
+      const anchors = new Set();   // multi-hex buildings already listed (by anchor)
       for (const t of tileCache.tiles) {
         const s = scatterAt(map.seed, t.q, t.r);
         if (s) tileCache.scatter.push({ q: t.q, r: t.r, x: t.x, y: t.y, s });
         const b = bigFeatureAt(map.seed, t.q, t.r);
         if (b) tileCache.bigfeatures.push({ q: t.q, r: t.r, x: t.x, y: t.y, b });
         const f = featureAt(map.seed, t.q, t.r);
-        if (f) tileCache.features.push({ q: t.q, r: t.r, x: t.x, y: t.y, f });
+        // a multi-hex building (js/villages.js layout 4) is listed once, at its anchor — as soon as any hex of it is known
+        const a = f?.part || (f?.hexes ? { q: t.q, r: t.r } : null);
+        if (a) {
+          if (anchors.has(`${a.q},${a.r}`)) continue;
+          anchors.add(`${a.q},${a.r}`);
+          const af = f.part ? featureAt(map.seed, a.q, a.r) : f;
+          if (af && !af.part) tileCache.features.push({ q: a.q, r: a.r, ...hexToPixel(a.q, a.r), f: af });
+        } else if (f) tileCache.features.push({ q: t.q, r: t.r, x: t.x, y: t.y, f });
       }
+      // Native-size villages (seed ~v5, user 2026-12-08 "the same game experience" as WBC3): a village building is drawn
+      // at its native WBC3 size (units already are) standing on its footprint — `native` = the footprint's centre,
+      // its ground extents and the base line the picture stands on; the list is ordered by that base line.
+      if (villageLayoutOf(map.seed) >= 4) {
+        const hh = 2 * HEX_SIZE * H_SQUASH;
+        for (const it of tileCache.features) {
+          if (!it.f.landmark && (!it.f.village || it.f.village.wall)) continue;   // village buildings and ~v5 landmarks (ruins, wrecks)
+          const P = (it.f.hexes || [[it.q, it.r]]).map(([q, r]) => hexToPixel(q, r));
+          const xs = P.map(p => p.x), ys = P.map(p => p.y);
+          const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+          it.native = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: (x1 - x0) / 2 + HEX_SIZE * 0.8, ry: (y1 - y0) / 2 + hh * 0.38, bottom: y1 + hh * 0.3 };
+        }
+        tileCache.features.sort((a, b) => (a.native?.bottom ?? a.y) - (b.native?.bottom ?? b.y));
+      }
+      tileCache.walls = buildVillageWalls(map.seed, tileCache.features).concat(buildBarricadeWalls(map.seed, tileCache.features))
+        .sort((a, b) => a.key - b.key || WALL_RANK[a.kind] - WALL_RANK[b.kind]);
       // Already y-sorted courtesy of iterating `tileCache.tiles` in draw order.
     }
     return tileCache;
@@ -201,6 +569,8 @@ export function createRenderer(canvas, state) {
   window.addEventListener('blur', () => { drag.active = false; canvas.classList.remove('panning'); });
   function wasDrag() { return drag.moved; }
   function recentre() { cam.manual = false; render(); }
+  // Look at a hex (a roster portrait click): the camera stops following my hero until recentre() (key C / ⌖).
+  function centreOn(q, r) { const p = hexToPixel(q, r); cam.x = p.x; cam.y = p.y; cam.set = true; cam.manual = true; render(); }
 
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
@@ -274,7 +644,15 @@ export function createRenderer(canvas, state) {
     const stillFloating = (state.ui.floatingDmgs || []).some(f => now - f.startAt < f.duration);
     const stillIcons = (state.ui.floatingIcons || []).some(f => now - f.startAt < f.duration);
     const stillBadges = Object.values(state.ui.revealBadges || {}).some(b => now - b.startAt < b.duration);
-    if ((stillMoving || stillFloating || stillIcons || stillBadges) && !rafId) {
+    const stillToasts = (state.ui.effectToasts || []).some(f => now - f.startAt < f.duration);
+    const stillSpeech = Object.values(state.ui.speech || {}).some(b => now - b.startAt < b.duration);
+    const stillBursts = (state.ui.castBursts || []).some(f => now - f.startAt < f.duration);
+    const stillTrade = Object.values(state.ui.tradeMarks || {}).some(b => now - b.startAt < b.duration);
+    // ammunition in flight: a siege stone easing into its next action's stretch, a tower stone hopping (2026-12-09: the
+    // siege stone only moved when something else repainted — it jumped, nobody saw it fly)
+    const stillShots = [...shotSeen.values()].some(t0 => now - t0 < SHOT_MS)
+      || (state.ui.towerShots || []).some(s => now - s.startAt < s.n * TOWER_HOP_MS + TOWER_BURST_MS);
+    if ((stillMoving || stillFloating || stillIcons || stillBadges || stillToasts || stillSpeech || stillBursts || stillTrade || stillShots) && !rafId) {
       rafId = requestAnimationFrame(() => { rafId = 0; render(); scheduleIfAnimating(); });
     }
   }
@@ -299,23 +677,11 @@ export function createRenderer(canvas, state) {
   };
   // Skill glyphs float in a row next to the action icon they rode on and
   // vanish with it. One picture per skill, closest Unicode match to its text.
-  const SKILL_ICON = {
-    skill_battle_trance:   { glyph: '🌀', color: '#ffb66e' },  // two actions, one trance
-    skill_powerful_attack: { glyph: '💥', color: '#ff6b6b' },  // +1 damage
-    skill_overrun:         { glyph: '🐂', color: '#ff6b6b' },  // charge, negates the target's move
-    skill_grapple:         { glyph: '✊', color: '#ff6b6b' },  // hold → target plays EP
-    skill_ranged_weapon:   { glyph: '🏹', color: '#ff6b6b' },  // Block does not strike back
-    skill_barricade:       { glyph: '🧱', color: '#6ad99f' },  // permanent wall
-    skill_taunt:           { glyph: '📣', color: '#6ad99f' },  // only legal target
-    skill_sanctuary:       { glyph: '⛩', color: '#6ad99f' },  // untouchable while resting
-    skill_force_shield:    { glyph: '🔰', color: '#6ad99f' },
-    skill_dodge:           { glyph: '💨', color: '#6ad9ff' },  // −1 damage taken
-    skill_bluff:           { glyph: '🎭', color: '#6ad9ff' },  // target plays EP
-    skill_disruption_move: { glyph: '🌪', color: '#6ad9ff' },  // target plays EP
-    skill_intimidation:    { glyph: '😠', color: '#dfe3e8' },  // target plays EP
-    skill_counter_spell:   { glyph: '✨', color: '#dfe3e8' },
-    default:               { glyph: '✦',  color: '#c9b8ff' },
-  };
+  // Skill isolation (2026-11-22): the per-skill glyph / colour is the definition's `ui` block
+  // (skills-data/skills/*.json ui.glyph / ui.color), handed in at runtime by setSkillUi() (main.js, from the
+  // peer's hello.skill_ui); an unknown skill (or before the hello) keeps the default spark.
+  const SKILL_ICON_DEFAULT = { glyph: '✦', color: '#c9b8ff' };
+  const skillIcon = (id) => { const u = _skillUi[id]; return u && u.glyph && u.color ? { glyph: u.glyph, color: u.color } : SKILL_ICON_DEFAULT; };
 
   function hexPath(x, y) {
     const corners = hexCorners(x, y);
@@ -478,26 +844,53 @@ export function createRenderer(canvas, state) {
       ctx.drawImage(tex.img, it.x - dw / 2 + jx, it.y - dh + hexH * 0.35 + jy, dw, dh);
     }
 
+    // Village walls: the far half (above the village centre) behind the buildings, the near half in front.
+    const wallPieces = tileCache.walls || [];
+    const wallVisible = (p) => inView(p.x ?? (p.x0 + p.x1) / 2, p.y ?? p.y1, HEX_SIZE * 2.5);
+    for (const p of wallPieces) if (p.key < p.cy && wallVisible(p)) drawWallPiece(ctx, p, state.map.seed, hexH);
     // Features (buildings / permanents) — z-order 5 in Godot. Larger target
     // size (≈1.1 hex) with a tiny jitter so adjacent features in a long biome
     // strip don't line up into visible rows.
+    const nativeDrawn = [];   // native-size buildings drawn this frame (redrawn over the units behind them, below)
+    const burning = [];   // damaged buildings drawn this frame: flames and smoke go on top of everything (below)
+    const damage = state.buildingDamage || null;
     for (const it of featureItems) {
-      if (!inView(it.x, it.y)) continue;
+      const N = it.native;
+      if (!inView(N ? N.cx : it.x, N ? N.cy : it.y, N ? N.rx + HEX_SIZE * 4 : undefined)) continue;
+      if (it.f.village?.wall || (it.f.made_by === 'npc_builder' && it.f.kind === 'wall')) continue;   // drawn as one run (buildVillageWalls / buildBarricadeWalls)
       const tex = featureImage(it.f.path);
       if (!tex) continue;
-      const h32 = hash32(`${state.map.seed}:j:${it.q}:${it.r}`);
-      const jx = ((h32 & 0xFFFF) / 65536 - 0.5) * hexH * 0.18;
-      const jy = (((h32 >> 16) & 0xFFFF) / 65536 - 0.5) * hexH * 0.12;
       const sy = tex.img.naturalHeight || 1;
-      const sx = tex.img.naturalWidth || 1;
-      const target = hexH * 1.1;
-      const scale = Math.min(1.2, Math.max(0.25, target / sy));
-      const dw = sx * scale, dh = sy * scale;
+      const sx = frameW(tex.img);
+      let dw, dh, bx, by;   // drawn size; the base point the picture stands on (centre of its bottom edge)
+      // the body (sprite_body: the picture without its shadow) stands centred on the footprint, the shadow falls beside it
+      // (user 2026-12-08: "don't count the shadow for the building tile")
+      const B = N && it.f.body;
+      if (N) { dw = sx; dh = sy; bx = B ? N.cx + sx / 2 - (B[0] + B[2]) / 2 : N.cx; by = B ? N.bottom + sy - B[3] : N.bottom; }
+      else {
+        const h32 = hash32(`${state.map.seed}:j:${it.q}:${it.r}`);
+        const jx = ((h32 & 0xFFFF) / 65536 - 0.5) * hexH * 0.18;
+        const jy = (((h32 >> 16) & 0xFFFF) / 65536 - 0.5) * hexH * 0.12;
+        const target = hexH * 1.1;
+        const scale = Math.min(1.2, Math.max(0.25, target / sy));
+        dw = sx * scale; dh = sy * scale; bx = it.x + jx; by = it.y + hexH * 0.12 + jy;
+      }
       // A broken fortress stays as a faded ruin (user ruling 2026-11-12).
       const ruined = state.brokenBuildings?.has(`bld:${it.q},${it.r}`);
+      // the ground shadow of a native building: a soft dark oval over the hexes it covers
+      if (N && !ruined) {
+        ctx.fillStyle = 'rgba(0,0,0,0.24)';
+        ctx.beginPath(); ctx.ellipse(N.cx + HEX_SIZE * 0.25, N.cy + hexH * 0.08, N.rx, N.ry, 0, 0, Math.PI * 2); ctx.fill();
+      }
       if (ruined) ctx.globalAlpha = 0.3;
-      ctx.drawImage(tex.img, it.x - dw / 2 + jx, it.y - dh + hexH * 0.12 + jy, dw, dh);
+      // A village's walls and buildings wear its team colour (the WBC3 green ramp, recoloured like a unit's).
+      const tint = it.f.village ? villageColour(state.map.seed, it.f.village.id) : null;
+      const src = tint ? teamSource(tex, tint) : tex.img;
+      ctx.drawImage(src, 0, 0, sx, sy, bx - dw / 2, by - dh, dw, dh);
       ctx.globalAlpha = 1;
+      if (N) nativeDrawn.push({ src, sx, sy, x: bx - dw / 2, y: by - dh, dw, dh, base: by - hexH * 0.3, ruined });
+      const dmg = damage?.get(`bld:${it.q},${it.r}`) || 0;
+      if (dmg > 0 || (ruined && it.f.village)) burning.push({ key: `bld:${it.q},${it.r}`, d: dmg, ruined, x: bx - dw / 2, y: by - dh, w: dw, h: dh, spots: bodySpots(tex.img, sx), body: it.f.body ? [it.f.body[0] / sx, it.f.body[1] / sy, it.f.body[2] / sx, it.f.body[3] / sy] : null });
       // What the building does, as a small glyph on its roof — every building does something.
       const pw = !ruined && it.f.kind !== 'wall' && it.f.kind !== 'bridge' ? buildingBonusAt(state.map.seed, it.q, it.r)?.bonus?.power : null;
       // Dungeons: 🕳 while unexplored (a trap waits), a faded ✓ once explored.
@@ -507,11 +900,12 @@ export function createRenderer(canvas, state) {
       if (glyph && zoom > 0.45) {
         ctx.font = `${Math.round(hexH * 0.32)}px sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        const gx = it.x + dw * 0.32 + jx, gy = it.y - dh + hexH * 0.3 + jy;
+        const gx = bx + dw * 0.32, gy = by - dh + hexH * 0.18;
         ctx.fillStyle = '#0b0d12cc'; ctx.beginPath(); ctx.arc(gx, gy, hexH * 0.2, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#ffe66e'; ctx.fillText(glyph, gx, gy + 1);
       }
     }
+    for (const p of wallPieces) if (p.key >= p.cy && wallVisible(p)) drawWallPiece(ctx, p, state.map.seed, hexH);
 
     // Target highlight.
     if (state.ui.hoverTile) {
@@ -550,29 +944,105 @@ export function createRenderer(canvas, state) {
       if (!inView(x, y)) continue;
       const tex = featureImage(orb ? DRUID_ORB : DRUID_OBELISK);
       if (!tex?.ready) continue;
-      const sy = tex.img.naturalHeight || 1, sx = tex.img.naturalWidth || 1;
+      const sy = tex.img.naturalHeight || 1, sx = frameW(tex.img);
       const scale = Math.min(1.0, Math.max(0.2, (hexH * 0.75) / sy));
       const dw = sx * scale, dh = sy * scale;
       // Beside whoever stands on the hex (right side), so the unit's sprite doesn't hide it.
-      ctx.drawImage(tex.img, x - dw / 2 + HEX_SIZE * 0.5, y - dh + hexH * 0.25, dw, dh);
+      ctx.drawImage(tex.img, 0, 0, sx, sy, x - dw / 2 + HEX_SIZE * 0.5, y - dh + hexH * 0.25, dw, dh);
+    }
+    // Effect tile tokens as a building (left side of the hex; Vitality wins the hex when both stand — the orb heals).
+    const tokenHexes = new Map();
+    const tokenDrawn = new Set();   // tokens shown as a building / Druid stone + pip: no die for them below
+    const pipsAt = new Map();       // "q,r" -> [{ elem, shield }] — one small pip per token at the building's foot
+    const addPip = (t) => { const k = `${t.q},${t.r}`; if (!pipsAt.has(k)) pipsAt.set(k, []); pipsAt.get(k).push({ elem: t.elem, shield: t.kind === 'shield' }); };
+    for (const t of (state.tileTokens || [])) {
+      if (t.world || t.item) continue;
+      const k = `${t.q},${t.r}`;
+      if (t.druid || druidHexes.has(k)) { if (featureImage(druidHexes.get(k) ? DRUID_ORB : DRUID_OBELISK)?.ready) { tokenDrawn.add(t); addPip(t); } continue; }
+      if (!TOKEN_BUILDING[t.elem]) continue;
+      if (!tokenHexes.has(k) || t.elem === 'elem_vitality') tokenHexes.set(k, t.elem);
+    }
+    for (const [k, elem] of tokenHexes) {
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = tilePx(q, r);
+      const tex = featureImage(TOKEN_BUILDING[elem]);
+      if (!tex?.ready) continue;
+      for (const t of (state.tileTokens || [])) if (!t.world && !t.item && !t.druid && t.q === q && t.r === r && TOKEN_BUILDING[t.elem]) { tokenDrawn.add(t); addPip(t); }
+      if (!inView(x, y)) continue;
+      const sy = tex.img.naturalHeight || 1, sx = frameW(tex.img);
+      const scale = Math.min(0.8, Math.max(0.15, (hexH * 0.55) / sy));
+      const dw = sx * scale, dh = sy * scale;
+      ctx.globalAlpha = 0.92;
+      ctx.drawImage(tex.img, 0, 0, sx, sy, x - dw / 2 - HEX_SIZE * 0.45, y - dh + hexH * 0.3, dw, dh);
+      ctx.globalAlpha = 1;
+    }
+    for (const [k, pips] of pipsAt) {
+      const [q, r] = k.split(',').map(Number);
+      const { x, y } = tilePx(q, r);
+      if (!inView(x, y)) continue;
+      const px0 = x - HEX_SIZE * 0.45 - (pips.length - 1) * 3.5, py = y + hexH * 0.3 + 2;
+      pips.slice(0, 4).forEach((p, i) => {
+        ctx.beginPath();
+        ctx.arc(px0 + i * 7, py, 2.6, 0, Math.PI * 2);
+        if (p.shield) { ctx.lineWidth = 1.4; ctx.strokeStyle = ELEM_COLOR[p.elem] || '#ccc'; ctx.stroke(); }
+        else { ctx.fillStyle = ELEM_COLOR[p.elem] || '#ccc'; ctx.fill(); }
+      });
+    }
+    // World bonus items: a small building of the element (WORLD_ITEM_BUILDING), back-right of the hex, with a tiny
+    // element-coloured pip at its foot. Falls back to the die below while the sprite loads / if it is missing.
+    const worldDrawn = new Set();
+    for (const t of (state.tileTokens || [])) {
+      if (!t.world || !WORLD_ITEM_BUILDING[t.elem]) continue;
+      const { x, y } = tilePx(t.q, t.r);
+      if (!inView(x, y)) continue;
+      const tex = featureImage(WORLD_ITEM_BUILDING[t.elem]);
+      if (!tex?.ready) continue;
+      const sy = tex.img.naturalHeight || 1, sx = frameW(tex.img);
+      const scale = Math.min(0.8, Math.max(0.15, (hexH * 0.55) / sy));
+      const dw = sx * scale, dh = sy * scale;
+      const bx = x + HEX_SIZE * 0.42, by = y + hexH * 0.3;
+      ctx.globalAlpha = 0.92;
+      ctx.drawImage(tex.img, 0, 0, sx, sy, bx - dw / 2, by - dh, dw, dh);
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(bx, by + 2, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = ELEM_COLOR[t.elem] || '#ccc';
+      ctx.fill();
+      worldDrawn.add(t);
     }
     // Tile tokens (dice left on hexes by effects), bottom-right of the hex.
+    const tokensBefore = new Map();   // "q,r" → tokens of that hex earlier in the list (was a filter per token: O(n²) a frame)
     for (const t of (state.tileTokens || [])) {
+      const hk = `${t.q},${t.r}`, i = tokensBefore.get(hk) || 0;
+      tokensBefore.set(hk, i + 1);
+      if (worldDrawn.has(t) || tokenDrawn.has(t)) continue;   // the die only while its building sprite is not loaded
       const { x, y } = tilePx(t.q, t.r);
-      const i = (state.tileTokens || []).filter(o => o.q === t.q && o.r === t.r).indexOf(t);
-      const tx = x + HEX_SIZE * 0.45 - i * 11, ty = y + HEX_SIZE * H_SQUASH * 0.55;
+      // 2026-11-17 (Fossilization request): a bigger die with the element's letter on top so an Earth / Vitality
+      // bonus (filled) or shield (hollow, 🛡 corner) token reads at a glance next to the unit standing on it.
+      const tx = x + HEX_SIZE * 0.45 - i * 15, ty = y + HEX_SIZE * H_SQUASH * 0.55;
       if (!inView(tx, ty)) continue;
       ctx.beginPath();
-      ctx.rect(tx - 5, ty - 5, 10, 10);
-      ctx.fillStyle = t.kind === 'shield' ? '#0b0d12' : (ELEM_COLOR[t.elem] || '#ccc');
+      ctx.rect(tx - 7, ty - 7, 14, 14);
+      const hollow = t.kind === 'shield' || t.kind === 'defence';
+      ctx.fillStyle = hollow ? '#0b0d12' : (ELEM_COLOR[t.elem] || '#ccc');
       ctx.fill();
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 2;
       ctx.strokeStyle = ELEM_COLOR[t.elem] || '#ccc';
       ctx.stroke();
-      ctx.fillStyle = t.kind === 'shield' ? (ELEM_COLOR[t.elem] || '#ccc') : '#0b0d12';
-      ctx.font = 'bold 8px ui-monospace, Consolas, monospace';
+      ctx.fillStyle = hollow ? (ELEM_COLOR[t.elem] || '#ccc') : '#0b0d12';
+      ctx.font = 'bold 10px ui-monospace, Consolas, monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(String(t.value), tx, ty + 3);
+      ctx.fillText(t.kind === 'defence' ? String(t.value / 10) : String(t.value), tx, ty + 4);   // defence: HP (2026-12-06)
+      if (!t.world) {
+        const letter = ELEM_LETTER[t.elem] || '?';
+        ctx.font = 'bold 8px ui-sans-serif, system-ui, sans-serif';
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        const lbl = t.kind === 'shield' ? `${letter}🛡` : t.kind === 'defence' ? '🛡HP' : `${letter}+`;
+        ctx.strokeText(lbl, tx, ty - 9);
+        ctx.fillStyle = ELEM_COLOR[t.elem] || '#ccc';
+        ctx.fillText(lbl, tx, ty - 9);
+      }
       // World-generated features (Shrine, Grove, Crystal …) carry their name over the die so the land reads at a glance.
       if (t.world && t.item) {
         ctx.font = '7px ui-sans-serif, system-ui, sans-serif';
@@ -583,14 +1053,20 @@ export function createRenderer(canvas, state) {
       }
     }
 
-    // Obstacles (Creation): a wall glyph with its hit points, centre of the hex.
-    for (const o of (state.obstacles || [])) {
+    // Obstacles (Creation, building walls): a WBC3 wall tower (the 🧱 glyph until its sprite is in) with its hit points.
+    // Neighbouring obstacles join into one wall (horizontal / staircase pieces, joints where a run ends or turns).
+    const obsList = (state.obstacles || []).filter(o => Number.isInteger(o.q) && Number.isInteger(o.r));
+    const obsAt = new Map(obsList.map(o => [`${o.q},${o.r}`, o]));
+    const obsSprites = obsList.length && featureImage(wallLookAt(state.map.seed, obsList[0].q, obsList[0].r).sprites.joint)?.ready;
+    if (obsSprites) for (const p of joinedWalls(state.map.seed, obsAt)) {
+      const px = p.kind === 'horizontal' ? (p.x0 + p.x1) / 2 : p.x, py = p.kind === 'vertical' ? (p.y0 + p.y1) / 2 : p.y;
+      if (inView(px, py)) drawWallPiece(ctx, p, state.map.seed, HEX_SIZE * H_SQUASH * 2);
+    }
+    for (const o of obsList) {
       const { x, y } = tilePx(o.q, o.r);
       if (!inView(x, y)) continue;
-      ctx.font = `${Math.round(HEX_SIZE * 0.9)}px sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#c9a56a';
-      ctx.fillText('🧱', x, y + HEX_SIZE * 0.3);
+      if (!obsSprites) { ctx.font = `${Math.round(HEX_SIZE * 0.9)}px sans-serif`; ctx.fillStyle = '#c9a56a'; ctx.fillText('🧱', x, y + HEX_SIZE * 0.3); }
       ctx.font = 'bold 8px ui-monospace, Consolas, monospace';
       ctx.fillStyle = '#ffe6b0';
       ctx.fillText(`${o.hp}`, x + HEX_SIZE * 0.4, y - HEX_SIZE * 0.35);
@@ -604,7 +1080,12 @@ export function createRenderer(canvas, state) {
       ctx.textAlign = 'center';
       ctx.globalAlpha = t.mine ? 0.95 : 0.8;
       ctx.fillStyle = t.mine ? '#9fd38a' : '#e3a04a';
-      ctx.fillText('🪤', tx, ty + 4);
+      // phase D: a village's ward (blue ring), one my trap seeker found (orange ring), a wizard laying one (✨)
+      if (t.village === 'laying') ctx.fillText('✨', tx, ty + 4);
+      else {
+        if (t.village === 'village' || t.village === 'found') { ctx.strokeStyle = t.village === 'village' ? '#7fb3ff' : '#ff9a3c'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(tx, ty, 7, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.fillText('🪤', tx, ty + 4);
+      }
       ctx.globalAlpha = 1;
     }
 
@@ -638,6 +1119,8 @@ export function createRenderer(canvas, state) {
       ? (Array.isArray(state.ui.pathPlan) && state.ui.pathPlan.length ? state.ui.pathPlan : [state.ui.destinationTile]) : [];
     const threats = threatenedBy(state.entities, selfEnt, mySide, journey);
     if (typeof window !== "undefined") window.__chaosThreats = { journey, threats: [...threats] };   // test hook
+    const balloons = [];   // speech balloons, drawn after every unit (drawSpeechBalloons)
+    const tradeLabels = [];   // Phase C trade marks, drawn after every unit (drawTradeMarks)
     for (const e of drawOrder) {
       const dead = e.life <= 0;
       // Fog of war: enemies the team can't currently see simply don't paint.
@@ -651,7 +1134,8 @@ export function createRenderer(canvas, state) {
           && !inSight(e.tile_q, e.tile_r)) continue;
       const { x, y } = positions.get(e.peerId);
       if (e.isSelf) selfDrawnPx = { x, y };
-      const color = ALLIANCE_COLOR[e.alliance] || '#ccc';
+      // A village's people: its own colour — the ally green once it counts me an ally (≥ ally_all) or follows me.
+      const color = e.villageId ? ((e.follower && e.ownedByMe) || state.ui?.villageAllies?.has(e.villageId) ? ALLY_GREEN : villageColour(state.map.seed, e.villageId) || '#ccc') : ALLIANCE_COLOR[e.alliance] || '#ccc';
 
       // Sprite book-keeping: create the animator once resources resolve,
       // derive facing from the drawn-position delta, flag walking while the
@@ -660,7 +1144,8 @@ export function createRenderer(canvas, state) {
       if (!a) { a = { anim: null, sourceId: null, lastX: x, lastY: y, dir: 4, wasDead: dead }; anims.set(e.peerId, a); }
       if (!a.anim || a.sourceId !== e.sourceId || a.team !== color) {
         const res = resourcesFor(e.sourceId);
-        if (res) { a.anim = createUnitAnim(res, { team: color }); a.sourceId = e.sourceId; a.team = color; }
+        // dragons (a village's npc_<race>_dragon, the wild mon_dragon) twice as big as other units (user 2026-11-28)
+        if (res) { a.anim = createUnitAnim(res, { team: color, size: DRAGON_RE.test(String(e.sourceId || '')) || /^wbc3:Dragons\//.test(String(e.sourceId || '')) ? 2 : 1 }); a.sourceId = e.sourceId; a.team = color; }   // + a picked WBC3 dragon look (2026-12-01)
       }
       const mv = moves.get(e.peerId);
       const moving = !!mv && (now - mv.startAt) < MOVE_DURATION_MS && (mv.fromPx.x !== tilePx(mv.toQ, mv.toR).x || mv.fromPx.y !== tilePx(mv.toQ, mv.toR).y);
@@ -682,10 +1167,13 @@ export function createRenderer(canvas, state) {
       ctx.stroke();
       ctx.globalAlpha = 1;
 
-      const drewSprite = a.anim ? a.anim.draw(ctx, x, y + 6, now, e.gone ? 0.35 : dead ? 0.75 : 1) : false;
+      // Invisibility: I and my allies still see the hidden unit, faded (enemies never get it — main.js hiddenFromMe).
+      // A hero shadow (rule_hero_shadow) is drawn dimmed too.
+      const drewSprite = a.anim ? a.anim.draw(ctx, x, y + 6, now, e.gone ? 0.35 : dead ? 0.75 : e.invisible ? 0.45 : e.shadow ? 0.5 : 1) : false;
       if (!drewSprite) {
         // Fallback disc marker while the sheet is loading / no resources.
         if (dead || e.gone) ctx.globalAlpha = 0.35;
+        else if (e.invisible || e.shadow) ctx.globalAlpha = 0.45;
         ctx.beginPath();
         ctx.arc(x, y - 6, 16, 0, Math.PI * 2);
         ctx.fillStyle = color;
@@ -735,13 +1223,36 @@ export function createRenderer(canvas, state) {
       }
 
       // Label (outlined so it reads over textured tiles).
-      const label = isMobileUI && dead ? `☠ ${e.name}` : e.gone ? `⌛ ${e.name}` : e.name;
+      // Unattended characters (rule_unattended_character): "follow <leader>" / "unattended"; a master gets a ⚑ flag.
+      const label = isMobileUI && dead ? `☠ ${e.name}` : e.gone ? `⌛ ${e.name}` : e.shadow ? `${e.name} · ${e.followName ? `follow ${e.followName}` : 'unattended'}`
+        : e.leader > 0 && !dead ? `⚑ ${e.name}` : e.aiRole === 'builder' && !dead ? `🔨 ${e.name}` : e.name;
       ctx.font = '11px ui-sans-serif, system-ui';
       ctx.textAlign = 'center';
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineJoin = 'round';
       ctx.strokeText(label, x, top - 6);
-      ctx.fillStyle = dead || e.gone ? '#9aa0a8' : '#e8ecf1';
+      ctx.fillStyle = dead || e.gone ? '#9aa0a8' : e.leader > 0 ? '#ffd166' : e.shadow ? '#c9a0ff' : '#e8ecf1';
       ctx.fillText(label, x, top - 6);
+      // Dimension Out (rule_dimension_out): a violet "⇱ N" countdown chip under the name, for everyone.
+      if (e.dimOutLeft != null && !dead && !e.gone) {
+        const txt = `⇱ ${e.dimOutLeft}`;
+        ctx.save();
+        ctx.font = 'bold 11px ui-sans-serif, system-ui';
+        const w = ctx.measureText(txt).width + 10, cy = top - 22;
+        ctx.fillStyle = 'rgba(70, 30, 120, 0.85)'; ctx.strokeStyle = '#c9a0ff'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - w / 2, cy - 8, w, 15, 7) : ctx.rect(x - w / 2, cy - 8, w, 15); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#f1e6ff'; ctx.textAlign = 'center'; ctx.fillText(txt, x, cy + 3);
+        ctx.restore();
+      }
+      // The leader flag: a small pennant over a master's head (gold), so the group's leader reads at a glance.
+      if (e.leader > 0 && !dead && !e.gone) {
+        const fx = x + 14, fy = top - 30;
+        ctx.save();
+        ctx.strokeStyle = '#2b2410'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx, fy + 14); ctx.stroke();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx + 10, fy + 3.5); ctx.lineTo(fx, fy + 7); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
 
       // Queued-action chip over the player's head during planning. Once
       // committed, keep the letter as-is until the next round — only the
@@ -777,9 +1288,95 @@ export function createRenderer(canvas, state) {
         ctx.fillStyle = e.locked ? '#ffb66e' : '#a08eff';
         ctx.fillText(`[${e.queuedCode}]`, x, top - 18);
       }
+      // AI skirmish speech balloon (the `say` of the unit's reveal): above the head and the reveal chip, fading
+      // out over its last fifth.
+      const sp = e.speech;
+      const st = sp ? (now - sp.startAt) / sp.duration : 1;
+      if (sp && st >= 0 && st < 1 && !dead) balloons.push({ text: sp.text, name: String(e.name || '').replace(/^(Builder|Rival|Ally) — /, ''), startAt: sp.startAt,
+        x, yTip: Math.min(top - 26, y - 54), alpha: st < 0.85 ? 1 : 1 - (st - 0.85) / 0.15, foe: sideOf(e.alliance) !== mySide });
+      const tm = e.tradeMark, tt = tm ? (now - tm.startAt) / tm.duration : 1;
+      if (tm && tt >= 0 && tt < 1 && !dead) tradeLabels.push({ text: tm.text, kind: tm.kind, x, y: Math.min(top - 30, y - 58) - 16 * tt, alpha: tt < 0.7 ? 1 : 1 - (tt - 0.7) / 0.3 });
 
       ctx.restore();
     }
+
+    // Siege ammunition in flight (2026-11-25, js/siege.js): the engine's snapshot shots, `action` = the engine's next
+    // action; the flight of the action after launch eases in over SHOT_MS from the moment that counter was seen.
+    for (const e of state.entities) {
+      if (!e.siegeShots?.length) continue;
+      const seenKey = `${e.peerId}@${e.siegeAction}`;
+      if (!shotSeen.has(seenKey)) { if (shotSeen.size > 200) shotSeen.clear(); shotSeen.set(seenKey, now); }
+      const ease = Math.min(1, (now - shotSeen.get(seenKey)) / SHOT_MS);
+      for (const s of e.siegeShots) {
+        const p = shotPosAt(s, Math.max(0, e.siegeAction - s.at - 1 + ease));
+        if (!p) continue;
+        const c = tilePx(p.q, p.r), lift = 26 * p.arc;
+        ctx.save();
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.beginPath(); ctx.ellipse(c.x, c.y, 5, 2.5, 0, 0, Math.PI * 2); ctx.fill();
+        if (s.kind === 'ballista') {
+          const f = tilePx(s.from.q, s.from.r), a = Math.atan2(c.y - f.y, c.x - f.x);
+          ctx.strokeStyle = '#5a3a1a'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(c.x - 9 * Math.cos(a), c.y - 8 - 9 * Math.sin(a)); ctx.lineTo(c.x + 9 * Math.cos(a), c.y - 8 + 9 * Math.sin(a)); ctx.stroke();
+        } else {
+          ctx.fillStyle = '#8a8478'; ctx.strokeStyle = '#2b2924'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(c.x, c.y - 8 - lift, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+    // Tower stones (2026-12-09, user: "I never saw the tower … shooting ammo … that will move hex by hex"): the stone
+    // the resolver lands this action, shown leaving the tower top and hopping hex by hex to its target; a burst on the
+    // target hex (red: it hurt, grey: absorbed / no harm). UI only (peer.mjs towerShotUI).
+    if (state.ui.towerShots?.length) {
+      state.ui.towerShots = state.ui.towerShots.filter(s => now - s.startAt < s.n * TOWER_HOP_MS + TOWER_BURST_MS);
+      for (const s of state.ui.towerShots) {
+        const path = s.path, t = now - s.startAt, fly = s.n * TOWER_HOP_MS;
+        if (t < 0) continue;
+        ctx.save();
+        if (t < fly) {
+          const i = Math.min(s.n - 1, Math.floor(t / TOWER_HOP_MS)), f = (t - i * TOWER_HOP_MS) / TOWER_HOP_MS;
+          const a = tilePx(path[i].q, path[i].r), b = tilePx(path[i + 1].q, path[i + 1].r);
+          const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f;
+          const lift = 34 * (1 - (i + f) / s.n) + 12 * Math.sin(Math.PI * f);   // from the tower top down, one hop per hex
+          ctx.fillStyle = 'rgba(0,0,0,0.3)';
+          ctx.beginPath(); ctx.ellipse(x, y, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#9a9286'; ctx.strokeStyle = '#2b2924'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(x, y - 8 - lift, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        } else {
+          const k = (t - fly) / TOWER_BURST_MS, c = tilePx(s.to.q, s.to.r);
+          ctx.globalAlpha = 1 - k;
+          ctx.strokeStyle = s.hit ? '#ff5a4a' : '#c8c2b6'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.ellipse(c.x, c.y - 4, 6 + 16 * k, 3 + 8 * k, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#8a8478';
+          for (let j = 0; j < 5; j++) { const an = j * 1.2566 + 0.3; ctx.beginPath(); ctx.arc(c.x + Math.cos(an) * 14 * k, c.y - 6 - Math.sin(an) * 10 * k + 10 * k * k, 2.2, 0, Math.PI * 2); ctx.fill(); }
+        }
+        ctx.restore();
+      }
+    }
+    // Native-size buildings stand in front of the units behind them: a unit whose foot is above a building's base line
+    // and inside its picture is drawn over again by the building, at 40 % so the unit shows through (nobody stands on
+    // a footprint, so a unit overlapping the picture is either in front of the building or behind it). 2026-12-09: at
+    // 80 % a village's Dragon (it coils just north of a big building) was invisible — "I did not see the Dragon of Gallbog".
+    for (const nd of nativeDrawn) {
+      const behind = drawOrder.some(e => { const p = positions.get(e.peerId); return p && p.y < nd.base && p.x > nd.x && p.x < nd.x + nd.dw && p.y > nd.y; });
+      if (!behind) continue;
+      ctx.globalAlpha = nd.ruined ? 0.24 : 0.4;
+      ctx.drawImage(nd.src, 0, 0, nd.sx, nd.sy, nd.x, nd.y, nd.dw, nd.dh);
+      ctx.globalAlpha = 1;
+    }
+    // Burning buildings and towers (2026-12-08): their flames and smoke over everything around them.
+    if (burning.length || damage?.size) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      for (const b of burning) if (inView(b.x + b.w / 2, b.y + b.h / 2, b.w)) drawBurning(ctx, b.key, b.d, b.ruined, b.x, b.y, b.w, b.h, now, b.spots, b.body);
+      for (const [k, d] of damage || []) {
+        if (!k.startsWith('twr:')) continue;
+        const [q, r] = k.slice(4).split(',').map(Number), P = hexToPixel(q, r);
+        if (inView(P.x, P.y)) drawBurning(ctx, k, d, false, P.x - HEX_SIZE * 0.7, P.y - hexH * 1.6, HEX_SIZE * 1.4, hexH * 1.5, now);
+      }
+    }
+    if (balloons.length) drawSpeechBalloons(ctx, balloons);
+    if (tradeLabels.length) drawTradeMarks(ctx, tradeLabels);
 
     // Threat areas my journey walks into: a ring of tiny red arrows on the hexes
     // THREAT_RADIUS away from each such enemy, pointing out — "step inside and
@@ -891,7 +1488,7 @@ export function createRenderer(canvas, state) {
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0,0,0,0.75)';
         ctx.fillStyle = '#ff8888';
-        const text = `-${f.amount}❤`;
+        const text = `-${f.amount}❤${f.vs ? `  (${f.vs})` : ''}`;   // "-1❤  (B > A)": the actions behind an action hit, two spaces before the bracket (user 2026-12-07)
         ctx.strokeText(text, x, y);
         ctx.fillText(text, x, y);
         ctx.restore();
@@ -915,7 +1512,7 @@ export function createRenderer(canvas, state) {
         liveWriteIdx++;
         if (t < 0) continue;   // scheduled for later (normal action after a Haste bonus round)
         const spec = f.effect ? { glyph: f.glyph || '✺', color: '#e6a4ff' }
-          : f.skill ? (SKILL_ICON[f.skill] || SKILL_ICON.default) : (ACTION_ICON[f.action] || ACTION_ICON.EP);
+          : f.skill ? skillIcon(f.skill) : (ACTION_ICON[f.action] || ACTION_ICON.EP);
         const k = ease(t);
         const from = tilePx(f.fromQ, f.fromR);
         const to   = tilePx(f.toQ, f.toR);
@@ -961,6 +1558,88 @@ export function createRenderer(canvas, state) {
       }
       icons.length = liveWriteIdx;
     }
+
+    // Completed casts (user 2026-11-28): the effect's WBC3 strip, once through, over the target hex — fitted into a
+    // ~2.4-hex box standing on the hex (a lightning pillar comes down onto it, a burst sits on it), additive when the
+    // mapping says so. Fed by main.js from the action's cast outcome; ✺ ring while the strip is still loading.
+    const bursts = state.ui.castBursts || [];
+    if (bursts.length) {
+      let live = 0;
+      for (let i = 0; i < bursts.length; i++) {
+        const f = bursts[i];
+        const t = (now - f.startAt) / f.duration;
+        if (t >= 1) continue;
+        if (live !== i) bursts[live] = f;
+        live++;
+        if (t < 0) continue;
+        const p = tilePx(f.q, f.r);
+        if (!inView(p.x, p.y)) continue;
+        const spr = resourcesFor(f.effect_id)?.sprites?.effect;
+        const strip = effectStrip(spr?.path);
+        ctx.save();
+        ctx.globalAlpha = t > 0.85 ? Math.max(0, (1 - t) / 0.15) : 1;
+        if (strip) {
+          const cw = strip.img.width / strip.cols, ch = strip.img.height;
+          const box = HEX_SIZE * (f.small ? 1.8 : 2.4), k = box / Math.max(cw, ch);   // the affected hexes' ones smaller
+          const w = cw * k, h = ch * k;
+          const fi = Math.min(strip.cols - 1, Math.floor(t * strip.cols));
+          if (spr.blend === 'additive') ctx.globalCompositeOperation = 'lighter';
+          ctx.drawImage(strip.img, fi * cw, 0, cw, ch, p.x - w / 2, p.y + HEX_SIZE * 0.35 - h, w, h);
+        } else {
+          ctx.strokeStyle = '#ffd27a';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y, HEX_SIZE * (0.3 + t), HEX_SIZE * (0.3 + t) * 0.6, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      bursts.length = live;
+    }
+
+    // Effect result toasts (user request 2026-11-17): "<effect> success" (green) / "<effect> failed" (red) over
+    // the unit an enemy penalty landed on / missed — the effect's WBC3 strip (or a ✔ / ✖ glyph) above the text,
+    // rising slowly and fading out. Fed by main.js onEffectResults from the peer's `effect_result` message.
+    const toasts = state.ui.effectToasts || [];
+    if (toasts.length) {
+      let live = 0;
+      for (let i = 0; i < toasts.length; i++) {
+        const f = toasts[i];
+        const t = (now - f.startAt) / f.duration;
+        if (t >= 1) continue;
+        if (live !== i) toasts[live] = f;
+        live++;
+        if (t < 0) continue;
+        const p = tilePx(f.q, f.r);
+        if (!inView(p.x, p.y)) continue;
+        const x = p.x, y = p.y - HEX_SIZE * 0.9 - 26 * t - (f.dy || 0);
+        const alpha = t < 0.1 ? t / 0.1 : t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+        const col = f.ok ? '#7dff9a' : '#ff6b6b';
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha);
+        const strip = effectStrip(resourcesFor(f.effect_id)?.sprites?.effect?.path);
+        if (strip) drawEffectFrame(ctx, strip, Math.min(1, t * 1.6), x, y - 18, 34);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 13px "Segoe UI Emoji", "Apple Color Emoji", ui-sans-serif, system-ui';
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        if (!strip) { const g = f.glyph || (f.ok ? '✔' : '✖'); ctx.strokeText(g, x, y - 16); ctx.fillStyle = col; ctx.fillText(g, x, y - 16); }
+        ctx.font = 'bold 12px ui-sans-serif, system-ui, sans-serif';
+        ctx.strokeText(f.text, x, y);
+        ctx.fillStyle = col;
+        ctx.fillText(f.text, x, y);
+        if (f.why) {
+          ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+          ctx.lineWidth = 3;
+          ctx.strokeText(f.why, x, y + 12);
+          ctx.fillStyle = f.ok ? '#d0ffd8' : '#ffd0d0';
+          ctx.fillText(f.why, x, y + 12);
+        }
+        ctx.restore();
+      }
+      toasts.length = live;
+    }
   }
 
   window.addEventListener('resize', () => { layout(); render(); });
@@ -970,5 +1649,5 @@ export function createRenderer(canvas, state) {
   // loop if any entity is mid-slide.
   const renderPublic = () => { render(); scheduleIfAnimating(); };
 
-  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, wasDrag, recentre, isPanned: () => cam.manual, trigger };
+  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, wasDrag, recentre, centreOn, isPanned: () => cam.manual, trigger };
 }

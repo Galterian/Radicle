@@ -40,6 +40,7 @@
       <div class="mode-panel" data-for="host">
         <label>Dimension name<input type="text" id="host-name" value="Ashfall-Micro" maxlength="40"></label>
         <label>Direct-link address<select id="host-ip"></select></label>
+        <label class="inline"><input type="checkbox" id="host-ai" checked> AI skirmish — a rival team, NPC builders, and every bot played by the local llama-server (speech balloons)</label>
         <div id="host-ip-hint" class="hint">Players everywhere reach each other over the public Nostr bus — no port forwarding, no host. This address is only used for an optional faster direct link to players on the same network.</div>
       </div>
 
@@ -75,7 +76,6 @@
 
       <!-- Profile panel (user ruling 2026-11-13) — filled by js/profile-ui.js. -->
       <fieldset id="profile-panel" class="profile-panel">
-        <legend>Your profile</legend>
         <div class="pp-body">loading your profile…</div>
       </fieldset>
 
@@ -102,7 +102,11 @@
       <span class="pill phase" id="phase">booting…</span>
       <span class="pill timer" id="timer">—</span>
       <span class="pill" id="heartbeat">tier: far</span>
+      <span class="pill telem" id="telem" role="button" tabindex="0" title="memory · hexes held · map share">RAM — · ⬡ —</span>
       <span class="pill" id="door">door: —</span>
+      <span class="pill village" id="village-pill" role="button" tabindex="0" hidden title="The nearest village — click: walk towards it">🏘 —</span>
+      <span id="guide-pills"></span>
+      <span class="pill raid" id="raid-pill" hidden title="The raid you joined or are asked to join">⚔ —</span>
     </div>
   </header>
 
@@ -147,6 +151,7 @@
           <div class="slot empty" data-slot="EMPTY"><div class="k">8</div><div class="card"><div class="nm">Empty</div><div class="ds"></div><div class="cd">EP · EM if tile</div></div></div>
         </div>
         <div id="deck-stack">
+          <button id="dimout-btn" class="dimout-btn" type="button" title="Dimension Out — leave this dimension cleanly: 10 rounds of channelling (moving, attacking or casting interrupts it; you can still be hit). Click again to cancel.">⇱ Dimension Out</button>
           <aside id="combo-marker" title="combo (hotkey C) — arm, play the slots in order; a wrong card resets; completing all 3 slots deals 1 damage to one adjacent enemy" hidden>
             <div class="cm-name"><span id="cm-key">C</span> <span id="cm-label">—</span></div>
             <div class="cm-slots">
