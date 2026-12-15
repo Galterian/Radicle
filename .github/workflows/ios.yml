@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 60
     steps:
       # only what the bundle is built from (the sprite tree is fetched by the app from the OCI pack, not shipped)
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -42,7 +42,7 @@ jobs:
           git -C "$RUNNER_TEMP/chaosd6-gamemodels" branch -f main HEAD 2>/dev/null || true
           git -C "$RUNNER_TEMP/chaosd6-gamemodels" log -1 --format='GameModels main %h %s'
           echo "CHAOSD6_GAMEMODELS_DIR=$RUNNER_TEMP/chaosd6-gamemodels" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - name: The node bundle under --jitless (as on iOS)
         run: |
@@ -59,7 +59,7 @@ jobs:
         run: '[ -d dist/ios/chaosD6-simulator.app ] && node _tools/ios/package-ios.mjs --from-app dist/ios/chaosD6-simulator.app || true'
       - name: Artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: chaosD6-ios-${{ github.run_number }}
           path: |
