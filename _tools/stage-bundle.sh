@@ -20,6 +20,13 @@ if ! cmp -s game/package.json "$DEST/package.json" || [ ! -d "$DEST/node_modules
   (cd "$DEST" && npm install --omit=dev --omit=optional --package-lock=false --userconfig /dev/null \
       --registry https://registry.npmjs.org/ --no-bin-links --no-audit --no-fund --loglevel=error)
 fi
+# the stage script imports game modules itself (gamemodels.mjs → agenda.mjs → json-logic-js): a fresh checkout (the
+# GitHub runner) has no game/node_modules — install it the same way (no lock written, nothing saved)
+if [ ! -d game/node_modules/json-logic-js ]; then
+  echo "[stage] npm install in game/ (a fresh checkout)"
+  (cd game && npm install --omit=dev --omit=optional --package-lock=false --no-save --userconfig /dev/null \
+      --registry https://registry.npmjs.org/ --no-bin-links --no-audit --no-fund --loglevel=error)
+fi
 rm -rf "$DEST/node_modules/.bin" "$DEST/logs"   # symlinks (Windows reads none over the WSL share; nothing runs them) / a test run's logs
 node game/tools/stage-mobile-bundle.mjs --dest "$DEST"
 [ "$PLATFORM" = ios ] && node _tools/ios/patch-jitless.mjs "$DEST"
