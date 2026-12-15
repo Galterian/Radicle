@@ -2649,6 +2649,11 @@ const LATE_SELF_FALLBACK = ENV.LATE_SELF_FALLBACK !== '0';   // doReveal: a unit
 // that anyone resolved without me: no jump; each planning window is cut by up to GLIDE_TRIM_MS (floor 1.5 s for a
 // player, 0.8 s for an NPC) until I am level. A strong member ahead, or a bigger lead, still jumps. 0 = off (A/B).
 const CATCHUP_GLIDE = Math.max(0, Number(ENV.CATCHUP_GLIDE ?? 3));
+const HUMAN_PULL = ENV.HUMAN_PULL !== '0';   // enterPhase: the human hero pulls in to the cohort's deadline sooner (2026-12-15)
+// …and a strong member ahead jumps me only as far as that member (2026-12-15, Crowd-1215: one strong member 1 ahead let
+// the phone hero jump +2 to a desktop's villager 9 hexes off, 5 times — the hero then ran ahead of its own cohort, which
+// caught up +1 to it); the far lead beyond is glided. 0 = off (A/B).
+const GLIDE_TO_REGION = ENV.GLIDE_TO_REGION !== '0';
 const GLIDE_TRIM_MS = 1000;
 let glides = 0;
 const WORLD_CARRY = 6;
@@ -4211,9 +4216,14 @@ function enterPhase(name) {
     // they closed the action and our reveal would land "late" everywhere, action after action, while
     // our own resolver applied it. Pull in to the cohort's (latest) deadline, keeping the 2 s floor.
     const cohortEnd = cohortDeadline(clockPeers().filter(p => p.peer_id !== PEER_ID_STRING), hg.action);
-    if (cohortEnd !== null && roundDeadline > cohortEnd + 1000) {
+    // The human hero (2026-12-15, Crowd-1215 phone + 16 desktop heroes: 38 of 82 handshakes > 2 s, each pushed the hero's
+    // deadline past the cohort's by the 2 s floor, the drift summed to whole actions → +2 catch-ups, 17 actions lost in
+    // 5.5 min; user 2026-12-02 "take the time a longer phase needed from the planning"): pulled in from 250 ms behind, to
+    // a 1.5 s floor (the glide's human floor). HUMAN_PULL=0: as before.
+    const humanPull = HUMAN_PULL && IS_HUMAN && !IS_COMPANION;
+    if (cohortEnd !== null && roundDeadline > cohortEnd + (humanPull ? 250 : 1000)) {
       const was = roundDeadline;
-      roundDeadline = Math.max(cohortEnd, Date.now() + 2000);
+      roundDeadline = Math.max(cohortEnd, Date.now() + (humanPull ? 1500 : 2000));
       if (was - roundDeadline > 250) console.log(`[${PEER_LABEL}] phase offset: planning deadline for T${hg.turn}.R${hg.round + 1} pulled in ${was - roundDeadline}ms to the cohort's`);
     }
     // Behind the cohort (Swarm-2223, 4 s, 22 peers: joiner M-Foe9's reveal landed one action late at every peer for
@@ -4699,10 +4709,19 @@ function battleWaitVerdicts() {
     if (relayWait.a !== hg.action) { relayWait.a = hg.action; relayWait.t0 = Date.now(); }
     relayWait.ids = missing;
     const late = Date.now() - phaseEndsAt;
-    if (!battleRelay.up && late < SEAL_WAIT_MS) return true;
-    if (late >= ASK_GRACE_MS && (sealAskA !== hg.action || Date.now() - sealAskAt >= 1000)) { sealAskA = hg.action; sealAskAt = Date.now(); battleRelay.ask(hg.action, missing); relayAskLog(missing); }
-    if (late < SEAL_WAIT_MS) return true;
-    if (sealMissed !== hg.action) { sealMissed = hg.action; relayStat.misses++; console.warn(`[${PEER_LABEL}] battle relay: no verdict for ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) after ${late} ms — those from gossip`); }
+    // blind (2026-12-15, Crowd-1215): my socket cannot reach the relay (battle-relay.mjs unreachable) — no verdict can
+    // come, so no SEAL_WAIT_MS: those units from gossip now, as after the wait (no state hash for it: relay abstain)
+    const blind = !battleRelay.up && battleRelay.unreachable;
+    if (!blind) {
+      if (!battleRelay.up && late < SEAL_WAIT_MS) return true;
+      if (late >= ASK_GRACE_MS && (sealAskA !== hg.action || Date.now() - sealAskAt >= 1000)) { sealAskA = hg.action; sealAskAt = Date.now(); battleRelay.ask(hg.action, missing); relayAskLog(missing); }
+      if (late < SEAL_WAIT_MS) return true;
+    }
+    if (sealMissed !== hg.action) {
+      sealMissed = hg.action; relayStat.misses++;
+      if (blind) { relayStat.blind = (relayStat.blind || 0) + 1; if (relayStat.blind <= 3 || relayStat.blind % 50 === 0) console.warn(`[${PEER_LABEL}] battle relay unreachable from here: ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) from gossip without waiting (#${relayStat.blind})`); }
+      else console.warn(`[${PEER_LABEL}] battle relay: no verdict for ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) after ${late} ms — those from gossip`);
+    }
   }
   if (!sealUsed) relayStat.used++;
   if (!sealUsed && relayWait.a === hg.action && Date.now() - relayWait.t0 > 1000 && ++relayWait.logs <= 8) relayAskLog(relayWait.ids, 'waited ' + (Date.now() - relayWait.t0) + ' ms, last missing');
@@ -15863,11 +15882,14 @@ function catchUpClock() {
     }
   }
   if (!ref) return false;
-  const skipped = ref.action - hg.action;
+  let skipped = ref.action - hg.action;
   // CATCHUP_GLIDE: a small lead held by far units only — enterPhase shortens my windows instead of a jump.
   if (!CLOCK_SCHEDULE && CATCHUP_GLIDE && skipped >= 2 && skipped <= CATCHUP_GLIDE) {
     const strong = new Set(expectedMembers());
-    if (!livePeers().some(p => p.peer_id !== PEER_ID_STRING && strong.has(p.peer_id) && typeof p.action === 'number' && p.action > hg.action)) return false;
+    let top = null;
+    for (const p of livePeers()) if (p.peer_id !== PEER_ID_STRING && strong.has(p.peer_id) && typeof p.action === 'number' && p.action > hg.action && (!top || p.action > top.action)) top = p;
+    if (!top) return false;
+    if (GLIDE_TO_REGION && top.action < ref.action) { ref = top; skipped = ref.action - hg.action; }   // the 1-behind rules below apply again
   }
   // Ratchet guard: if we're only one action behind and already mid-handshake
   // (reveal or resolution) for our current action, DON'T jump. The handshake

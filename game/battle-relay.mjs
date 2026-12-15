@@ -13,6 +13,10 @@
 //         ← ["CHAOS_V", dim, a, actor, "in"|"late", env|null]
 const IDLE_MS = 30_000;
 const KEEP_ACTIONS = 16;
+// `unreachable` (2026-12-15, Crowd-1215: 16 desktop heroes whose network refused the OCI relay waited SEAL_WAIT_MS 4 s
+// on every battle action for verdicts that could never come — 80 catch-ups each, the phone waited for them in turn):
+// wanted for this long without the relay's CHAOS_SEQ_OK = no verdict will reach me; peer.mjs then resolves from gossip
+const UNREACHABLE_MS = Math.max(500, Number(globalThis.process?.env?.BATTLE_RELAY_UNREACHABLE_MS || 3000));
 // Node < 22 (the phone's nodejs-mobile, a worker isolate there) has no global WebSocket — the `ws` package then, as
 // mobile-entry.mjs does for the main thread
 let WSImpl = globalThis.WebSocket;
@@ -20,6 +24,7 @@ if (typeof WSImpl !== 'function') { try { WSImpl = (await import('ws')).default;
 
 export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log = console.log, warn = console.warn }) {
   let ws = null, ok = false, wantUntil = 0, nextTry = 0, backoff = 2000, opens = 0, lateMs = 3000;   // lateMs: the relay's LATE_MS (CHAOS_SEQ_OK)
+  let downSince = 0;   // wanted and not up since (0 = up, or not wanted)
   const verdicts = new Map();   // action → Map(actor → { v, env })
   const stats = { sent: 0, in: 0, late: 0, asks: 0, drops: 0 };
   const WS = WSImpl;
@@ -31,7 +36,7 @@ export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log =
     me.onmessage = (e) => {
       let m; try { m = JSON.parse(typeof e.data === 'string' ? e.data : e.data.toString()); } catch { return; }
       if (!Array.isArray(m) || m[1] !== dimId) return;
-      if (m[0] === 'CHAOS_SEQ_OK') { if (Number(m[2]) > 0) lateMs = Number(m[2]); if (!ok) { ok = true; opens++; backoff = 2000; log(`[${label}] battle relay up (${url}, late after ${m[2]} ms)`); } }
+      if (m[0] === 'CHAOS_SEQ_OK') { if (Number(m[2]) > 0) lateMs = Number(m[2]); if (!ok) { ok = true; downSince = 0; opens++; backoff = 2000; log(`[${label}] battle relay up (${url}, late after ${m[2]} ms)`); } }
       else if (m[0] === 'CHAOS_V' && Number.isInteger(m[2]) && typeof m[3] === 'string' && (m[4] === 'in' || m[4] === 'late')) {
         let vs = verdicts.get(m[2]);
         if (!vs) {
@@ -50,6 +55,7 @@ export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log =
     };
   }
   const tidy = setInterval(() => {
+    if (Date.now() > wantUntil) downSince = 0;
     if (ws && Date.now() > wantUntil) { const w = ws; ws = null; ok = false; try { w.close(); } catch {} log(`[${label}] battle relay released (no battle near)`); }
   }, 5000);
   tidy.unref?.();
@@ -58,7 +64,8 @@ export function createBattleRelay({ url, dimId, label = 'peer', onVerdict, log =
     get up() { return ok && !!ws && ws.readyState === 1; },
     get engaged() { return Date.now() <= wantUntil; },
     get lateMs() { return lateMs; },
-    engage() { wantUntil = Date.now() + IDLE_MS; if (!ws && Date.now() >= nextTry) connect(); },
+    get unreachable() { return !(ok && !!ws && ws.readyState === 1) && downSince > 0 && Date.now() - downSince >= UNREACHABLE_MS; },
+    engage() { wantUntil = Date.now() + IDLE_MS; if (!(ok && ws && ws.readyState === 1) && !downSince) downSince = Date.now(); if (!ws && Date.now() >= nextTry) connect(); },
     // kind 'c' commit (no env), 'r' reveal, 'f' fallback; a = actionKey(turn, round)
     send(kind, a, env) { const r = sendRaw(['CHAOS_SEQ', dimId, a, kind, env.actor_peer_id, ...(kind === 'c' ? [] : [env])]); if (r) stats.sent++; return r; },
     ask(a, ids) { stats.asks++; return sendRaw(['CHAOS_SEQ_ASK', dimId, a, ids.slice(0, 200)]); },
