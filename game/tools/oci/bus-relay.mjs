@@ -70,7 +70,8 @@ function onEvent(c, ev, raw) {
 // Battle sequencer (lag program P8, 2026-12-10; client: game/battle-relay.mjs). While a battle is on, the units near
 // it send their commits ('c'), reveals ('r') and fallbacks ('f') per action key `a`, and the relay gives every unit's
 // action ONE final VERDICT, broadcast to every subscriber of the dimension:
-//   in    its reveal arrived within LATE_MS of its commit (sent on at once, the reveal inside)
+//   in    its reveal arrived within LATE_MS of its commit (sent on at once, the reveal inside — to a subscriber whose
+//         CHAOS_SEQ_SUB said {lite: 1} only the reveal's { _hash, type }; an ask always gets the full verdict)
 //   late  it did not reveal within LATE_MS of its commit (the relay's timer — never a peer's ask: asks that closed
 //         committed units judged hundreds of units' own reveals late under load, swarm-12102223 / swarm-2238), or a
 //         follower past its own phase end asked about it and it has no commit here — its fallback rides along. Anything a unit sends for an action after its verdict is ignored.
@@ -81,13 +82,13 @@ const LATE_MS = Number(process.env.BUS_RELAY_LATE_MS || 3000);
 const SEQ_KEEP = 24;
 const MAX_ASK = 200;
 const seq = new Map();   // dim → { subs: Set(c), acts: Map(a → act), top, at }
-stats.v_in = 0; stats.v_late = 0; stats.seq_late = 0; stats.asks = 0;
+stats.v_in = 0; stats.v_late = 0; stats.seq_late = 0; stats.asks = 0; stats.v_lite = 0;
 function seqDim(dim) { let d = seq.get(dim); if (!d) { d = { subs: new Set(), acts: new Map(), top: -1, at: Date.now() }; seq.set(dim, d); } d.at = Date.now(); return d; }
 function seqAct(d, a) {
   let x = d.acts.get(a);
   if (x) return x;
   if (a <= d.top - SEQ_KEEP) return null;
-  x = { commits: new Map(), revs: new Map(), fbs: new Map(), verdicts: new Map(), timers: new Map(), first: 0 };
+  x = { commits: new Map(), revs: new Map(), rh: new Map(), fbs: new Map(), verdicts: new Map(), timers: new Map(), first: 0 };
   d.acts.set(a, x); d.top = Math.max(d.top, a);
   if (d.acts.size > SEQ_KEEP) for (const k of [...d.acts.keys()].sort((p, q) => p - q).slice(0, d.acts.size - SEQ_KEEP)) { for (const t of d.acts.get(k).timers.values()) clearTimeout(t); d.acts.delete(k); }
   return x;
@@ -96,10 +97,15 @@ function verdict(dim, d, a, x, id, v) {
   if (x.verdicts.has(id)) return;
   clearTimeout(x.timers.get(id)); x.timers.delete(id);
   const env = (v === 'in' ? x.revs.get(id) : x.fbs.get(id)) || 'null';
-  const raw = `["CHAOS_V",${JSON.stringify(dim)},${a},${JSON.stringify(id)},"${v}",${env}]`;
-  x.verdicts.set(id, raw);
+  const head = `["CHAOS_V",${JSON.stringify(dim)},${a},${JSON.stringify(id)},"${v}",`;
+  const raw = `${head}${env}]`;
+  x.verdicts.set(id, raw);   // what an ask gets back: always the full one
   stats[v === 'in' ? 'v_in' : 'v_late']++;
-  for (const o of d.subs) if (o.ws.readyState === 1) { try { o.ws.send(raw); } catch {} }
+  // lite (2026-12-16, Mix30-1215: ~35 subscribers × ~35 units a 3 KB reveal per action took this lane from 35 ms to 1-1.3 s):
+  // an `in` verdict to a lite subscriber carries only the judged reveal's hash; `late` keeps its fallback (libp2p only)
+  const h = v === 'in' ? x.rh.get(id) : null;
+  const lite = h ? `${head}{"_hash":${JSON.stringify(h)},"type":"evt_action_reveal"}]` : raw;
+  for (const o of d.subs) if (o.ws.readyState === 1) { const l = lite !== raw && o.seqLite?.has(dim); if (l) stats.v_lite++; try { o.ws.send(l ? lite : raw); } catch {} }
 }
 function onSeq(c, m) {
   const [, dim, a, kind, actor, env] = m;
@@ -117,13 +123,13 @@ function onSeq(c, m) {
   const raw = JSON.stringify(env);
   if (raw.length > MAX_FRAME) return;
   if (kind === 'f') { x.fbs.set(actor, raw); return; }
-  x.revs.set(actor, raw);
+  x.revs.set(actor, raw); x.rh.set(actor, env._hash);
   verdict(dim, d, a, x, actor, 'in');
 }
 function onSeqMsg(c, m) {
   if (m[0] === 'CHAOS_SEQ') return onSeq(c, m);
   if (typeof m[1] !== 'string' || !m[1] || m[1].length > 120) return;
-  if (m[0] === 'CHAOS_SEQ_SUB') { const d = seqDim(m[1]); d.subs.add(c); (c.seqDims ||= new Set()).add(m[1]); send(c, ['CHAOS_SEQ_OK', m[1], LATE_MS]); }
+  if (m[0] === 'CHAOS_SEQ_SUB') { const d = seqDim(m[1]); d.subs.add(c); (c.seqDims ||= new Set()).add(m[1]); if (m[2]?.lite) (c.seqLite ||= new Set()).add(m[1]); else c.seqLite?.delete(m[1]); send(c, ['CHAOS_SEQ_OK', m[1], LATE_MS]); }
   else if (m[0] === 'CHAOS_SEQ_ASK' && Number.isInteger(m[2]) && Array.isArray(m[3])) {
     // the verdicts held go back to the asker; an asked unit with no commit here is judged late now
     stats.asks++;

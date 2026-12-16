@@ -41,6 +41,7 @@
 // — the public relays keep their 50/min bucket and still carry every item (fallback, and the path older builds read).
 // Each item carries `iid` (sender key + counter); a receiver delivers an item once, from whichever copy came first.
 
+import './system-ca.mjs';   // OS trust store (TLS inspection) - before any TLS connection
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
@@ -90,6 +91,7 @@ if (!LocalBC) LocalBC = WT?.BroadcastChannel || null;
 // Items the P6 lane already carried between isolates (env / state / clock, flagged laned) are not echoed across
 // isolates a second time — exactly the copies each isolate got before. NOSTR_DEVICE_HUB=0: every isolate its own.
 const DEVICE_HUB = process.env.NOSTR_DEVICE_HUB !== '0';
+const LOG_EVERY_MS = Number(process.env.RELAY_LOG_EVERY_MS) || 600_000;   // socket errors / reopens of a relay: one line per this, at most
 const IS_MAIN = !WT || WT.isMainThread !== false;
 const ISOLATE = (globalThis.__chaosIsolateId ??= Math.random().toString(36).slice(2, 10));
 const HUB_CH = 'chaosd6-nostr-device-hub';
@@ -214,18 +216,23 @@ function createTransport(relays) {
       slot.open = true; slot.backoff = 1000; stats.open++;
       stats.relays[url] = 'open';
       for (const dTag of new Set([...buses].map(b => b.dTag))) req(slot, dTag);
-      log(`nostr ↔ ${url}`);
+      // the first open, then reopens at most every LOG_EVERY_MS (a relay that drops us — 16 sockets per IP — reopened every backoff)
+      slot.opens = (slot.opens || 0) + 1;
+      if (slot.opens === 1 || Date.now() - (slot.openLogAt || 0) >= LOG_EVERY_MS) { log(`nostr ↔ ${url}${slot.opens > 1 ? ` (open #${slot.opens}${slot.errs ? `, ${slot.errs} socket error(s) so far` : ''})` : ''}`); slot.openLogAt = Date.now(); }
       for (const b of buses) b.opened(url);
     };
     ws.onmessage = (e) => handleFrame(url, typeof e.data === 'string' ? e.data : e.data.toString());
     ws.onerror = (e) => {
+      if (slot.ws !== ws) return;   // a socket already handled (our close() below fires a 2nd error on Node 22)
       stats.relays[url] = 'error';
-      // the reason, once per relay (+ every 20th): a relay that never opens said only "error" in the bus line
+      // the reason, on the first error, then at most every LOG_EVERY_MS: a relay that never opens said only "error" in the bus line
       slot.errs = (slot.errs || 0) + 1;
-      if (slot.errs === 1 || slot.errs % 20 === 0) warn(`nostr ${url} socket error #${slot.errs}: ${wsErrText(e)}`);
+      if (Date.now() - (slot.errLogAt || 0) >= LOG_EVERY_MS) slot.errLogAt = Date.now(), warn(`nostr ${url} socket error #${slot.errs}: ${wsErrText(e)}`);
+      // Node 22's WebSocket fires no 'close' after a failed connect — without this the relay was never tried again
+      if (ws.readyState !== 1) setTimeout(() => { ws.onclose?.(); try { ws.close(); } catch {} }, 0);
     };
     ws.onclose = () => {
-      if (sockets.get(url) !== slot) return;   // closed on purpose (idle transport)
+      if (sockets.get(url) !== slot || slot.ws !== ws) return;   // closed on purpose (idle transport), or already handled
       if (slot.open) stats.open--;
       slot.open = false; slot.ws = null; stats.relays[url] = 'closed';
       scheduleReconnect(url, slot);

@@ -31,6 +31,7 @@ function peerExit(code = 0) {
   UNIT_HOST.exit(UNIT_KEY, code);
   throw new UNIT_HOST.UnitExit(UNIT_KEY, code);
 }
+import './system-ca.mjs';   // OS trust store (TLS inspection) - before any TLS connection
 import { createLibp2p } from 'libp2p';
 import { tcp } from '@libp2p/tcp';
 import { noise } from '@chainsafe/libp2p-noise';
@@ -2665,6 +2666,7 @@ const STANDING_STALE_ABSTAIN = ENV.STANDING_STALE_ABSTAIN !== '0';   // see stan
 // Relay seal (2026-12-15, user "Yes do it"): see publishSeal / adoptSeal. SEAL_GOSSIP=0: off (A/B).
 const SEAL_GOSSIP = ENV.SEAL_GOSSIP !== '0';
 const SEAL_SOURCE_MS = 30_000;   // a seal heard this recently = a follower is around: a blind node waits for seals
+const RELAY_LOG_EVERY_MS = Number(ENV.RELAY_LOG_EVERY_MS) || 600_000;   // the 'unreachable from here' warning: one per this, at most (#n counts them all)
 const stillPlanning = (id) => { const p = peersPublic.get(id); return !!p && p.action === hg.action && p.phase === 'planning' && typeof p.phase_ends_at === 'number' && p.phase_ends_at + 400 > Date.now(); };
 const GLIDE_TRIM_MS = 1000;
 let glides = 0;
@@ -4663,7 +4665,7 @@ var battleRelay = BATTLE_RELAY !== 'off' && BATTLE_RELAY_URL ? createBattleRelay
   onVerdict(a, id, v, env) {
     const lag = env?.timestamp ? Date.now() - Date.parse(env.timestamp) : -1;
     if (v === 'in' && lag > 500 && (relayStat.slow = (relayStat.slow || 0) + 1) <= 8) console.log('[' + PEER_LABEL + '] battle relay slow verdict: ' + id + ' a' + a + ' arrived ' + lag + ' ms after its reveal was made (I am at a' + hg.action + ', ' + currentPhase + ')');
-    if (env) receiveEnvelope(env, 'seq');
+    if (env?.payload) receiveEnvelope(env, 'seq');   // a lite verdict's { _hash, type } stub is no envelope (the reveal comes by gossip)
   },
 }) : null;
 function decideBattle(snaps) {
@@ -4750,7 +4752,7 @@ function battleWaitVerdicts() {
     }
     if (sealMissed !== hg.action) {
       sealMissed = hg.action; relayStat.misses++;
-      if (blind) { relayStat.blind = (relayStat.blind || 0) + 1; if (relayStat.blind <= 3 || relayStat.blind % 50 === 0) console.warn(`[${PEER_LABEL}] battle relay unreachable from here: ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) from gossip ${Date.now() - sealSeenAt < SEAL_SOURCE_MS ? `— no seal for them after ${late} ms` : 'without waiting (no seal source)'} (#${relayStat.blind})`); }
+      if (blind) { relayStat.blind = (relayStat.blind || 0) + 1; if (Date.now() - (relayStat.blindLogAt || 0) >= RELAY_LOG_EVERY_MS) relayStat.blindLogAt = Date.now(), console.warn(`[${PEER_LABEL}] battle relay unreachable from here: ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) from gossip ${Date.now() - sealSeenAt < SEAL_SOURCE_MS ? `— no seal for them after ${late} ms` : 'without waiting (no seal source)'} (#${relayStat.blind})`); }
       else console.warn(`[${PEER_LABEL}] battle relay: no verdict for ${missing.length} unit(s) of T${hg.turn}.R${hg.round + 1} (${missing.slice(0, 3).join(', ')}) after ${late} ms — those from gossip`);
     }
   }
@@ -4766,8 +4768,9 @@ function battleWaitVerdicts() {
 var relayAsks = 0, relayWait = { a: -1, t0: 0, ids: [], logs: 0 }, relayAbstainSaid = -1;
 var standingStaleA = -1, standingStaleN = 0;
 var sealSeenAt = 0, sealSentA = -1, sealStat = { sent: 0, seals: 0, adopted: 0, waited: 0 };
-// a verdict I can resolve by: the relay's own carry the envelope; a seal's stub needs the judged copy in my tape
-const verdictHeld = (x) => !!x && (!x.seal || !x.env || !!x.env.payload || hg.tape.some(e => e._hash === x.env._hash));
+// a verdict I can resolve by: one with the envelope; a stub (a seal's, a lite verdict's) needs the judged copy in my tape —
+// else it stays missing, and the ask brings the full verdict
+const verdictHeld = (x) => !!x && (!x.env || !!x.env.payload || hg.tape.some(e => e._hash === x.env._hash));
 // Follower side: one seal per action from a human hero whose socket is up — every verdict it holds for the action, the
 // judged fallbacks in full (fallbacks travel libp2p only; a bus-only node would never hold them).
 function publishSeal(a, vs) {
@@ -4813,7 +4816,7 @@ if (battleRelay) setInterval(() => {
   const b = battleRelay.stats();
   if (sealStat.sent || sealStat.seals) console.log(`[${PEER_LABEL}] relay seals: sent ${sealStat.sent} heard ${sealStat.seals} adopted ${sealStat.adopted} waited ${sealStat.waited}`);
   if (!b.sent && !b.in && !b.late) return;
-  console.log(`[${PEER_LABEL}] battle relay: ${b.up ? 'up' : 'down'}, sent ${b.sent}, verdicts in ${b.in} / late ${b.late}, actions judged ${relayStat.used}, members late ${relayStat.out}, dropped ${relayStat.skipped}, no-verdict ${relayStat.misses}, asks ${b.asks}`);
+  console.log(`[${PEER_LABEL}] battle relay: ${b.up ? 'up' : 'down'}, sent ${b.sent}, verdicts in ${b.in} / late ${b.late}${b.shared > 1 ? ` (link shared by ${b.shared} units${b.link === 'hub' ? ', via the main thread' : ''})` : ''}${b.full ? `, ${b.full} full copies asked` : ''}, actions judged ${relayStat.used}, members late ${relayStat.out}, dropped ${relayStat.skipped}, no-verdict ${relayStat.misses}, asks ${b.asks}`);
 }, 60_000).unref?.();
 // L0 of the solo-region relay plan (2026-12-10): ACT_PROF=1 logs one "[actprof]" line per action — planning, commit wait,
 // reveal wait, resolution and endRound times; who was still missing when each wait ended (sib = a unit in my own
