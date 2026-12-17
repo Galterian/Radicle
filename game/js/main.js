@@ -714,7 +714,7 @@ function ttsFxChain(audio, fx) {
   return () => { for (const o of oscs) { try { o.stop(); } catch {} } try { src.disconnect(); out.disconnect(); } catch {} };
 }
 function ttsSpeak(id, text) {
-  if (!ttsWanted(id, text)) return;
+  if (!ttsWanted(id, text) || comicV) return;   // a comic is speaking (comicOpen)
   const my = ++ttsSeq;
   try { ttsAudio?.pause(); ttsStop?.(); ttsStop = null; } catch {}
   fetch(ttsUrl(id, text)).then(async (r) => {
@@ -731,6 +731,90 @@ function ttsSpeak(id, text) {
     a.onended = () => setTimeout(() => { URL.revokeObjectURL(url); stop?.(); if (ttsStop === stop) ttsStop = null; }, fx.echo ? 900 : 0);   // let the echo ring out
     a.play().catch(() => {});
   }).catch(() => {});
+}
+// Comic meetings (user 2026-12-17: "get on demand the right 6 pages comic page by page on the left side of the screen …
+// When the user clicks over the first page the other is shown until you see the 6 pages"; "the page is changed after
+// the involved characters speech is done"). The peer picks the comic when I talk to a villager (talk msg .comic, peer.mjs
+// comicMeeting) — once per comic per session here. Every page is fetched when it is shown (the next one preloaded), its
+// lines come from the peer's /comic-tts (made in bulk there, the whole comic at the first ask) and are said one after
+// another in their speakers' voices; then the page turns. A click turns it at once; × or the last page closes it.
+// Speech off (🔊): the pages turn on click only. Other balloons stay silent while a comic speaks.
+const COMIC_LINE_GAP_MS = 250, COMIC_TURN_MS = 900, COMIC_LAST_MS = 2500;
+const comicSeen = new Set();
+let comicV = null;   // { f, pages, base, page, el, img, seq, timer, audio, end }
+const comicPng = (V, p) => assetUrl(`assets/${V.base}/${V.f}/page_${String(p).padStart(2, '0')}.png`);
+const comicTts = (V, p, l = null) => `${PEER_URL.replace(/^ws/, 'http').replace(/\/+$/, '')}/comic-tts?f=${encodeURIComponent(V.f)}&p=${p}&n=${V.pages}&lang=${encodeURIComponent(localStorage.getItem('chaosd6.ttsLang') || 'en-US')}${l != null ? `&l=${encodeURIComponent(l)}` : ''}`;
+function comicOpen(c) {
+  if (!c?.f || comicSeen.has(c.f)) return;
+  comicSeen.add(c.f);
+  comicClose();
+  const el = document.createElement('div'), img = document.createElement('img'), x = document.createElement('button');
+  el.id = 'comic-view'; img.alt = 'comic page'; img.draggable = false;
+  x.className = 'comic-close'; x.textContent = '×'; x.title = 'Close the comic';
+  el.append(img, x);
+  document.body.appendChild(el);
+  const V = comicV = { f: c.f, pages: Number(c.pages) || 6, base: c.base || 'Images/Comic', page: 0, el, img, seq: 0, timer: 0, audio: null, end: null };
+  x.addEventListener('click', (e) => { e.stopPropagation(); comicClose(); });
+  el.addEventListener('click', (e) => { e.stopPropagation(); if (comicV === V) comicShow(V.page + 1); });
+  img.onerror = () => { if (comicV === V && V.page === 1) { console.warn('[comic] page failed to load:', img.src); comicClose(); } };
+  comicShow(1);
+}
+function comicHush(V) {
+  clearTimeout(V.timer); V.timer = 0;
+  try { V.audio?.pause(); } catch {}
+  V.end?.();
+}
+function comicClose() {
+  const V = comicV;
+  if (!V) return;
+  comicV = null; V.seq++;
+  comicHush(V);
+  V.el.remove();
+}
+function comicShow(p) {
+  const V = comicV;
+  if (!V) return;
+  if (p > V.pages) { comicClose(); return; }
+  comicHush(V);
+  V.page = p;
+  const my = ++V.seq, live = () => comicV === V && V.seq === my;
+  V.img.src = comicPng(V, p);
+  if (p < V.pages) new Image().src = comicPng(V, p + 1);
+  if (!ttsOn()) return;
+  const turn = () => { if (live()) V.timer = setTimeout(() => { if (live()) comicShow(p + 1); }, p < V.pages ? COMIC_TURN_MS : COMIC_LAST_MS); };
+  fetch(comicTts(V, p)).then(r => (r.ok ? r.json() : null)).then(async (j) => {
+    const lines = Array.isArray(j?.lines) ? j.lines : [];
+    if (!live() || !lines.some(l => l.audio)) return;   // nothing to say (the peer has no voice): turn on click
+    for (const l of lines) {
+      if (!live()) return;
+      if (l.audio) await comicSay(V, my, p, l);
+      await new Promise(r => setTimeout(r, COMIC_LINE_GAP_MS));
+    }
+    turn();
+  }).catch(() => {});
+}
+function comicSay(V, my, p, l) {
+  return new Promise((resolve) => {
+    const live = () => comicV === V && V.seq === my;
+    fetch(comicTts(V, p, l.order)).then(async (r) => {
+      if (!live() || r.status !== 200) return resolve();
+      const url = URL.createObjectURL(await r.blob());
+      if (!live()) { URL.revokeObjectURL(url); return resolve(); }
+      const a = new Audio(url), fx = l.fx && typeof l.fx === 'object' ? l.fx : {};
+      let stop = null;
+      if (Object.keys(fx).length) { try { stop = ttsFxChain(a, fx); } catch { stop = null; } }
+      let ended = false;
+      const end = () => {
+        if (ended) return; ended = true;
+        setTimeout(() => { URL.revokeObjectURL(url); stop?.(); }, fx.echo ? 900 : 0);   // let the echo ring out
+        if (V.audio === a) { V.audio = null; V.end = null; }
+        resolve();
+      };
+      V.audio = a; V.end = end;
+      a.onended = end; a.onerror = end;
+      a.play().catch(end);
+    }).catch(() => resolve());
+  });
 }
 let ttsClickAt = 0;
 function ttsClick(e) {
@@ -4040,6 +4124,7 @@ function connect() {
         const keep = state.ui.talk.answer;
         if (m.answer?.text && m.answer.text !== '…' && m.answer.text !== keep?.text) ttsSpeak(m.npc, m.answer.text);   // its answer, in its voice
         state.ui.talk = { ...m, answer: m.answer || (keep?.text && keep.text !== '…' ? keep : null) };
+        if (m.comic) comicOpen(m.comic);   // the comic of this meeting (2026-12-17)
         if (state.ui.objectCard?.talk === m.npc) showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
       }
       if (m.kind === 'talk' && m.stash) stashPopup(m);   // the village Dragon's stash (2026-11-30): its card list

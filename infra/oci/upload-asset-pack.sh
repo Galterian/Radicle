@@ -71,6 +71,15 @@ if [[ "${WBC3_ONLY:-0}" == "1" ]]; then
   grep -v '^\s*$' "$W" > "$MEDIALIST" || true
 fi
 
+# COMIC_ONLY=1: only the comic meetings of chaosD6-Resources (assets/Images/Comic/<player>_meets_<npc>_…/page_NN.png +
+# page_NN.json, 2560 comics, ~1.3 GB; user 2026-12-17). Not in the manifest either: the phone's peer fetches a comic's
+# pages when a meeting shows it (peer.mjs comicPageJson / fetchPackAsset; game/comics-index.json says which exist).
+if [[ "${COMIC_ONLY:-0}" == "1" ]]; then
+  [[ -d "$MEDIA_ROOT/Images/Comic" ]] || { echo "no $MEDIA_ROOT/Images/Comic" >&2; exit 1; }
+  : > "$FILELIST"
+  (cd "$MEDIA_ROOT" && find Images/Comic -mindepth 2 -maxdepth 2 -path '*_meets_*' -name 'page_[0-9][0-9].*' \( -name '*.png' -o -name '*.json' \) | sort) > "$MEDIALIST"
+fi
+
 COUNT=$(( $(wc -l < "$FILELIST") + $(wc -l < "$MEDIALIST") ))
 echo "[upload] media root: $MEDIA_ROOT ($(wc -l < "$MEDIALIST") files listed from there)"
 echo "[upload] manifest files to send: $COUNT"

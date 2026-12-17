@@ -95,6 +95,7 @@ import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet, voiceShade } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
+import { comicFor, comicRace } from './js/comics.js';   // comic meetings (2026-12-17)
 import { npcBehaviour, raceModel, personaCandidates } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
 import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, SOUL_SYSTEM, soulPrompt, soulSchema, parseSoul, askJson, seeded, parseMind, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, MIND_REACTIONS_MAX, INFO_SYSTEM, infoPrompt, infoSchema, parseInfo, REACT_SYSTEM, reactPrompt, reactSchema, parseReactions, quizId, slotsFree, MIND_QUESTS_MAX, MIND_QUEST_TURNS, QUEST_SYSTEM, questPrompt, questSchema, parseGenQuest, genQuestCatalog, genQuestLabel } from './npc-mind.mjs';   // NPC minds (2026-12-06)
 import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
@@ -14049,6 +14050,115 @@ async function ttsServe(req, res) {
   }
 }
 
+// ---- comic meetings (user 2026-12-17, js/comics.js): talking to a villager opens the comic of my race meeting its race in
+// its part, page by page on the left of the screen; the units say every line (the page's TTS file, chaosD6-Resources
+// assets/Images/Comic/<folder>/page_NN.json) and the page turns when its lines are said. The comics come from the OCI
+// pack on demand (fetchPackAsset), like every other picture the phone has not got yet. COMICS=0: none.
+let COMICS_INDEX;   // undefined: not read yet · null: none here
+function comicsIndex() {
+  if (COMICS_INDEX === undefined) { try { COMICS_INDEX = JSON.parse(fsSync.readFileSync(path.join(__dirname, 'comics-index.json'), 'utf8')); } catch { COMICS_INDEX = null; } }
+  return COMICS_INDEX;
+}
+// a new meeting with the same villager = talking to it again after COMIC_MEET_GAP_MS: it tells the next story of its list
+const comicMeets = new Map(), COMIC_MEET_GAP_MS = 10 * 60_000;
+function comicMeeting(npcPeerId) {
+  if (!IS_HUMAN || IS_COMPANION || SHADOW_OF || ENV.COMICS === '0') return null;
+  const c = talkCtx(npcPeerId), idx = c?.v ? comicsIndex() : null;
+  if (!idx || c.dist > TALK_RANGE || (c.rep < (c.v.reputation?.hostile ?? -Infinity) && !c.mine)) return null;
+  const label = homeLabel(unitLabelOf(c.p)), b = npcBehaviour(MAP_SEED, c.v, label), was = comicMeets.get(label), now = Date.now();
+  const n = !was ? 0 : now - was.at > COMIC_MEET_GAP_MS ? was.n + 1 : was.n;
+  comicMeets.set(label, { n, at: now });
+  const pick = comicFor(idx, { heroRace: MY_RACE, npcRace: c.v.race || c.def.race, npcId: c.p.npc_id, roles: npcRolesOf(c.def), persona: b?.persona?.id || '', pattern: b?.pattern?.id || '', seed: MAP_SEED, key: `${PEER_ID_STRING}:${label}`, n });
+  if (pick && (!was || was.n !== n)) console.log(`[${PEER_LABEL}] comic: ${c.p.name || c.def.name} (${c.def.role}, ${b?.persona?.id || '?'}) → ${pick.f}`);
+  return pick ? { ...pick, n } : null;
+}
+function comicExtra(npcPeerId) {
+  try { const comic = comicMeeting(npcPeerId); return comic ? { comic } : {}; } catch (e) { console.warn(`[${PEER_LABEL}] comic: ${e.message}`); return {}; }
+}
+// GET /comic-tts?f=<folder>&p=<page>[&n=<pages>][&lang=] → that page's lines once their mp3s are made: { lines: [{ order,
+// speaker, kind, text, say? (translated), fx?, audio }] }; &l=<order> → that line's mp3. The first ask makes the WHOLE
+// comic, page after page in the background (user: "on bulk the TTS to return all the speeches and then reproduce them
+// one by one"), so the next page is ready when the browser turns to it. Voices: the page's cast (race + personality
+// behaviours, temper, the voice styles of its TTS file) through the GameModels voice behaviour, as a villager's own is.
+const COMIC_DIR_RE = /^[a-z_]+_meets_[a-z0-9_]+$/, comicJobs = new Map();   // `${f}|${lang}` → [Promise(lines) per page]
+let assetRootMod;
+async function comicPageJson(f, p) {
+  const rel = `/Images/Comic/${f}/page_0${p}.json`, AD = ENV.CHAOSD6_ASSETS_DIR || '';
+  const read = async (abs) => { try { return JSON.parse(await fs.readFile(abs, 'utf8')); } catch { return null; } };
+  if (AD) return (await read(path.join(AD, rel))) || (await fetchPackAsset(AD, rel) ? read(path.join(AD, rel)) : null);
+  if (assetRootMod === undefined) assetRootMod = await import('./asset-root.mjs').catch(() => null);
+  const abs = assetRootMod?.assetFile?.(rel.slice(1));
+  return abs ? read(abs) : null;
+}
+function comicVoice(f, cast, speaker, lang) {
+  const std = GAMEMODELS?.behaviours?.voice || null, x = speaker !== 'narration' ? cast?.[speaker] : null;
+  if (!x?.race) return voiceOf({ key: `comic:${f}:narrator`, name: 'Narrator', role: 'storyteller', hint: { gender: 'male', age: 'old', style: 'wise' } }, lang || undefined);
+  const race = `race_${comicRace(x.race)}`, v = x.voice || {};
+  const persona = (GAMEMODELS?.behaviours?.personas || []).find(y => y.id === x.behaviours?.persona) || null;
+  // the GameModels voice behaviour (race model + personality + temper); without the catalog, the shade the TTS file carries
+  const shade = voiceShade(std, { race: raceModel(race), persona: persona ? { ...persona, temper: x.temper } : null, temper: x.temper || '' })
+    || (v.race ? { pitch: (v.race.pitch || 0) + (v.persona?.pitch || 0), rate: (v.race.rate || 0) + (v.persona?.rate || 0), volume: (v.race.volume || 0) + (v.persona?.volume || 0),
+      votes: [...(v.persona?.styles || []).map(st => [st, 2.5]), ...(v.race.style ? [[v.race.style, 1]] : [])], accents: v.race.accents || [] } : null);
+  const style = v.persona?.styles?.[0] || v.race?.style || '';
+  const who = { key: `comic:${f}:${speaker}`, race, role: x.role || '', name: x.role_name || '', persona: { temper: x.temper || '', traits: (persona?.traits || []).slice(0, 6) },
+    hint: style ? { style } : {}, ...(shade ? { shade } : {}) };
+  try { who.vfx = voiceFxFor(std, who); } catch {}
+  return voiceOf(who, lang || undefined);
+}
+async function comicPageLines(f, p, lang) {
+  const pg = await comicPageJson(f, p);
+  if (!pg) return null;
+  const lines = (Array.isArray(pg.lines) ? pg.lines : []).filter(l => typeof l?.text === 'string' && l.text.trim()).sort((a, b) => (a.order || 0) - (b.order || 0));
+  return Promise.all(lines.map(async (l) => {
+    const out = { order: l.order, speaker: l.speaker, kind: l.kind || 'speech', text: l.text };
+    if (ENV.TTS === '0' || !speakable(l.text)) return out;
+    try {
+      let say = l.text.slice(0, 500);
+      if (lang && langBase(lang) !== 'en') {
+        if (ttsTranslateMod === undefined) ttsTranslateMod = await import('./tts-translate.mjs').catch(() => null);
+        const tr = await ttsTranslateMod?.translateLine?.(say, lang)?.catch?.(() => null);
+        if (typeof tr === 'string' && tr.trim()) { say = tr.trim().slice(0, 500); out.say = say; }
+      }
+      const vo = comicVoice(f, pg.cast, l.speaker, lang);
+      const { file, hit } = await ttsCachedArc(TTS_DIR, voiceText(say, vo.style, say.length, vo.also), vo, vo.arc);
+      if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
+      Object.defineProperty(out, 'file', { value: file, enumerable: false });
+      if (vo.fx && Object.keys(vo.fx).length) out.fx = vo.fx;
+    } catch (e) { if (!ttsWarned) { ttsWarned = true; console.warn(`[${PEER_LABEL}] tts (comic): ${e.message} — the comic stays silent`); } }
+    return out;
+  }));
+}
+function comicJob(f, pages, lang) {
+  const k = `${f}|${lang}`;
+  let J = comicJobs.get(k);
+  if (!J) {
+    J = [];
+    let prev = Promise.resolve();
+    // one page after another (a page's few lines at once): page 1 is ready first, the rest follow while it is read
+    for (let p = 1; p <= pages; p++) { const run = prev.then(() => comicPageLines(f, p, lang)); J.push(run); prev = run.catch(() => null); }
+    for (const pr of J) pr.catch(() => {});
+    comicJobs.set(k, J);
+    if (comicJobs.size > 8) comicJobs.delete(comicJobs.keys().next().value);
+  }
+  return J;
+}
+async function comicTtsServe(req, res) {
+  const u = new URL(req.url, 'http://x'), f = String(u.searchParams.get('f') || ''), p = Number(u.searchParams.get('p')), lang = String(u.searchParams.get('lang') || '');
+  const head = { 'access-control-allow-origin': '*' };
+  if (!COMIC_DIR_RE.test(f) || !(p >= 1 && p <= 9)) { res.writeHead(400, head); res.end(); return; }
+  const pages = Math.min(9, Math.max(p, Number(u.searchParams.get('n')) || 6));
+  const lines = await (comicJob(f, pages, lang)[p - 1] || Promise.resolve(null)).catch(() => null);
+  if (!lines) { res.writeHead(404, head); res.end(); return; }
+  if (u.searchParams.has('l')) {
+    const l = lines.find(x => String(x.order) === u.searchParams.get('l'));
+    const data = l?.file ? await fs.readFile(l.file).catch(() => null) : null;
+    if (!data) { res.writeHead(204, head); res.end(); return; }
+    res.writeHead(200, { ...head, 'content-type': 'audio/mpeg', 'cache-control': 'no-cache' }); res.end(data); return;
+  }
+  res.writeHead(200, { ...head, 'content-type': 'application/json', 'cache-control': 'no-cache' });
+  res.end(JSON.stringify({ f, p, lines: lines.map(l => ({ ...l, audio: !!l.file })) }));
+}
+
 // ---- hero ↔ hero (parley.mjs) ----
 // A hero to talk to: a player's or a team ally bot's character (not a summon, villager or shadow), alive on the map.
 const parleyHeroSnap = (p) => !!p && !!p.character_id && !p.owner_peer_id && !p.npc_id && !p.shadow_of && !p.out && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q);
@@ -16193,6 +16303,7 @@ const uiHttp = http.createServer(async (req, res) => {
   }
   if (IS_COMPANION && req.url === '/summon-release') { res.writeHead(204); res.end(); vanish('the permanent that held me is gone'); return; }
   if (req.url.startsWith('/tts?')) { await ttsServe(req, res); return; }   // edge-tts (2026-12-07)
+  if (req.url.startsWith('/comic-tts?')) { await comicTtsServe(req, res); return; }   // comic meetings (2026-12-17)
   if (req.url === '/lag' || req.url.startsWith('/lag?')) {   // P5 (2026-12-11): the hero's lag record, read-only, display / measurement only
     const n = Math.min(LAG_RING, Number(new URL(req.url, 'http://x').searchParams.get('n')) || LAG_RING);
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -16685,7 +16796,7 @@ wss.on('connection', (ws) => {
       if (m.kind === 'gm_met') { noteMetGameModel(m); return; }   // a GameModels proposal I met (main.js gmProposalMet / gmProposalTick)
       if (m.kind === 'bot_driver') { ws.isBot = true; publishPublicState().catch(() => {}); }
       if (m.kind === 'parley_reply' && typeof m.id === 'string') parleyResolve(m.id, m.yes === true, 'player');   // Phase C popup answer
-      if (m.kind === 'talk' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(typeof m.topic === 'string' ? talkTo(m.npc, m.topic, { bot: m.bot === true }) : talkMenuMsg(m.npc))); } catch (e) { console.warn(`[${PEER_LABEL}] talk: ${e.message}`); } }
+      if (m.kind === 'talk' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(typeof m.topic === 'string' ? talkTo(m.npc, m.topic, { bot: m.bot === true }) : talkMenuMsg(m.npc, m.bot === true ? {} : comicExtra(m.npc)))); } catch (e) { console.warn(`[${PEER_LABEL}] talk: ${e.message}`); } }
       if (m.kind === 'stash_move' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(stashMove(m.npc, m.op === 'withdraw' ? 'withdraw' : 'deposit', m))); } catch (e) { console.warn(`[${PEER_LABEL}] dragon stash: ${e.message}`); } }
       if (m.kind === 'dim_out' && m.now === true) dimOutNow();
       else if (m.kind === 'dim_out') {
