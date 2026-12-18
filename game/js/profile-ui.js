@@ -26,6 +26,7 @@ import { ELEM_GLYPH } from './skill_card.js';
 import { WBC3_KIND, wbc3Unit, wbc3Resources, wbc3NameSuggestion } from './wbc3.js';   // WBC3 look picker (user 2026-12-01)
 import { loadWbc3Catalog } from './sprites.js';
 import { createWbc3Picker } from './wbc3-picker.js';
+import { createPortraitPicker, loadComicPortraits, portraitPath, heroPortraitFor } from './portrait-picker.js';   // the hero's comic portrait (user 2026-12-18)
 import { ttsLanguages, normLang, DEFAULT_LANG } from './tts-voices.js';   // text to speech language (user 2026-12-07)
 
 // "Български — Bulgarian (Bulgaria)": the language's own name first when the browser knows it (Intl), else the English
@@ -1360,6 +1361,7 @@ async function openCharacterEditor(mode, charId) {
     voiceLabel.textContent = `${(voiceAt || list.length)}/${list.length}${s.who === 'class' ? ' · class' : ''}${s.line ? ` · “${s.line}”` : ''}`;
     try { audio?.pause(); audio = new Audio(assetUrl(s.path)); audio.play().catch(() => {}); } catch { /* no audio */ }
   } });
+  let onUnitShown = () => {};   // the comic portrait follows the race until one is picked
   function showUnit() {
     const u = curUnit();
     const src = assetUrl(u?.portrait);
@@ -1371,6 +1373,7 @@ async function openCharacterEditor(mode, charId) {
     const n = voiceLines().length;
     playBtn.disabled = !n;
     voiceLabel.textContent = n ? `${n} line${n === 1 ? '' : 's'}` : '';
+    onUnitShown();
   }
   const unitCtl = create
     ? sel(units.map(u => ({ value: unitKey(u), text: `${u.name} — ${u.unit}${u.race ? ` (${u.race})` : ''}` })), c.resources ? `${c.resources.kind}:${c.resources.id}` : null, {
@@ -1408,6 +1411,41 @@ async function openCharacterEditor(mode, charId) {
   showUnit();
   loadWbc3Catalog().then(x => { wbc3Cat = x; showUnit(); });
   left.append(section(['Unit ', !create && lockTag()], unitCtl, pickBtn, pickerBox, h('div', { class: 'pe-unit' }, portrait, h('div', { class: 'pe-unit-meta' }, unitName, h('div', { class: 'pe-voice' }, playBtn, voiceLabel)))));
+
+  // The comic portrait (user 2026-12-18: "propose the default portraits (all of them) … like the unit selection. So your
+  // hero will look like the portrait on the comic and in the unit list and will look like the unit you have chosen"):
+  // the face of the hero in every comic (drawn over the comic's own), the roster and the hero card; the map keeps the
+  // unit's sprite. Only a face, so it can change after creation too. Until one is picked: a seeded one of the race
+  // (the same the game uses for a character without one — js/comics.js heroPortraitFor).
+  const cpImg = h('img', { class: 'pe-cportrait', alt: '', hidden: true });
+  const cpName = h('div', { class: 'pe-unit-name', text: 'loading the portraits…' });
+  const cpBox = h('div', { class: 'pe-wbc3', hidden: true });
+  const cpKey = c.id || `draft-${Math.random().toString(36).slice(2, 10)}`;
+  let cpCat = null, cpPicker = null, cpPicked = !!c.comic_portrait, cpDirty = false;
+  const cpNow = () => (cpCat ? heroPortraitFor(cpCat, { pick: c.comic_portrait || '', race: curUnit()?.race || '', key: cpKey }) : '');
+  function showComicPortrait() {
+    if (!cpCat) return;
+    const id = cpNow(), p = cpCat.portraits[id];
+    if (create && !cpPicked && id) c.comic_portrait = id;   // a new character keeps the one it was shown
+    cpImg.hidden = !p;
+    if (p) cpImg.src = assetUrl(portraitPath(cpCat, id));
+    cpName.textContent = p ? `${p.name}${cpPicked ? '' : ' · drawn for your race — pick another below'}` : 'no portrait';
+    cpPicker?.set(id);
+  }
+  onUnitShown = () => { if (!cpPicked) showComicPortrait(); };
+  const cpBtn = h('button', { type: 'button', class: 'pe-wbc3-btn', text: '🖼 Pick a portrait…', title: 'every hero portrait of the comics: your face in the comics, the roster and the hero card', onclick: () => {
+    if (!cpCat) return;
+    if (!cpPicker) {
+      cpPicker = createPortraitPicker({ cat: cpCat, value: cpNow(), race: curUnit()?.race || '', url: assetUrl, onPick: (id) => {
+        c.comic_portrait = id; cpPicked = true; if (!create) cpDirty = true; showComicPortrait(); refresh();
+      } });
+      cpBox.append(cpPicker.el);
+    }
+    cpBox.hidden = !cpBox.hidden;
+    cpBtn.textContent = cpBox.hidden ? '🖼 Pick a portrait…' : '▴ hide the portraits';
+  } });
+  loadComicPortraits().then((x) => { cpCat = x; if (!x) { cpName.textContent = 'no comic portraits in this build'; cpBtn.disabled = true; } showComicPortrait(); });
+  left.append(section(['Portrait '], cpBtn, cpBox, h('div', { class: 'pe-unit' }, cpImg, h('div', { class: 'pe-unit-meta' }, cpName))));
 
   // Combo (random, never editable)
   left.append(section(['Combo ', h('span', { class: 'pe-lock', text: '🎲 random, fixed' })],
@@ -1493,7 +1531,7 @@ async function openCharacterEditor(mode, charId) {
     const probs = draftProblems(c, L, { create });
     saveBtn.disabled = probs.length > 0;
     errEl.classList.remove('bad');
-    errEl.textContent = probs.length ? `to save: ${probs.join(' · ')}` : create ? 'stats, class, unit and name lock once created' : dirty ? 'deck changed — tap Save deck to keep it' : '';
+    errEl.textContent = probs.length ? `to save: ${probs.join(' · ')}` : create ? 'stats, class, unit and name lock once created (the portrait can change later)' : dirty || cpDirty ? 'changed — tap Save deck to keep it' : '';
   }
   refresh();
   saveBtn.addEventListener('click', async () => {
@@ -1502,7 +1540,7 @@ async function openCharacterEditor(mode, charId) {
     try {
       const out = create
         ? await api('POST', '/api/profile/characters', { character: c })
-        : await api('PUT', `/api/profile/characters/${encodeURIComponent(c.id)}`, { actions: c.actions, cards: c.cards.map(({ uid, where }) => ({ uid, where })) });
+        : await api('PUT', `/api/profile/characters/${encodeURIComponent(c.id)}`, { actions: c.actions, cards: c.cards.map(({ uid, where }) => ({ uid, where })), ...(cpDirty ? { comic_portrait: c.comic_portrait || '' } : {}) });
       if (out.profile) S.profile = out.profile; else await reloadProfile();
       closeModal();
       renderPanel();

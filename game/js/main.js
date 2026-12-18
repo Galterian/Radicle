@@ -7,6 +7,8 @@ import { hexDistance as hexDistanceQR, stepToward, findPath } from './hex.js';
 import { hexLine } from './siege.js';   // tower stones hop hex by hex (2026-12-09)
 import { createKnownMap, initialBlock, HERO_SIGHT_RADIUS, ALLY_SIGHT_RADIUS, DEFAULT_REVEAL_RADIUS, featureAt as worldItemAt } from './map.js';   // worldItemAt: the seed's bonus items (Shrine, Crystal …), NOT features.js featureAt (buildings / walls)
 import { createSoundBank, resourcesFor, loadResources, assetUrl, onAssetsChanged, lookUsable } from './sprites.js';
+import { loadComicPortraits, portraitPath } from './portrait-picker.js';   // the heroes' comic portraits (2026-12-18)
+import { heroSlotFile } from './comics.js';
 import { wbc3RefRace } from './wbc3.js';
 import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, setPlacedBuildings } from './features.js';
 import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE, setTowerClock, villageTowerStatus, towerOverlay, TOWER_RESPAWN_TURNS } from './villages.js';
@@ -207,7 +209,21 @@ let rendererRef = null;   // set in wireInput(); the ws handler needs it for att
 // A WBC3 look pick (resources_id 'wbc3:<Race>/<Unit>', user 2026-12-01) counts once the catalog knows it and its sheet
 // loads; unknown / offline → the default look (the base character's unit).
 const sourceIdOf = (p) => (lookUsable(p?.resources_id) ? p.resources_id : null) || p?.source_id || p?.sourceId || p?.character_id || p?.creature_id || null;
-const resOf = (p) => resourcesFor(sourceIdOf(p));
+// A hero's comic portrait (user 2026-12-18: "your hero will look like the portrait on the comic and in the unit list and
+// will look like the unit you have chosen"): its snapshot's comic_portrait is the face of the roster row and the hero
+// card; the map keeps the unit's sprite. js/comic_portraits.json (tools/comic-index.mjs) says which file it is.
+let comicPortraitCat = null;
+loadComicPortraits().then((c) => { comicPortraitCat = c; heroCardKey = null; });
+const facedRes = new Map();   // res → Map(portrait id → res with that portrait)
+function withComicFace(res, p) {
+  const id = p?.comic_portrait, file = id && portraitPath(comicPortraitCat, id);
+  if (!res || !file) return res;
+  let m = facedRes.get(res);
+  if (!m) facedRes.set(res, (m = new Map()));
+  if (!m.has(id)) m.set(id, { ...res, portrait: { ...(res.portrait || {}), path: file } });
+  return m.get(id);
+}
+const resOf = (p) => withComicFace(resourcesFor(sourceIdOf(p)), p);
 
 // Direct DOM poke rather than importing from launcher.js — launcher.js is the
 // one that imports *us*, so pulling a symbol back creates a cycle that in a
@@ -735,29 +751,78 @@ function ttsSpeak(id, text) {
 // Comic meetings (user 2026-12-17: "get on demand the right 6 pages comic page by page on the left side of the screen …
 // When the user clicks over the first page the other is shown until you see the 6 pages"; "the page is changed after
 // the involved characters speech is done"). The peer picks the comic when I talk to a villager (talk msg .comic, peer.mjs
-// comicMeeting) — once per comic per session here. Every page is fetched when it is shown (the next one preloaded), its
-// lines come from the peer's /comic-tts (made in bulk there, the whole comic at the first ask) and are said one after
-// another in their speakers' voices; then the page turns. A click turns it at once; × or the last page closes it.
-// Speech off (🔊): the pages turn on click only. Other balloons stay silent while a comic speaks.
-const COMIC_LINE_GAP_MS = 250, COMIC_TURN_MS = 900, COMIC_LAST_MS = 2500;
+// comicMeeting) — once per comic per session here. At once every page's lines (/comic-tts, from its TTS json) and every
+// line's mp3 are fetched (user: "get all the comic jsons of the pages … so when starting to show the comic pages to have
+// the sound ready to be spoken for each page"); the comic shows when page 1's voices are in (COMIC_WAIT_MS at most), the
+// rest arrive while it is read. A page's lines are said one after another in their speakers' voices, then the page turns;
+// a click turns it at once; × or the last page closes it. Speech off (🔊): no voices fetched, pages turn on click only.
+// Other balloons stay silent while a comic is open.
+const COMIC_LINE_GAP_MS = 250, COMIC_TURN_MS = 900, COMIC_LAST_MS = 2500, COMIC_WAIT_MS = 15000;
 const comicSeen = new Set();
-let comicV = null;   // { f, pages, base, page, el, img, seq, timer, audio, end }
+let comicV = null;   // { f, pages, base, page, el, img, seq, timer, audio, end, pre: [Promise({ lines, sounds }) per page], urls }
 const comicPng = (V, p) => assetUrl(`assets/${V.base}/${V.f}/page_${String(p).padStart(2, '0')}.png`);
 const comicTts = (V, p, l = null) => `${PEER_URL.replace(/^ws/, 'http').replace(/\/+$/, '')}/comic-tts?f=${encodeURIComponent(V.f)}&p=${p}&n=${V.pages}&lang=${encodeURIComponent(localStorage.getItem('chaosd6.ttsLang') || 'en-US')}${l != null ? `&l=${encodeURIComponent(l)}` : ''}`;
+// every page: its lines, and each spoken line's mp3 as a blob URL (null: no voice for it). The mp3s are asked
+// COMIC_TTS_PAR at a time, in page order (2026-12-17 phone: 15 at once held every connection the WebView has for one
+// host while the phone made the voices — the page picture queued behind them and the frame stayed black ~2 minutes)
+const COMIC_TTS_PAR = 2;
+function comicPreload(V) {
+  const voices = ttsOn(), queue = [];
+  let running = 0;
+  const pump = () => {
+    while (running < COMIC_TTS_PAR && queue.length) {
+      const [url, res] = queue.shift();
+      running++;
+      fetch(url).then(r => (r.status === 200 ? r.blob() : null))
+        .then(b => { if (!b) return null; const u = URL.createObjectURL(b); V.urls.push(u); return u; })
+        .catch(() => null).then((u) => { running--; res(u); pump(); });
+    }
+  };
+  const ask = (url) => new Promise((res) => { if (comicV !== V) return res(null); queue.push([url, res]); pump(); });
+  const metas = Array.from({ length: V.pages }, (_, i) => fetch(comicTts(V, i + 1)).then(r => (r.ok ? r.json() : null)).catch(() => null));
+  // the queue is filled page after page: page 2's voices wait behind page 1's, whichever page's lines came in first
+  let prev = Promise.resolve();
+  return metas.map((mp, i) => {
+    const pg = prev.then(() => mp).then((j) => {
+      const lines = Array.isArray(j?.lines) ? j.lines : [];
+      return { lines, hero: j?.hero || null, sounds: new Map(lines.filter(l => voices && l.audio).map(l => [l.order, ask(comicTts(V, i + 1, l.order))])) };
+    });
+    prev = pg.catch(() => null);
+    return pg.catch(() => ({ lines: [], hero: null, sounds: new Map() }));
+  });
+}
+// as big as the screen lets it (user 2026-12-17 phone: "make it bigger. The bottom to be touching my archives … even if it
+// overlaps my action cards a little"): from under the top bar down to the archive pile's top edge; the width follows the
+// page (800 × 1080)
+function comicFit(V) {
+  const top = V.el.getBoundingClientRect().top || 40, pile = document.getElementById('archive-pile')?.getBoundingClientRect();
+  const bottom = pile && pile.height > 0 && pile.top > top + 150 ? pile.top - 2 : innerHeight - 86;
+  V.el.style.height = `${Math.max(200, Math.round(bottom - top))}px`;
+}
 function comicOpen(c) {
   if (!c?.f || comicSeen.has(c.f)) return;
   comicSeen.add(c.f);
   comicClose();
   const el = document.createElement('div'), img = document.createElement('img'), x = document.createElement('button');
+  const cv = document.createElement('canvas');   // my hero's portrait over the comic's own (comicHero)
   el.id = 'comic-view'; img.alt = 'comic page'; img.draggable = false;
+  cv.className = 'comic-hero'; cv.width = 800; cv.height = 1080;
   x.className = 'comic-close'; x.textContent = '×'; x.title = 'Close the comic';
-  el.append(img, x);
+  el.append(img, cv, x);
+  el.style.display = 'none';   // shown when page 1 can be said (its picture is already set, so it is there at once)
   document.body.appendChild(el);
-  const V = comicV = { f: c.f, pages: Number(c.pages) || 6, base: c.base || 'Images/Comic', page: 0, el, img, seq: 0, timer: 0, audio: null, end: null };
+  const V = comicV = { f: c.f, pages: Number(c.pages) || 6, base: c.base || 'Images/Comic', page: 0, el, img, cv, hp: String(c.hp || ''), seq: 0, timer: 0, audio: null, end: null, urls: [] };
+  img.src = comicPng(V, 1);   // the pictures first, then the voices (comicPreload)
+  for (let p = 2; p <= V.pages; p++) new Image().src = comicPng(V, p);
+  V.pre = comicPreload(V);
+  if (V.hp) loadComicPortraits().then(cat => V.pre.forEach(pg => pg.then(x => comicHeroArt(V, cat, x.hero)).catch(() => {})));   // my face for every page, before it is shown
   x.addEventListener('click', (e) => { e.stopPropagation(); comicClose(); });
   el.addEventListener('click', (e) => { e.stopPropagation(); if (comicV === V) comicShow(V.page + 1); });
   img.onerror = () => { if (comicV === V && V.page === 1) { console.warn('[comic] page failed to load:', img.src); comicClose(); } };
-  comicShow(1);
+  const first = V.pre[0].then(pg => Promise.all([...pg.sounds.values()]));
+  Promise.race([first, new Promise(r => setTimeout(r, COMIC_WAIT_MS))]).then(() => { if (comicV === V) { el.style.display = ''; comicFit(V); comicShow(1); } });
+  V.onResize = () => { if (comicV === V && el.style.display !== 'none') comicFit(V); };
+  addEventListener('resize', V.onResize);
 }
 function comicHush(V) {
   clearTimeout(V.timer); V.timer = 0;
@@ -770,6 +835,9 @@ function comicClose() {
   comicV = null; V.seq++;
   comicHush(V);
   V.el.remove();
+  if (V.onResize) removeEventListener('resize', V.onResize);
+  setTimeout(() => { for (const u of V.urls) URL.revokeObjectURL(u); }, 1500);   // (a late download adds its own; it goes too)
+  Promise.allSettled((V.pre || []).map(x => x.then(pg => Promise.allSettled([...pg.sounds.values()])))).then(() => { for (const u of V.urls) URL.revokeObjectURL(u); });
 }
 function comicShow(p) {
   const V = comicV;
@@ -779,43 +847,79 @@ function comicShow(p) {
   V.page = p;
   const my = ++V.seq, live = () => comicV === V && V.seq === my;
   V.img.src = comicPng(V, p);
-  if (p < V.pages) new Image().src = comicPng(V, p + 1);
+  comicHero(V, my, p);
   if (!ttsOn()) return;
   const turn = () => { if (live()) V.timer = setTimeout(() => { if (live()) comicShow(p + 1); }, p < V.pages ? COMIC_TURN_MS : COMIC_LAST_MS); };
-  fetch(comicTts(V, p)).then(r => (r.ok ? r.json() : null)).then(async (j) => {
-    const lines = Array.isArray(j?.lines) ? j.lines : [];
-    if (!live() || !lines.some(l => l.audio)) return;   // nothing to say (the peer has no voice): turn on click
+  V.pre[p - 1].then(async ({ lines, sounds }) => {
+    if (!live() || !sounds.size) return;   // nothing to say (the peer has no voice): turn on click
     for (const l of lines) {
       if (!live()) return;
-      if (l.audio) await comicSay(V, my, p, l);
+      const url = sounds.has(l.order) ? await sounds.get(l.order) : null;
+      const how = url && live() ? await comicSay(V, my, url, l.fx) : 'failed';
+      // the browser refused to play (no tap yet): no turning on its own — a page flipping by in silence is unread
+      if (how === 'blocked') return;
+      // its voice failed: the line's reading time instead, so the page does not flip away unread
+      if (how === 'failed' && live()) await new Promise(r => setTimeout(r, Math.max(1500, String(l.text || '').length * 55)));
       await new Promise(r => setTimeout(r, COMIC_LINE_GAP_MS));
     }
     turn();
   }).catch(() => {});
 }
-function comicSay(V, my, p, l) {
-  return new Promise((resolve) => {
+// My hero in the comic (user 2026-12-18: "propose the comic by replacing the comic portrait with his (like an overlay
+// replace)"): a page that shows the player's portrait says where (its /comic-tts meta .hero = page_NN.json "hero": slot,
+// box, mask — the comic MCP's hero_masks); my portrait inked for that slot (Images/Comic/_hero/<id>/<slot>.webp) is drawn
+// on the canvas over the page through the page's mask, so the balloons, tags and ink lines stay on top. No catalog, no
+// slot file, no mask: the comic keeps its own portrait.
+const comicArt = new Map();   // url → Promise(Image | null)
+const comicImage = (url) => {
+  if (!comicArt.has(url)) {
+    comicArt.set(url, new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; }));
+    if (comicArt.size > 80) comicArt.delete(comicArt.keys().next().value);
+  }
+  return comicArt.get(url);
+};
+function comicHeroArt(V, cat, hero) {
+  const file = hero?.mask && heroSlotFile(cat, V.hp, hero);
+  if (!file) return null;
+  return Promise.all([comicImage(assetUrl(`assets/${file}`)), comicImage(assetUrl(`assets/${V.base}/${V.f}/${hero.mask}`))]);
+}
+function comicHero(V, my, p) {
+  const ctx = V.cv.getContext('2d');
+  ctx.clearRect(0, 0, V.cv.width, V.cv.height);
+  if (!V.hp) return;
+  Promise.all([loadComicPortraits(), V.pre[p - 1]]).then(async ([cat, pg]) => {
+    const art = comicHeroArt(V, cat, pg.hero);
+    const [face, mask] = art ? await art : [];
+    if (!face || !mask || comicV !== V || V.seq !== my) return;
+    const h = pg.hero;
+    ctx.clearRect(0, 0, V.cv.width, V.cv.height);
+    ctx.drawImage(face, h.x, h.y, h.w, h.h);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(mask, h.x, h.y, h.w, h.h);
+    ctx.globalCompositeOperation = 'source-over';
+  }).catch(() => {});
+}
+// → 'said' | 'blocked' (autoplay refused) | 'failed' (a broken mp3) — or 'gone' (the page was turned / closed)
+function comicSay(V, my, url, fx0) {
+  return new Promise((done) => {
     const live = () => comicV === V && V.seq === my;
-    fetch(comicTts(V, p, l.order)).then(async (r) => {
-      if (!live() || r.status !== 200) return resolve();
-      const url = URL.createObjectURL(await r.blob());
-      if (!live()) { URL.revokeObjectURL(url); return resolve(); }
-      const a = new Audio(url), fx = l.fx && typeof l.fx === 'object' ? l.fx : {};
-      let stop = null;
-      if (Object.keys(fx).length) { try { stop = ttsFxChain(a, fx); } catch { stop = null; } }
-      let ended = false;
-      const end = () => {
-        if (ended) return; ended = true;
-        setTimeout(() => { URL.revokeObjectURL(url); stop?.(); }, fx.echo ? 900 : 0);   // let the echo ring out
-        if (V.audio === a) { V.audio = null; V.end = null; }
-        resolve();
-      };
-      V.audio = a; V.end = end;
-      a.onended = end; a.onerror = end;
-      a.play().catch(end);
-    }).catch(() => resolve());
+    const a = new Audio(url), fx = fx0 && typeof fx0 === 'object' ? fx0 : {};
+    let stop = null, ended = false;
+    if (Object.keys(fx).length) { try { stop = ttsFxChain(a, fx); } catch { stop = null; } }
+    const end = (how) => {
+      if (ended) return; ended = true;
+      setTimeout(() => stop?.(), fx.echo ? 900 : 0);   // let the echo ring out
+      if (V.audio === a) { V.audio = null; V.end = null; }
+      done(live() ? how : 'gone');
+    };
+    V.audio = a; V.end = () => end('gone');
+    a.onended = () => end('said'); a.onerror = () => end('failed');
+    a.play().catch((e) => end(e?.name === 'NotAllowedError' ? 'blocked' : 'failed'));
   });
 }
+// test knob: ?comic=<folder>[&hp=<portrait id>] opens that comic once the page is up (a layout check without walking to a
+// villager; hp: with that hero portrait over the comic's own)
+{ const u = new URL(location.href).searchParams, q = u.get('comic'), hp = u.get('hp') || ''; if (q && /^[a-z_]+_meets_[a-z0-9_]+$/.test(q)) setTimeout(() => comicOpen({ f: q, pages: 6, ...(/^\d{2,3}$/.test(hp) ? { hp } : {}) }), 2500); }
 let ttsClickAt = 0;
 function ttsClick(e) {
   if (!e?.peer_id || !ttsOn() || !(e.life > 0) || Date.now() - ttsClickAt < 1500) return;
@@ -2284,7 +2388,7 @@ function renderHeroCard() {
   const me = state.entities.find(p => p.peer_id === state.myPeerId);
   const res = me ? resOf(me) : null;
   const emit = myEmissionPreview();
-  const key = me ? `${me.peer_id}|${res ? 1 : 0}|${me.life}|${sounds.muted ? 1 : 0}|${emit}` : null;
+  const key = me ? `${me.peer_id}|${res ? 1 : 0}|${res?.portrait?.path || ''}|${me.life}|${sounds.muted ? 1 : 0}|${emit}` : null;
   if (key === heroCardKey) return;
   heroCardKey = key;
   if (!me || !res) { card.hidden = true; return; }

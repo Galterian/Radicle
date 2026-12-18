@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# A brand-new WSL Ubuntu → a whole chaosD6 desktop (user 2026-12-18: "a script that will clone and install everything
+# on a new WSL ubuntu instance + 1.7B"). Run it as your normal user inside the new Ubuntu; sudo is asked for the
+# packages only:
+#
+#   curl -fsSL https://dimensions-4e9ae.web.app/install/chaosd6-wsl-install.txt | bash
+#   bash tools/desktop/wsl-install.sh [--dir ~/chaosD6] [--seed NID@HOST:8776] [--alias NAME] [--branch NAME]
+#                                     [--no-llm] [--big] [--no-defs] [--no-resources] [--dev] [--no-start]
+#
+#   1. tools/setup-desktop.sh (this checkout's, or downloaded next to this file): apt packages, Node 22 (nvm), the
+#      Radicle CLI, YOUR identity (`rad auth` asks for an alias and a passphrase the first time; the key stays in
+#      ~/.radicle), the node wired to the seed only (static peers), the Code repo cloned into --dir, Dimensions /
+#      Effects / Skills / Classes / Profiles seeded, `npm install` in game/, ~/.config/chaosd6/env and chaosd6-play
+#   2. the 1.7B: llama-server + Qwen3-1.7B Q4_K_M (sha256-pinned, ~1.2 GB) in ~/.local/share/chaosd6-llm, the user
+#      unit chaosd6-llm on 127.0.0.1:8095 (the AI bots look there first); --big also the 8B on :8096 (5 GB download,
+#      give WSL ≥ 12 GB of RAM: .wslconfig memory=); --no-llm: none (the bots then use the seed's)
+#   3. working copies of the definition repos next to the checkout — where the game looks for them:
+#      ../chaosd6-effects-repo, ../chaosd6-skills-repo, ../chaosd6-classes-repo, ../chaosd6-gamemodels-repo
+#      (--no-defs: not), and the media ../chaosd6-resources-repo (~1 GB; --no-resources: not — the game then takes
+#      its pictures from the seed's /pack)
+#   4. a check: node --check game/peer.mjs, the launcher answers on http://127.0.0.1:7357 (--no-start: not run)
+#
+# WSL without systemd: the 1.7B then runs in a screen session (start it again after a reboot with
+# tools/llm/llm-desktop.sh start), or add "[boot] systemd=true" to /etc/wsl.conf and run `wsl --shutdown` once.
+# Idempotent: run it again to update (pulls the repos, re-checks the model's hash).
+set -euo pipefail
+
+DIR="$HOME/chaosD6"; LLM=1; BIG=0; DEFS=1; RES=1; START=1; SD=()
+SEED="${CHAOSD6_SEED:-z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT@92-5-138-121.sslip.io:8776}"
+BASE="${CHAOSD6_INSTALL_BASE:-https://dimensions-4e9ae.web.app/install}"
+# name rid — working copies the tools read (defs-build.mjs, gamemodels.mjs, asset-root.mjs)
+DEF_REPOS=(
+  "chaosd6-effects-repo rad:z9X3fYPnz8QZnBmfnCaoY73zeKRZ"
+  "chaosd6-skills-repo rad:z2L7U9KeYdiynSmeg9gNoE84BP3i5"
+  "chaosd6-classes-repo rad:zBCekM1pp1DM1WcVZFFXWH3FGXsi"
+  "chaosd6-gamemodels-repo rad:z48usa3nUHDWMc67TYwiFzL8DixbC"
+)
+RES_REPO="chaosd6-resources-repo rad:zZA4j9cK1QF5ThY3KjEoLV4HTd14"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) DIR="$2"; shift ;;
+    --seed) SEED="$2"; shift ;;
+    --alias|--branch) SD+=("$1" "$2"); shift ;;
+    --no-llm) LLM=0 ;;
+    --big) BIG=1 ;;
+    --no-defs) DEFS=0 ;;
+    --no-resources) RES=0 ;;
+    --dev|--no-apt) SD+=("$1") ;;
+    --no-start) START=0 ;;
+    -h|--help) sed -n '2,25p' "$0" 2>/dev/null | grep '^#' || echo "see https://dimensions-4e9ae.web.app/install"; exit 0 ;;
+    *) echo "unknown argument $1 (--help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$SEED" in z6Mk*@*:*) ;; *) echo "--seed must look like z6Mk…@host:8776" >&2; exit 2 ;; esac
+SEED_NID="${SEED%%@*}"
+say() { printf '\n\033[1;33m== %s\033[0m\n' "$*"; }
+[ "$(id -u)" != 0 ] || { echo "run this as your normal user, not root (sudo is asked for when needed)" >&2; exit 1; }
+grep -qi microsoft /proc/version 2>/dev/null || echo "(this is not WSL — it works on any Ubuntu / Debian too)"
+DIR="${DIR/#\~/$HOME}"; PARENT="$(dirname "$DIR")"
+# piped from curl, stdin is the script: questions (rad auth) go to the terminal
+TTY=/dev/stdin; [ -t 0 ] || { [ -r /dev/tty ] && TTY=/dev/tty; }
+
+# ---- 1. the desktop node (setup-desktop.sh)
+say "1/4 the desktop node (tools/setup-desktop.sh) in $DIR"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+if [ -f "$DIR/tools/setup-desktop.sh" ]; then SETUP="$DIR/tools/setup-desktop.sh"
+elif [ -n "$HERE" ] && [ -f "$HERE/../setup-desktop.sh" ]; then SETUP="$HERE/../setup-desktop.sh"
+else
+  command -v curl >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq curl ca-certificates; }
+  SETUP="$(mktemp --suffix=-setup-desktop.sh)"
+  curl -fsSL "$BASE/chaosd6-setup-desktop.txt" -o "$SETUP"
+fi
+LLM_FLAG=(); [ "$LLM" = 1 ] && LLM_FLAG=(--with-llm)
+bash "$SETUP" --dir "$DIR" --seed "$SEED" "${LLM_FLAG[@]}" "${SD[@]}" < "$TTY"
+export NVM_DIR="$HOME/.nvm"; set +u; . "$NVM_DIR/nvm.sh"; nvm use 22 >/dev/null; set -u
+export PATH="$HOME/.radicle/bin:$HOME/.local/bin:$PATH"
+
+# ---- 2. the 1.7B (setup-desktop.sh --with-llm installed it) and the 8B
+if [ "$LLM" = 1 ]; then
+  say "2/4 the 1.7B$([ "$BIG" = 1 ] && echo ' and the 8B') (llama.cpp)"
+  [ "$BIG" = 1 ] && LLM_TIER=big bash "$DIR/tools/llm/llm-desktop.sh" install
+  for _ in $(seq 1 60); do curl -fsS http://127.0.0.1:8095/health >/dev/null 2>&1 && break; sleep 2; done
+  curl -fsS http://127.0.0.1:8095/health >/dev/null 2>&1 && echo "the 1.7B answers on http://127.0.0.1:8095" \
+    || echo "(the 1.7B is still loading: bash $DIR/tools/llm/llm-desktop.sh status)"
+  systemctl --user show-environment >/dev/null 2>&1 \
+    || echo "no systemd in this WSL: after a reboot start it with  bash $DIR/tools/llm/llm-desktop.sh start$([ "$BIG" = 1 ] && echo "  (and LLM_TIER=big … start)")"
+else say "2/4 the 1.7B: skipped (--no-llm)"; fi
+
+# ---- 3. the definition repos and the media, next to the checkout
+clone() {   # name rid
+  local name=$1 rid=$2
+  if [ -d "$PARENT/$name/.git" ]; then
+    echo "-- $name: there, updating"
+    (cd "$PARENT/$name" && { rad sync --fetch --seed "$SEED_NID" >/dev/null 2>&1 || true; } && git pull --ff-only --quiet 2>/dev/null || true)
+  else
+    echo "-- $name ($rid)"
+    rad seed "$rid" --scope all --no-fetch >/dev/null 2>&1 || true
+    (cd "$PARENT" && rad clone "$rid" "$name" --scope all --seed "$SEED_NID" --timeout 20min) \
+      || echo "!! $name did not clone now (the seed may be busy): run this script again"
+  fi
+}
+say "3/4 the definition repos$([ "$RES" = 1 ] && echo ' and the media') in $PARENT"
+if [ "$DEFS" = 1 ]; then for r in "${DEF_REPOS[@]}"; do clone ${r%% *} ${r##* }; done; else echo "definitions: skipped (--no-defs)"; fi
+if [ "$RES" = 1 ]; then clone ${RES_REPO%% *} ${RES_REPO##* }; else echo "media: skipped (--no-resources: pictures from the seed's /pack)"; fi
+[ "$DEFS" = 1 ] && (cd "$DIR/game" && node tools/defs-build.mjs all --check 2>&1 | tail -3) || true
+
+# ---- 4. check
+say "4/4 check"
+(cd "$DIR/game" && node --check peer.mjs && echo "peer.mjs ok")
+if [ "$START" = 1 ]; then
+  if curl -fsS -o /dev/null http://127.0.0.1:7357/ 2>/dev/null; then echo "a launcher already runs on :7357 (not started again)"; START=0; fi
+fi
+if [ "$START" = 1 ]; then
+  setsid bash -c '. "$HOME/.config/chaosd6/env"; cd "$1/game" && exec node start-all.mjs' _ "$DIR" > /tmp/chaosd6-install-check.log 2>&1 &
+  PID=$!
+  ok=0; for _ in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:7357/ 2>/dev/null && { ok=1; break; }; sleep 1; done
+  kill -- -"$PID" 2>/dev/null || kill "$PID" 2>/dev/null || true
+  [ "$ok" = 1 ] && echo "the launcher answers on http://127.0.0.1:7357" || echo "!! the launcher did not answer: see /tmp/chaosd6-install-check.log"
+fi
+cat <<EOF
+
+Done. Play:   chaosd6-play        → open http://127.0.0.1:7357   (a new shell, or: . ~/.bashrc)
+Update:       bash $DIR/tools/desktop/wsl-install.sh --dir $DIR$([ "$BIG" = 1 ] && echo ' --big')
+Your node:    rad self --nid      (seed $SEED_NID)
+EOF

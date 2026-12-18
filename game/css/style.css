@@ -1768,3 +1768,11 @@ html.mobile .wp-more { padding: 5px 14px; font-size: 13px; }
 #comic-view .comic-close { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; padding: 0; line-height: 20px; font-size: 16px;
   color: #f1e6c8; background: #000a; border: 1px solid #f1e6c866; border-radius: 50%; cursor: pointer; }
 html.mobile #comic-view { top: 40px; height: max(200px, calc(100vh - 150px)); }
+
+/* hero comic portrait (js/portrait-picker.js, user 2026-12-18) */
+.pe-cportrait { width: 72px; height: 72px; object-fit: cover; background: #0b0d12; border: 1px solid #1a2130; border-radius: 4px; }
+.pe-cportrait[hidden] { display: none; }
+.pp-img { width: 64px; height: 64px; object-fit: cover; border-radius: 3px; }
+.pp-tile .wp-tname { font-size: 10px; max-height: 2.4em; overflow: hidden; }
+/* the hero's portrait over a comic page's own (main.js comicHero) */
+#comic-view .comic-hero { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }

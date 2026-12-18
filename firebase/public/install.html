@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>chaosD6 — Install</title>
+<meta name="description" content="Install chaosD6: a desktop node on a new WSL Ubuntu with the 1.7B model, or a whole new OCI seed with the 1.7B and the 8B.">
+<style>
+/* install.html — self-contained, same look as architecture.html */
+:root {
+  color-scheme: dark;
+  --bg: #0d1117; --elev: #161b22; --raised: #1c2129; --border: #30363d;
+  --text: #e6edf3; --muted: #8b949e; --link: #58a6ff; --accent: #c98500;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root { color-scheme: light; --bg: #ffffff; --elev: #f6f8fa; --raised: #eef1f4; --border: #d0d7de; --text: #1f2328; --muted: #59636e; --link: #0969da; --accent: #b07400; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--sans); }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+main { max-width: 860px; margin: 0 auto; padding: 28px 18px 60px; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 19px; margin: 34px 0 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+h3 { font-size: 15px; margin: 20px 0 6px; color: var(--accent); }
+.sub { color: var(--muted); margin: 0 0 18px; }
+code { font-family: var(--mono); font-size: 13px; background: var(--raised); border: 1px solid var(--border); border-radius: 5px; padding: 0 4px; overflow-wrap: anywhere; }
+pre { font-family: var(--mono); font-size: 13px; background: var(--elev); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; margin: 8px 0; }
+pre code { background: none; border: 0; padding: 0; }
+ol, ul { padding-left: 22px; }
+li { margin: 4px 0; }
+.note { background: var(--elev); border-left: 3px solid var(--accent); padding: 8px 12px; border-radius: 0 6px 6px 0; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+td, th { border: 1px solid var(--border); padding: 5px 8px; text-align: left; vertical-align: top; }
+th { background: var(--elev); }
+.top { display: flex; gap: 16px; font-size: 14px; margin-bottom: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><a href="/explore">← Explorer</a><a href="/architecture">Architecture</a></div>
+  <h1>Install chaosD6</h1>
+  <p class="sub">Two scripts: a desktop node on a new WSL Ubuntu (with the 1.7B model for the AI bots), and a whole new OCI seed
+    (with the 1.7B and the 8B), set up from your desktop over ssh. Phones and Windows only need the app:
+    <a href="/explore">the download buttons</a> at the bottom of the explorer.</p>
+
+  <h2>1. A desktop node on a new WSL Ubuntu</h2>
+  <h3>Get a new Ubuntu (Windows, PowerShell)</h3>
+<pre><code>wsl --install -d Ubuntu-24.04</code></pre>
+  <p>Make your Linux user when it asks. For the 8B too (<code>--big</code>) give WSL at least 12 GB: in
+    <code>%UserProfile%\.wslconfig</code> put <code>[wsl2]</code> and <code>memory=12GB</code>, then <code>wsl --shutdown</code>.</p>
+  <h3>Run the installer (inside Ubuntu, as your normal user)</h3>
+<pre><code>curl -fsSL https://dimensions-4e9ae.web.app/install/chaosd6-wsl-install.txt | bash</code></pre>
+  <p>Or download it first and read it: <a href="/install/chaosd6-wsl-install.txt">chaosd6-wsl-install.txt</a>
+    (it fetches <a href="/install/chaosd6-setup-desktop.txt">chaosd6-setup-desktop.txt</a>, the desktop setup it runs).</p>
+  <ol>
+    <li>apt packages (sudo asks for your password once), Node 22 through nvm, the Radicle CLI;</li>
+    <li><code>rad auth</code>: <b>your own Radicle identity</b> — an alias and a passphrase (empty = no prompt later). The key stays in <code>~/.radicle</code>;</li>
+    <li>your node, connected to the chaosD6 seed only; the game repo cloned into <code>~/chaosD6</code>, the other repos seeded; <code>npm install</code>;</li>
+    <li>the 1.7B: llama-server + Qwen3-1.7B (1.2 GB, hash-checked) on <code>127.0.0.1:8095</code>, a user service that starts with WSL;</li>
+    <li>working copies of Effects, Skills, Classes, GameModels and the media (Resources, ~1 GB) next to the checkout;</li>
+    <li>a check that the launcher answers.</li>
+  </ol>
+  <h3>Options</h3>
+  <table>
+    <tr><th>flag</th><th>what</th></tr>
+    <tr><td><code>--big</code></td><td>also the 8B (Qwen3-8B, 5 GB) on <code>:8096</code>, for generating effects / NPCs on your PC</td></tr>
+    <tr><td><code>--no-llm</code></td><td>no model (the bots use the seed's)</td></tr>
+    <tr><td><code>--no-resources</code></td><td>no local media (pictures come from the seed)</td></tr>
+    <tr><td><code>--no-defs</code></td><td>no definition-repo working copies (only needed to edit effects / skills / classes / models)</td></tr>
+    <tr><td><code>--dir PATH</code></td><td>where the checkout goes (default <code>~/chaosD6</code>)</td></tr>
+    <tr><td><code>--seed NID@HOST:8776</code></td><td>another seed (a new OCI made with part 2)</td></tr>
+    <tr><td><code>--alias NAME</code>, <code>--branch NAME</code>, <code>--dev</code></td><td>Radicle alias, git branch, python tools for the asset scripts</td></tr>
+  </table>
+  <p>With flags: <code>curl -fsSL https://dimensions-4e9ae.web.app/install/chaosd6-wsl-install.txt | bash -s -- --big</code>.
+    Run it again any time to update.</p>
+  <h3>Play</h3>
+<pre><code>chaosd6-play        # then open http://127.0.0.1:7357 in Windows</code></pre>
+  <div class="note">No systemd in your WSL? The 1.7B then runs in a screen session: after a reboot start it with
+    <code>bash ~/chaosD6/tools/llm/llm-desktop.sh start</code> — or put <code>[boot]</code> <code>systemd=true</code> in
+    <code>/etc/wsl.conf</code> and run <code>wsl --shutdown</code> once.</div>
+
+  <h2>2. A new OCI seed (the 1.7B and the 8B), from your desktop</h2>
+  <h3>Make the VM (OCI console)</h3>
+  <ul>
+    <li>Your own Oracle Cloud account. The Always Free tier allows one account per person — a second seed needs its own owner, or a Pay As You Go account.</li>
+    <li>Compute → Instance: Ubuntu 24.04 (aarch64), shape <b>VM.Standard.A1.Flex, 4 OCPU / 24 GB</b> (the 8B needs ≥ 20 GB), boot volume ≥ 100 GB, a public IP, and paste your ssh public key.</li>
+    <li>Networking → the subnet's security list: ingress TCP <code>22, 80, 443, 8776</code>.</li>
+  </ul>
+  <h3>Run the installer (in WSL, in your chaosD6 checkout from part 1)</h3>
+<pre><code>cd ~/chaosD6
+bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt; --dry-run   # the plan
+bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt;</code></pre>
+  <p>Everything goes over ssh, in this order (<code>--from STEP</code> resumes after a failure):</p>
+  <table>
+    <tr><th>step</th><th>what lands on the VM</th></tr>
+    <tr><td>seed</td><td>radicle-node (:8776) + radicle-httpd + Caddy with a Let's Encrypt certificate for <code>&lt;ip-dashed&gt;.sslip.io</code>, firewall, the repos mirrored and pinned, <code>/rules/</code>, <code>/pack/</code>, the APK, your own chaosD6-Profiles repo + <code>/profiles-push</code></td></tr>
+    <tr><td>files</td><td>the Windows MSI, the iOS zip and their version files in <code>/downloads/</code></td></tr>
+    <tr><td>comics</td><td>the 2560 comic meetings in <code>/pack/</code> (~1.3 GB; <code>--no-comics</code>: not)</td></tr>
+    <tr><td>llm</td><td>the 1.7B (bots, <code>/llm</code>) and the 8B (generation, <code>/llm-big</code>) — llama.cpp, hash-pinned models, an API key that stays on the VM</td></tr>
+    <tr><td>gentest</td><td>the draft test service <code>/gen-test</code> (phones test generated effects / NPCs there)</td></tr>
+    <tr><td>gate</td><td>one door to <code>/llm</code>, <code>/llm-big</code>, <code>/gen-test</code>: the master key or a signed team device</td></tr>
+    <tr><td>bus</td><td>the Nostr fast relay <code>wss://&lt;host&gt;/nostr</code></td></tr>
+    <tr><td>pins</td><td>chaosD6-GameModels and chaosD6-Resources seeded and pinned</td></tr>
+  </table>
+  <p>Other flags: <code>--no-big</code> (only the 1.7B, for a 12 GB VM), <code>--hostname FQDN</code> (your own domain, its A record on the IP),
+    <code>--alias</code>, <code>--email</code> (Let's Encrypt), <code>--upstream</code> / <code>--upstream-www</code> (where the repos and files are copied from).</p>
+  <h3>Afterwards</h3>
+  <ul>
+    <li>The script prints the new seed (<code>NID@host:8776</code>) and the settings: point desktops at it with
+      <code>bash tools/desktop/wsl-install.sh --seed NID@host:8776</code>.</li>
+    <li>The LLM master key: <code>ssh</code> in and <code>sudo cat /etc/chaosd6-llm/api-key</code>; put it in your desktop's <code>llm.json</code>. Rotate it once, as <code>llm-gate-setup.sh</code> says.</li>
+    <li>Phones have the seed built in: pointing them at a new seed needs a new APK.</li>
+  </ul>
+</main>
+</body>
+</html>

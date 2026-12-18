@@ -233,6 +233,8 @@ export function validateCharacter(c, cat) {
     if (x.kind === 'skill' ? !cat.skills[x.id] : x.kind === 'effect' ? !cat.effects[x.id] : true) err.push(`card ${x.uid}: unknown ${x.kind} ${x.id}`);
   }
   if (deckSize(c) < DECK_MIN) err.push(`the deck needs at least ${DECK_MIN} cards (now ${deckSize(c)})`);
+  // the hero's comic portrait (2026-12-18): one of the comic MCP's hero portraits by id ('00'…), or none (seeded by race)
+  if (c.comic_portrait != null && !/^\d{2,3}$/.test(String(c.comic_portrait))) err.push(`unknown comic portrait ${c.comic_portrait}`);
   return err;
 }
 
@@ -271,11 +273,17 @@ export function createCharacter(p, draft, cat, { file = '' } = {}) {
   p.team_order.push(c.id);
   return p;
 }
-// Deck edits only: action counts and where each card sits. Stats / class / resources are locked.
+// Deck edits only: action counts and where each card sits. Stats / class / resources are locked. The comic portrait
+// (2026-12-18) is only a face — it may change at any time ('' = back to the seeded one of the race).
 // `seen: [uid…]` clears the "new" mark of cards taken from kills (the editor glows them until tapped).
-export function editDeck(p, id, { actions, cards, seen }, cat) {
+export function editDeck(p, id, { actions, cards, seen, comic_portrait }, cat) {
   const c = characterOf(p, id) || fail('no such character');
   if (Array.isArray(seen)) for (const x of c.cards) if (seen.includes(x.uid)) x.new = false;
+  if (comic_portrait !== undefined) {
+    if (comic_portrait === '' || comic_portrait === null) delete c.comic_portrait;
+    else if (/^\d{2,3}$/.test(String(comic_portrait))) c.comic_portrait = String(comic_portrait);
+    else fail(`unknown comic portrait ${comic_portrait}`);
+  }
   if (!actions && !Array.isArray(cards)) return p;
   const next = structuredClone(c);
   if (actions) for (const k of ACTION_CODES) if (actions[k] !== undefined) next.actions[k] = Number(actions[k]);

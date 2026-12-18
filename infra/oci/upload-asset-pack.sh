@@ -77,7 +77,10 @@ fi
 if [[ "${COMIC_ONLY:-0}" == "1" ]]; then
   [[ -d "$MEDIA_ROOT/Images/Comic" ]] || { echo "no $MEDIA_ROOT/Images/Comic" >&2; exit 1; }
   : > "$FILELIST"
-  (cd "$MEDIA_ROOT" && find Images/Comic -mindepth 2 -maxdepth 2 -path '*_meets_*' -name 'page_[0-9][0-9].*' \( -name '*.png' -o -name '*.json' \) | sort) > "$MEDIALIST"
+  # + the hero overlay (2026-12-18): each page's page_NN_hero.png mask and Images/Comic/_hero/ (every portrait inked for
+  # every comic slot + face.png + index.json, tools/comic-mcp/hero_overlays.py) — the viewer draws my hero over the page
+  (cd "$MEDIA_ROOT" && { find Images/Comic -mindepth 2 -maxdepth 2 -path '*_meets_*' \( -name 'page_[0-9][0-9].png' -o -name 'page_[0-9][0-9].json' -o -name 'page_[0-9][0-9]_hero.png' \);
+    [[ -d Images/Comic/_hero ]] && find Images/Comic/_hero -type f \( -name '*.webp' -o -name '*.png' -o -name 'index.json' \); } | sort) > "$MEDIALIST"
 fi
 
 COUNT=$(( $(wc -l < "$FILELIST") + $(wc -l < "$MEDIALIST") ))

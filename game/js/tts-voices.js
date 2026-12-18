@@ -462,6 +462,25 @@ export function voiceFor(who = {}) {
     also, mix: mix.map(x => `${x.style}:${x.w}`).join(','), arc: vfx.arc, fx: vfx.fx };
 }
 
+// The race's storyteller (user 2026-12-18: the comic text "that is not said either by you or the NPC should be using the
+// Race story teller voice (Deep and charismatic and nice for the ear)"): one fixed narrator per race — a deep, warm male
+// voice in the race's first English accent (Ryan / Brian / Eric are too light for it), unhurried, clean (no arc, no fx,
+// no style tics); races that share a voice differ a little in pitch and pace. Other languages: a male voice of that
+// language (its own locale first), seeded by the race.
+const TELLER = { 'en-US': ['en-US-ChristopherNeural', 'en-US-AndrewNeural', 'en-US-GuyNeural'], 'en-GB': ['en-GB-ThomasNeural'],
+  'en-IE': ['en-IE-ConnorNeural'], 'en-ZA': ['en-ZA-LukeNeural'], 'en-IN': ['en-IN-PrabhatNeural'], 'en-NZ': ['en-NZ-MitchellNeural'], 'en-AU': ['en-AU-WilliamMultilingualNeural'] };
+export function storytellerVoice(race, lang) {
+  const l = normLang(lang), rk = RACE[race] ? race : '', key = `teller:${rk || 'none'}`;
+  let voice = '';
+  if (langBase(l) === 'en') { const L = TELLER[(RACE[rk]?.[2] || ['en-US'])[0]] || TELLER['en-US']; voice = L[roll(key, 'v', L.length)]; }
+  else {
+    const men = voicesFor(l).filter(v => v.gender === 'male'), exact = men.filter(v => v.name.startsWith(`${l}-`)), own = men.filter(v => !v.multilingual && v.name.startsWith(`${langBase(l)}-`));
+    const pool = exact.length ? exact : own.length ? own : men.length ? men : voicesFor(l);
+    voice = pool[roll(key, `v:${l}`, pool.length)]?.name || 'en-US-ChristopherNeural';
+  }
+  return { voice, rate: -6 + roll(key, 'r', 5), pitch: -13 + roll(key, 'p', 6), volume: 5, gender: 'male', style: 'narrator', also: '', mix: 'narrator:1', arc: null, fx: {} };
+}
+
 // ---- the line's arc and its sound effects (user 2026-12-08: "only the Hz varies — make some voices flickering, some
 // accents, some sound like a dumb person, some speed talking and slow it down with variable Hz like a threatening …").
 // The free Edge voice takes ONE prosody per request (tested 2026-12-08: several <prosody>, contour, <break>, <emphasis>

@@ -95,7 +95,7 @@ import { npcCreatureEntries } from './gamemodels.mjs';
 import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet, voiceShade } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
-import { comicFor, comicRace } from './js/comics.js';   // comic meetings (2026-12-17)
+import { comicFor, comicRace, heroPortraitFor } from './js/comics.js';   // comic meetings (2026-12-17); the hero's comic portrait (2026-12-18)
 import { npcBehaviour, raceModel, personaCandidates } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
 import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, SOUL_SYSTEM, soulPrompt, soulSchema, parseSoul, askJson, seeded, parseMind, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, MIND_REACTIONS_MAX, INFO_SYSTEM, infoPrompt, infoSchema, parseInfo, REACT_SYSTEM, reactPrompt, reactSchema, parseReactions, quizId, slotsFree, MIND_QUESTS_MAX, MIND_QUEST_TURNS, QUEST_SYSTEM, questPrompt, questSchema, parseGenQuest, genQuestCatalog, genQuestLabel } from './npc-mind.mjs';   // NPC minds (2026-12-06)
 import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
@@ -109,7 +109,7 @@ import { rollDice, placeStatBonusToken, placeBestStatToken, rule24Order, TILE_TO
 import { relicUses, relicState, whyNot as relicWhyNot, relicSides, relicOutcomes, relicEditId, relicOf, relicVsOk, relicTokenElem, ridersCsv, ridersOf, limitsCsv, limitsOf, useOf as relicUseOf, limitSwap, killerOf as relicKillerOf } from './relics.mjs';   // City-Heart Relics (2026-12-07)
 import { ROLES, ROLE_NAME, ROLE_ASK, ROLE_DOES, FORMATION_NEAR, SCOUT_SIGHT, SCOUT_MAX, SCOUT_TURNS, SCOUT_SKIP_NEAR, MISSION_TOKEN, MISSION_BONUS_TURNS, MISSION_MAX, MISSION_NEAR, roleMix, mixCsv, mixOf, roleLine, unitFacts, voiceWho, voiceOf, missionPick, missionDone, missionText, bestStat, formationSpot, spikerPrey, scoutDir, scoutGoal, reportText, TT_SYSTEM, ttPrompt, ttSchema, parseTT, ttFallback } from './team-talk.mjs';   // team dialogues (2026-12-07)
 import { ttsCached, ttsCachedArc, ttsPrune, speakable } from './tts.mjs';   // edge-tts for the balloons (2026-12-07)
-import { langBase, voiceText, clickLine, raceKeyOf, voiceFxFor } from './js/tts-voices.js';
+import { langBase, voiceText, clickLine, raceKeyOf, voiceFxFor, storytellerVoice } from './js/tts-voices.js';
 import { parseWbc3Ref, wbc3RefRace } from './js/wbc3.js';   // a look ref → its unit type (the voice)   // b1: the voices of every language
 import { EFFECT_BOT } from './effects.mjs';
 import { effectKind } from './monster-deck.mjs';
@@ -2927,6 +2927,7 @@ function currentStateSnapshot(slim = false) {
     dim_out_until_turn: dimOut ? dimOut.until_turn : -1, dim_out_start_turn: dimOut ? dimOut.start_turn : -1,
     ai_role: AI_ROLE,   // AI skirmish: 'builder' lets every resolver raise my Barricades (reveal `build`)
     ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, ...(teamLed?.size ? { team_led_csv: [...teamLed].sort().join(',') } : {}), ruler_of: myRulerTitles(), watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
+    ...(entity.kind === 'character' && !IS_COMPANION && !NPC_DEF && !SHADOW_OF && myComicPortrait() ? { comic_portrait: myComicPortrait() } : {}),   // 2026-12-18: my comic portrait (roster / hero card); not hashed
     ...(myMind ? { mind_n: String(myMind.ver) } : {}),   // 2026-12-07: my mind's version — heroes ask for it when it changed (evt_mind_request); not hashed
     ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO,...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
     ...(HOMEWARD_TO ? { homeward_to: HOMEWARD_TO } : {}),
@@ -14059,6 +14060,21 @@ function comicsIndex() {
   if (COMICS_INDEX === undefined) { try { COMICS_INDEX = JSON.parse(fsSync.readFileSync(path.join(__dirname, 'comics-index.json'), 'utf8')); } catch { COMICS_INDEX = null; } }
   return COMICS_INDEX;
 }
+// My hero's comic portrait (user 2026-12-18: "your hero will look like the portrait on the comic and in the unit list"):
+// the one my profile character picked (comic_portrait), else a seeded one of my race (js/comics.js heroPortraitFor).
+// It rides on my snapshot (comic_portrait — the roster / hero card of every peer shows it; not read by the resolver) and
+// on a comic meeting (.comic.hp — the viewer draws it over the comic's player portrait). var: the snapshot may ask early.
+var comicPortraitMemo;
+function myComicPortrait() {
+  if (comicPortraitMemo === undefined) {
+    comicPortraitMemo = '';
+    try {
+      const cat = JSON.parse(fsSync.readFileSync(path.join(__dirname, 'js', 'comic_portraits.json'), 'utf8'));
+      comicPortraitMemo = heroPortraitFor(cat, { pick: String(profileChar?.comic_portrait || ''), race: myLookRace(), key: PROFILE_CHAR_ID || CHARACTER_ID || PEER_ID_STRING });
+    } catch { /* no catalog in this build: the comic keeps its own portrait */ }
+  }
+  return comicPortraitMemo;
+}
 // a new meeting with the same villager = talking to it again after COMIC_MEET_GAP_MS: it tells the next story of its list
 const comicMeets = new Map(), COMIC_MEET_GAP_MS = 10 * 60_000;
 function comicMeeting(npcPeerId) {
@@ -14070,13 +14086,15 @@ function comicMeeting(npcPeerId) {
   comicMeets.set(label, { n, at: now });
   const pick = comicFor(idx, { heroRace: MY_RACE, npcRace: c.v.race || c.def.race, npcId: c.p.npc_id, roles: npcRolesOf(c.def), persona: b?.persona?.id || '', pattern: b?.pattern?.id || '', seed: MAP_SEED, key: `${PEER_ID_STRING}:${label}`, n });
   if (pick && (!was || was.n !== n)) console.log(`[${PEER_LABEL}] comic: ${c.p.name || c.def.name} (${c.def.role}, ${b?.persona?.id || '?'}) → ${pick.f}`);
-  return pick ? { ...pick, n } : null;
+  if (pick && ENV.TTS !== '0') comicJob(pick.f, pick.pages, 'en-US');   // its voices start now, before the browser asks (English: the UI's default)
+  const hp = myComicPortrait();
+  return pick ? { ...pick, n, ...(hp ? { hp } : {}) } : null;
 }
 function comicExtra(npcPeerId) {
   try { const comic = comicMeeting(npcPeerId); return comic ? { comic } : {}; } catch (e) { console.warn(`[${PEER_LABEL}] comic: ${e.message}`); return {}; }
 }
-// GET /comic-tts?f=<folder>&p=<page>[&n=<pages>][&lang=] → that page's lines once their mp3s are made: { lines: [{ order,
-// speaker, kind, text, say? (translated), fx?, audio }] }; &l=<order> → that line's mp3. The first ask makes the WHOLE
+// GET /comic-tts?f=<folder>&p=<page>[&n=<pages>][&lang=] → that page's lines: { lines: [{ order, speaker, kind, text,
+// fx?, audio }] }; &l=<order> → that line's mp3 (waits until it is made). The first ask makes the WHOLE
 // comic, page after page in the background (user: "on bulk the TTS to return all the speeches and then reproduce them
 // one by one"), so the next page is ready when the browser turns to it. Voices: the page's cast (race + personality
 // behaviours, temper, the voice styles of its TTS file) through the GameModels voice behaviour, as a villager's own is.
@@ -14091,8 +14109,11 @@ async function comicPageJson(f, p) {
   return abs ? read(abs) : null;
 }
 function comicVoice(f, cast, speaker, lang) {
-  const std = GAMEMODELS?.behaviours?.voice || null, x = speaker !== 'narration' ? cast?.[speaker] : null;
-  if (!x?.race) return voiceOf({ key: `comic:${f}:narrator`, name: 'Narrator', role: 'storyteller', hint: { gender: 'male', age: 'old', style: 'wise' } }, lang || undefined);
+  const std = GAMEMODELS?.behaviours?.voice || null, x = speaker === 'player' || speaker === 'npc' ? cast?.[speaker] : null;
+  // everything not said by the hero or the NPC (narration, captions): the storyteller of the NPC's race — the comic is
+  // set in its world (user 2026-12-18: "Race story teller voice (Deep and charismatic and nice for the ear)")
+  if (!x) return storytellerVoice(`race_${comicRace(cast?.npc?.race || '')}`, lang || undefined);
+  if (!x.race) return voiceOf({ key: `comic:${f}:${speaker}`, name: speaker, hint: {} }, lang || undefined);
   const race = `race_${comicRace(x.race)}`, v = x.voice || {};
   const persona = (GAMEMODELS?.behaviours?.personas || []).find(y => y.id === x.behaviours?.persona) || null;
   // the GameModels voice behaviour (race model + personality + temper); without the catalog, the shade the TTS file carries
@@ -14105,38 +14126,54 @@ function comicVoice(f, cast, speaker, lang) {
   try { who.vfx = voiceFxFor(std, who); } catch {}
   return voiceOf(who, lang || undefined);
 }
-async function comicPageLines(f, p, lang) {
+// a page: its lines at once (from its TTS file — no waiting for the voices) and, once started, one mp3 promise per line
+async function comicPageMeta(f, p, lang) {
   const pg = await comicPageJson(f, p);
   if (!pg) return null;
-  const lines = (Array.isArray(pg.lines) ? pg.lines : []).filter(l => typeof l?.text === 'string' && l.text.trim()).sort((a, b) => (a.order || 0) - (b.order || 0));
-  return Promise.all(lines.map(async (l) => {
-    const out = { order: l.order, speaker: l.speaker, kind: l.kind || 'speech', text: l.text };
-    if (ENV.TTS === '0' || !speakable(l.text)) return out;
-    try {
-      let say = l.text.slice(0, 500);
-      if (lang && langBase(lang) !== 'en') {
-        if (ttsTranslateMod === undefined) ttsTranslateMod = await import('./tts-translate.mjs').catch(() => null);
-        const tr = await ttsTranslateMod?.translateLine?.(say, lang)?.catch?.(() => null);
-        if (typeof tr === 'string' && tr.trim()) { say = tr.trim().slice(0, 500); out.say = say; }
+  const say = ENV.TTS !== '0';
+  const out = (Array.isArray(pg.lines) ? pg.lines : []).filter(l => typeof l?.text === 'string' && l.text.trim()).sort((a, b) => (a.order || 0) - (b.order || 0))
+    .map((l) => {
+      const out = { order: l.order, speaker: l.speaker, kind: l.kind || 'speech', text: l.text, audio: say && speakable(l.text) };
+      if (out.audio) {
+        const vo = comicVoice(f, pg.cast, l.speaker, lang);
+        if (vo.fx && Object.keys(vo.fx).length) out.fx = vo.fx;
+        Object.defineProperty(out, 'vo', { value: vo, enumerable: false });
       }
-      const vo = comicVoice(f, pg.cast, l.speaker, lang);
-      const { file, hit } = await ttsCachedArc(TTS_DIR, voiceText(say, vo.style, say.length, vo.also), vo, vo.arc);
-      if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
-      Object.defineProperty(out, 'file', { value: file, enumerable: false });
-      if (vo.fx && Object.keys(vo.fx).length) out.fx = vo.fx;
-    } catch (e) { if (!ttsWarned) { ttsWarned = true; console.warn(`[${PEER_LABEL}] tts (comic): ${e.message} — the comic stays silent`); } }
-    return out;
-  }));
+      return out;
+    });
+  // where the player's portrait sits on this page (comic MCP hero_masks): the viewer draws my hero's over it
+  if (pg.hero && typeof pg.hero === 'object') out.hero = { key: String(pg.hero.key || ''), x: pg.hero.x | 0, y: pg.hero.y | 0, w: pg.hero.w | 0, h: pg.hero.h | 0, mask: String(pg.hero.mask || '') };
+  return out;
 }
+async function comicLineFile(l, lang) {
+  if (!l.audio || !l.vo) return null;
+  try {
+    let say = l.text.slice(0, 500);
+    if (lang && langBase(lang) !== 'en') {
+      if (ttsTranslateMod === undefined) ttsTranslateMod = await import('./tts-translate.mjs').catch(() => null);
+      const tr = await ttsTranslateMod?.translateLine?.(say, lang)?.catch?.(() => null);
+      if (typeof tr === 'string' && tr.trim()) say = tr.trim().slice(0, 500);
+    }
+    const vo = l.vo, { file, hit } = await ttsCachedArc(TTS_DIR, voiceText(say, vo.style, say.length, vo.also), vo, vo.arc);
+    if (!hit) ttsPrune(TTS_DIR, TTS_CAP_BYTES);
+    return file;
+  } catch (e) { if (!ttsWarned) { ttsWarned = true; console.warn(`[${PEER_LABEL}] tts (comic): ${e.message} — the comic stays silent`); } return null; }
+}
+// the whole comic: page after page (a page's lines at once), each line's mp3 its own promise — the browser plays the first
+// line of page 1 as soon as that one is made (2026-12-17: waiting for page 1's every line took ~7 s), the rest follow
 function comicJob(f, pages, lang) {
   const k = `${f}|${lang}`;
   let J = comicJobs.get(k);
   if (!J) {
     J = [];
     let prev = Promise.resolve();
-    // one page after another (a page's few lines at once): page 1 is ready first, the rest follow while it is read
-    for (let p = 1; p <= pages; p++) { const run = prev.then(() => comicPageLines(f, p, lang)); J.push(run); prev = run.catch(() => null); }
-    for (const pr of J) pr.catch(() => {});
+    for (let p = 1; p <= pages; p++) {
+      const meta = comicPageMeta(f, p, lang).catch(() => null);
+      const files = prev.then(() => meta).then(ls => new Map((ls || []).map(l => [String(l.order), comicLineFile(l, lang)])));
+      prev = files.then(m => Promise.all(m.values())).catch(() => null);
+      J.push({ meta, files });
+    }
+    for (const x of J) x.files.catch(() => {});
     comicJobs.set(k, J);
     if (comicJobs.size > 8) comicJobs.delete(comicJobs.keys().next().value);
   }
@@ -14147,16 +14184,17 @@ async function comicTtsServe(req, res) {
   const head = { 'access-control-allow-origin': '*' };
   if (!COMIC_DIR_RE.test(f) || !(p >= 1 && p <= 9)) { res.writeHead(400, head); res.end(); return; }
   const pages = Math.min(9, Math.max(p, Number(u.searchParams.get('n')) || 6));
-  const lines = await (comicJob(f, pages, lang)[p - 1] || Promise.resolve(null)).catch(() => null);
+  const pg = comicJob(f, pages, lang)[p - 1];
+  const lines = pg ? await pg.meta : null;
   if (!lines) { res.writeHead(404, head); res.end(); return; }
   if (u.searchParams.has('l')) {
-    const l = lines.find(x => String(x.order) === u.searchParams.get('l'));
-    const data = l?.file ? await fs.readFile(l.file).catch(() => null) : null;
+    const file = await ((await pg.files.catch(() => null))?.get(String(u.searchParams.get('l'))) || null);
+    const data = file ? await fs.readFile(file).catch(() => null) : null;
     if (!data) { res.writeHead(204, head); res.end(); return; }
     res.writeHead(200, { ...head, 'content-type': 'audio/mpeg', 'cache-control': 'no-cache' }); res.end(data); return;
   }
   res.writeHead(200, { ...head, 'content-type': 'application/json', 'cache-control': 'no-cache' });
-  res.end(JSON.stringify({ f, p, lines: lines.map(l => ({ ...l, audio: !!l.file })) }));
+  res.end(JSON.stringify({ f, p, lines, ...(lines.hero ? { hero: lines.hero } : {}) }));
 }
 
 // ---- hero ↔ hero (parley.mjs) ----

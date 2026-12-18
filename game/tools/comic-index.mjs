@@ -29,10 +29,26 @@ for (const f of fs.readdirSync(DIR).sort()) {
 }
 const out = JSON.stringify({ schema: 'chaosd6.comics_index/1', base: 'Images/Comic', count: n,
   note: 'built by tools/comic-index.mjs from chaosD6-Resources; row = [type, folder, npc id, npc persona, npc pattern, pages]', comics }) + '\n';
+// The hero portraits (2026-12-18): the comic MCP's hero_overlays.py writes Images/Comic/_hero/index.json (every portrait
+// inked for every comic slot) → js/comic_portraits.json: what the character editor offers, what the comic viewer draws
+// over a page, and the hero's face in the roster / hero card (js/comics.js heroPortraitFor).
+const OUT2 = path.join(HERE, '..', 'js', 'comic_portraits.json');
+let out2 = null;
+try {
+  const hi = JSON.parse(fs.readFileSync(path.join(DIR, '_hero', 'index.json'), 'utf8'));
+  const races = {};
+  for (const [id, p] of Object.entries(hi.portraits || {}).sort()) (races[p.race || 'other'] ||= []).push(id);
+  out2 = JSON.stringify({ schema: 'chaosd6.comic_portraits/1', base: 'Images/Comic/_hero', count: Object.keys(hi.portraits || {}).length,
+    note: 'built by tools/comic-index.mjs from chaosD6-Resources Images/Comic/_hero/index.json (tools/comic-mcp/hero_overlays.py)',
+    slots: hi.slots || {}, portraits: hi.portraits || {}, races }) + '\n';
+} catch { console.warn('comic-index: no Images/Comic/_hero/index.json (run hero_overlays.py portraits) — js/comic_portraits.json left as it is'); }
 if (process.argv.includes('--check')) {
   const cur = fs.existsSync(OUT) ? fs.readFileSync(OUT, 'utf8') : '';
-  console.log(cur === out ? `comic-index: up to date (${n} comics)` : 'comic-index: OUT OF DATE — run node tools/comic-index.mjs');
-  process.exit(cur === out ? 0 : 1);
+  const cur2 = out2 && fs.existsSync(OUT2) ? fs.readFileSync(OUT2, 'utf8') : out2;
+  const ok = cur === out && cur2 === out2;
+  console.log(ok ? `comic-index: up to date (${n} comics)` : 'comic-index: OUT OF DATE — run node tools/comic-index.mjs');
+  process.exit(ok ? 0 : 1);
 }
 fs.writeFileSync(OUT, out);
+if (out2) { fs.writeFileSync(OUT2, out2); console.log(`comic-index: hero portraits → ${path.relative(process.cwd(), OUT2)} (${(out2.length / 1024).toFixed(0)} KB)`); }
 console.log(`comic-index: ${n} comics in ${Object.keys(comics).length} race pairs${bad ? `, ${bad} incomplete skipped` : ''} → ${path.relative(process.cwd(), OUT)} (${(out.length / 1024).toFixed(0)} KB)`);

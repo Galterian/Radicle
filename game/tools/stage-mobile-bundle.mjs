@@ -73,6 +73,9 @@ for (const d of DATA_DIRS) {
 // The WBC3 look catalog of the new-character picker (js/wbc3.js, ~45 KB): read by wbc3-catalog.mjs and served at
 // /js/wbc3_units.json. Only the catalog ships — the sprite sheets load on demand from the OCI /pack/ (user 2026-12-01).
 copies.push([path.join(GAME, 'js/wbc3_units.json'), path.join(DEST, 'js/wbc3_units.json')]);
+// The comic meetings' index (peer.mjs comicsIndex, 2026-12-17): which comics exist — their pages load on demand from the OCI /pack/.
+copies.push([path.join(GAME, 'comics-index.json'), path.join(DEST, 'comics-index.json')]);
+copies.push([path.join(GAME, 'js/comic_portraits.json'), path.join(DEST, 'js/comic_portraits.json')]);   // the hero comic portraits (2026-12-18)
 copies.push([path.join(ROOT, 'assets/features/feature_table.json'), path.join(DEST, 'js/catalog/feature_table.json')]);
 copies.push([path.join(ROOT, 'assets/terrain_bigfeatures/bigfeature_table.json'), path.join(DEST, 'js/catalog/bigfeature_table.json')]);
 for (const f of fs.readdirSync(path.join(ROOT, 'data')).filter(f => f.endsWith('.json'))) copies.push([path.join(ROOT, 'data', f), path.join(DEST, 'data', f)]);
