@@ -4613,7 +4613,13 @@ function bootRevealPending() {
   if (bootWideUntil < 0) bootWideUntil = hg.action + BOOT_WIDE_ACTIONS;
   if (TEST_NO_BOOT_WAIT || hg.action >= bootWideUntil || Date.now() > phaseEndsAt + HANDSHAKE_HARD_CAP_MS) return false;
   const committed = commitsSeen.get(hg.action), seen = revealsSeen.get(hg.action) || new Set();
-  return !!committed && [...committed].some(id => id !== PEER_ID_STRING && !seen.has(id) && (peersPublic.get(id)?.life ?? 1) > 0);
+  if (!!committed && [...committed].some(id => id !== PEER_ID_STRING && !seen.has(id) && (peersPublic.get(id)?.life ?? 1) > 0)) return true;
+  // …and every member of my frozen round with neither its reveal nor its fallback here (swarm-0037 T18.R2: P-Agent3, a
+  // joiner one action in, held no commit and no fallback of foe-1 / foe-2 — fallbacks go out an action ahead, before it
+  // came — and resolved without Ridge Runnet's Charge that pushed it on every other node; both reveals came an action late)
+  if (roundMembers.action !== hg.action) return false;
+  return roundMembers.ids.some(id => id !== PEER_ID_STRING && !seen.has(id) && (peersPublic.get(id)?.life ?? 1) > 0
+    && !hg.tape.some(e => e.type === 'evt_fallback' && e.actor_peer_id === id && e.turn === hg.turn && e.round === hg.round));
 }
 // Reveals that still arrive after we closed their action — each one is an action our resolver missed.
 let lateReveals = 0, lateMemberReveals = 0;
