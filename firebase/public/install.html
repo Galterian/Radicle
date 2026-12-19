@@ -57,7 +57,7 @@ th { background: var(--elev); }
   <p>Or download it first and read it: <a href="/install/chaosd6-wsl-install.txt">chaosd6-wsl-install.txt</a>
     (it fetches <a href="/install/chaosd6-setup-desktop.txt">chaosd6-setup-desktop.txt</a>, the desktop setup it runs).</p>
   <ol>
-    <li>apt packages (sudo asks for your password once), Node 22 through nvm, the Radicle CLI;</li>
+    <li>apt packages (sudo asks for your password once), Node 22 through nvm (an existing Node 22 and your nvm default are kept), Radicle 1.10.3 — the version the whole network runs;</li>
     <li><code>rad auth</code>: <b>your own Radicle identity</b> — an alias and a passphrase (empty = no prompt later). The key stays in <code>~/.radicle</code>;</li>
     <li>your node, connected to the chaosD6 seed only; the game repo cloned into <code>~/chaosD6</code>, the other repos seeded; <code>npm install</code>;</li>
     <li>the 1.7B: llama-server + Qwen3-1.7B (1.2 GB, hash-checked) on <code>127.0.0.1:8095</code>, a user service that starts with WSL;</li>
@@ -83,17 +83,48 @@ th { background: var(--elev); }
     <code>bash ~/chaosD6/tools/llm/llm-desktop.sh start</code> — or put <code>[boot]</code> <code>systemd=true</code> in
     <code>/etc/wsl.conf</code> and run <code>wsl --shutdown</code> once.</div>
 
-  <h2>2. A new OCI seed (the 1.7B and the 8B), from your desktop</h2>
-  <h3>Make the VM (OCI console)</h3>
-  <ul>
-    <li>Your own Oracle Cloud account. The Always Free tier allows one account per person — a second seed needs its own owner, or a Pay As You Go account.</li>
-    <li>Compute → Instance: Ubuntu 24.04 (aarch64), shape <b>VM.Standard.A1.Flex, 4 OCPU / 24 GB</b> (the 8B needs ≥ 20 GB), boot volume ≥ 100 GB, a public IP, and paste your ssh public key.</li>
-    <li>Networking → the subnet's security list: ingress TCP <code>22, 80, 443, 8776</code>.</li>
-  </ul>
-  <h3>Run the installer (in WSL, in your chaosD6 checkout from part 1)</h3>
+  <h2>2. Set up an OCI machine: a new seed (the 1.7B and the 8B)</h2>
+  <p>Three steps: the OCI sign-up, the prerequisites (once), then the install script — it makes the VM (terraform) and
+    installs everything on it (ssh).</p>
+  <h3>1. The OCI sign-up: an Oracle Cloud Always Free account</h3>
+  <ol>
+    <li>Sign up at <a href="https://signup.oraclecloud.com/"><b>signup.oraclecloud.com</b></a> (the Always Free tier). One account per
+      person: a card in your own name is checked (nothing is charged on Always Free). A second seed needs its own owner, or a Pay As You Go account.</li>
+    <li><b>Pick the home region with care</b> — it cannot be changed later, and the free Ampere VM (A1) is only free there.
+      Close to you, e.g. <i>Germany Central (Frankfurt)</i> = <code>eu-frankfurt-1</code>.</li>
+    <li>Wait for the mail “Your account is ready” (minutes up to a day), then sign in at <a href="https://cloud.oracle.com">cloud.oracle.com</a>.</li>
+  </ol>
+  <h3>2. The prerequisites</h3>
+  <ol>
+    <li>Your desktop with the game: the WSL install of part 1 (<code>~/chaosD6</code>, Node 22, Radicle 1.10.3).</li>
+  </ol>
+  <p><b>The API key</b> (so the script may create the VM in your account):</p>
+  <ol>
+    <li>In the console: the <b>profile icon</b> (top right) → <b>My profile</b> → <b>API keys</b> (left, under Resources) → <b>Add API key</b>.</li>
+    <li>Choose <b>Generate API key pair</b> → <b>Download private key</b>. In your WSL Ubuntu save it as <code>~/.oci/oci_api_key.pem</code>:
+<pre><code>mkdir -p ~/.oci && cp "/mnt/c/Users/&lt;you&gt;/Downloads/&lt;the-downloaded&gt;.pem" ~/.oci/oci_api_key.pem && chmod 600 ~/.oci/oci_api_key.pem</code></pre></li>
+    <li>Click <b>Add</b>. The console shows a <b>Configuration file preview</b> (user, fingerprint, tenancy, region, key_file): copy it into
+      <code>~/.oci/config</code> (<code>nano ~/.oci/config</code>, paste) and change its last line to <code>key_file=~/.oci/oci_api_key.pem</code>.</li>
+  </ol>
+  <div class="note">The key is yours: it stays in <code>~/.oci</code> on your machine. The script only reads the tenancy and the
+    region from the config and hands the key to terraform.</div>
+  <h3>3. The install script: <code>install-oci.sh</code></h3>
+  <ol>
+    <li>From your desktop, in your chaosD6 checkout:
 <pre><code>cd ~/chaosD6
-bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt; --dry-run   # the plan
-bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt;</code></pre>
+bash infra/oci/install-oci.sh --dry-run   # the plan: what terraform would make
+bash infra/oci/install-oci.sh</code></pre></li>
+    <li>It installs the Terraform CLI (asks for your password), makes the VM's ssh key <code>infra/oci/new-vm/keys/oci_seeder</code>
+      (keep it: it is how you reach the VM), and creates the VM: <b>A1.Flex 4 OCPU / 24 GB</b> (all of the free Ampere share; the 8B needs ≥ 20 GB),
+      Ubuntu, 100 GB, its own network with 22, 80, 443 and 8776 open. Its terraform state stays in <code>infra/oci/new-vm/</code>.</li>
+    <li>“Out of host capacity” is common for the free A1: it tries the region's other availability domains; still full — run it again later,
+      or <code>--tf-rounds 12</code> keeps trying for two hours.</li>
+    <li>Then, over ssh, everything below (most of the time is the models' and the comics' download). Run it again any time: it keeps the
+      same VM and updates it.</li>
+  </ol>
+  <p>Made the VM yourself in the console (Ubuntu 24.04 aarch64, the same shape, boot volume ≥ 100 GB, a public IP, ingress TCP
+    <code>22, 80, 443, 8776</code> in its subnet's security list, your ssh key)? Then:
+    <code>bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci-key&gt;</code> (<code>--dry-run</code> shows the plan first).</p>
   <p>Everything goes over ssh, in this order (<code>--from STEP</code> resumes after a failure):</p>
   <table>
     <tr><th>step</th><th>what lands on the VM</th></tr>
@@ -112,7 +143,7 @@ bash infra/oci/install-oci.sh ubuntu@&lt;public-ip&gt; --key ~/.ssh/&lt;your-oci
   <ul>
     <li>The script prints the new seed (<code>NID@host:8776</code>) and the settings: point desktops at it with
       <code>bash tools/desktop/wsl-install.sh --seed NID@host:8776</code>.</li>
-    <li>The LLM master key: <code>ssh</code> in and <code>sudo cat /etc/chaosd6-llm/api-key</code>; put it in your desktop's <code>llm.json</code>. Rotate it once, as <code>llm-gate-setup.sh</code> says.</li>
+    <li>The LLM master key: <code>ssh -i infra/oci/new-vm/keys/oci_seeder ubuntu@&lt;ip&gt;</code> and <code>sudo cat /etc/chaosd6-llm/api-key</code>; put it in your desktop's <code>llm.json</code>. Rotate it once, as <code>llm-gate-setup.sh</code> says.</li>
     <li>Phones have the seed built in: pointing them at a new seed needs a new APK.</li>
   </ul>
 </main>

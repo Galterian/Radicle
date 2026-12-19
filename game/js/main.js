@@ -3156,7 +3156,7 @@ function myPermCards() {
   return myPermanents().filter(id => !id.startsWith('class_')).map(id => ({
     id, name: id.replace(/^(skill|effect)_/, '').replace(/_/g, ' '), die: power[id] || 0, every: every.has(id),
     action: fxUi(id).perm_action === 'aura' && every.has(id) ? 'aura' : fxUi(id).perm_action === 'bonus' ? 'bonus'
-      : fxUi(id).perm_action === 'bless' ? 'bless' : fxUi(id).perm_action === 'retrap' ? 'retrap' : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast' : fxUi(id).possess && state.possessMode === 'phylactery' ? 'phylactery' : null,
+      : fxUi(id).perm_action === 'bless' ? 'bless' : fxUi(id).perm_action === 'retrap' ? 'retrap' : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast' : fxUi(id).perm_action === 'consume' ? 'consume' : fxUi(id).possess && state.possessMode === 'phylactery' ? 'phylactery' : null,
   })).map(p => !fxUi(p.id).possess ? p : { ...p, name: state.possessMode === 'phylactery' ? 'phylactery' : 'possess' });
 }
 // Possess (user ruling 2026-11-17): what the Possess permanent holds — the creature I play, or the Phylactery's aim.
@@ -3184,7 +3184,7 @@ function permShortcutsForIds(permIds, entity) {
       : fxUi(id).perm_action === 'bonus' ? 'bonus'
       : fxUi(id).perm_action === 'bless' ? 'bless'
       : fxUi(id).perm_action === 'retrap' ? 'retrap'
-      : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast'
+      : fxUi(id).perm_action === 'cast' && every.has(id) ? 'cast' : fxUi(id).perm_action === 'consume' ? 'consume'
       : fxUi(id).possess && (entity?.possess_mode || (entity?.peer_id === state.myPeerId ? state.possessMode : null)) === 'phylactery' ? 'phylactery'
       : null;
     const key = action && ki < PERM_SHORTCUT_KEYS.length ? PERM_SHORTCUT_KEYS[ki++] : null;
@@ -3288,6 +3288,7 @@ function renderPerms() {
       : fxUi(p.id).summon ? `${p.name} (6) — holds ${mySummoned().map(x => x.name).join(', ') || 'your creature / ward'}; an enemy needs a 6 to destroy it, then the creature vanishes and its card goes to your archive`
       : p.action === 'bless' ? `${fxUi(p.id).perm_help || p.name} — holds ${blessed?.name || 'nothing'}${blessed ? ': click to cast it from here (its card stays); click again to cancel and pick another card' : ': click, then an effect card in hand'} (key ${key || '·'})`
       : p.action === 'cast' ? `${fxUi(p.id).perm_help || p.name} — click to cast ${p.name} from it (the permanent stays) (key ${key || '·'})`
+      : p.action === 'consume' ? `${fxUi(p.id).perm_help || p.name} (key ${key || '·'})`
       : p.action === 'retrap' ? `${p.name} — click, then an effect card in hand: it becomes the trap under it (the old card is discarded) (key ${key || '·'})`
       : fxUi(p.id).perm_help ? `${fxUi(p.id).perm_help}${key ? ` (key ${key})` : ''}` : '';
     // Every permanent's hover / tap shows its card's full rule first, then what the holder does with it (2026-11-28:
@@ -3305,6 +3306,7 @@ function renderPerms() {
     const cd = hasteSpent ? (plans.length ? `⚡ ${plans.map(b => b.action).join('▸')} ✓` : '⚡ next turn') : p.action === 'bonus' && plans.length ? `⚡ ${plans.map(b => b.action).join('▸')}` : p.action === 'bonus' && state.bonusMode ? `⚡ pick ${plans.length + 1}/${state.bonus?.max || 1}`
       : p.action === 'bless' ? (permCasting ? `✨ ${blessed?.name || 'cast'}` : state.blessMode ? '📎 pick a card' : blessed ? `📎 ${blessed.name}` : 'empty')
       : p.action === 'cast' ? (permCasting ? '✨ casting' : '✨ cast')
+      : p.action === 'consume' ? (permCasting ? '✨ ∀ casting' : '✨ spend ∀')
       : fxUi(p.id).possess ? possessPermLine()
       : p.action === 'retrap' && state.retrapMode ? '🪤 pick a card'
       : trapLine ? `${trapLine}${p.die ? ` ⚄${p.die}` : ''}`
@@ -3449,6 +3451,13 @@ function clickPermanent(k) {
     // Traps Mastery (user 2026-12-07): click, then an effect card in hand — it becomes the trap under the permanent.
     state.retrapMode = !state.retrapMode;
     logUI(state.retrapMode ? '🪤 Traps Mastery: click an effect card in hand — it becomes the trap (the old card is discarded)' : 'trap swap cancelled', 'phase');
+    renderDeck(); renderPerms();
+  }
+  if (p.action === 'consume') {
+    // Awake (user 2026-12-19): spend the permanent — its card is cast as the ∀ (toggle; the permanent goes when it lands).
+    send({ kind: 'perm_cast', holder: p.id });
+    if (state.permCast !== p.id) clearQueuePick();
+    logUI(state.permCast === p.id ? 'cast from the permanent cancelled' : `✨ ${p.name} ∀ from the permanent — Posture / Empty Posture emits it; the permanent is spent when it lands`, 'phase');
     renderDeck(); renderPerms();
   }
   if (p.action === 'cast') {

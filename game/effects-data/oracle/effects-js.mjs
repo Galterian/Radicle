@@ -76,7 +76,7 @@ export const EFFECT_RULES_JS = {
   effect_throw:         { damage: 'delta', scope: 'target', throwTokens: true },   // 2026-12-07: damage + the target's best token onto my tile (∀ all)
   effect_metaphysics:   { damage: 'delta', scope: 'target', squeeze: 1, everySqueeze: 3 },   // 2026-12-06: the squeeze (links kind squeeze), peer.mjs    // no enemy adjacent: move a nearby feature / trap onto the chosen free tile
   effect_disruption:    { damage: 'delta', scope: 'target', tileTarget: true, surgery: 'split' },    // no enemy adjacent: move any visible trap (even under an enemy) onto the chosen free tile
-  effect_awake:         { tileTarget: true, surgery: 'awake', permanent: true, channel: { stop: 'break' }, everyOutlastsChannel: true },   // (the extra "until contact" stop is keyed on effect_awake in peer.mjs — the validator only bounds stop 'break') move me / an ally in contact / a building or wall within 2 — clicked tile or the most beneficial spot within 10 (game/awake.mjs → cast.awake); channel: a Harmony token each action until contact; ∀ = the permanent stays + the target's stat (peer.mjs)
+  effect_awake:         { tileTarget: true, surgery: 'awake', permanent: true, channel: { stop: 'break' }, everyOutlastsChannel: true, permConsumeEvery: true },   // (the extra "until contact" stop is keyed on effect_awake in peer.mjs — the validator only bounds stop 'break') move me / an ally in contact / a building or wall within 2 — clicked tile or the most beneficial spot within 10 (game/awake.mjs → cast.awake); channel: a Harmony token each action until contact; ∀ = the permanent stays + the target's stat (peer.mjs)
   effect_balefire:      { damage: 'delta', scope: 'target', permanent: true, fixedPower: 6, draw: 5, completesWithoutTarget: true, permTurns: 1, bonusPlans: 9, bonusOneEmission: true },   // Balefire(6): +5 cards, every card an instant until the end of my next turn
   effect_poison:        { damage: 'delta', scope: 'target', trap: { trigger: 'targeted', mode: 'damage' }, everyInstant: true },   // + the card stays as a trap under me
   effect_space_bending: { damage: 'delta', scope: 'target', lock: 1, everyTeleportBuilding: true },           // 2026-12-07: no alt trap; ∀ a teleport building (peer.mjs)
@@ -94,7 +94,7 @@ export const EFFECT_RULES_JS = {
   effect_combustion:     { scope: 'target', statPenalty: ['elem_harmony'], permanent: true, channel: { stop: 'break' } },
   effect_mutate:         { scope: 'self_or_enemy', swapTokens: true, statBonusBest: true, everyCastFrom: true },   // on me: best for me; on an enemy: worst for them
   effect_nature_embrace: { scope: 'self', swapTokens: true, statBonusBest: true, everyCastFrom: true },
-  effect_potion_brew:    { scope: 'self_or_ally', statBonus: ['elem_vitality'], everyCastFrom: true },
+  effect_potion_brew:    { scope: 'self_or_ally', statBonus: ['elem_vitality'], everyCastFrom: true, statBonusBest: true, allyFirst: true },   // 2026-12-19: an ally in contact first; the stat with no bonus token (statBonusBest)
   effect_artifice:       { scope: 'self', statBonus: ['elem_earth'], tileTarget: true, altTileToken: true, statBonusBest: true },   // with a tile (mine / adjacent): an element bonus token there instead
   // locks
   effect_fossilization: { scope: 'target', lockRestOfTurn: true, selfTileTokens: ['elem_earth'], selfShieldTokens: ['elem_earth'], tileTokenChoice: ['elem_earth', 'elem_vitality'], tokenRetryKeeps: true },
@@ -248,6 +248,14 @@ export function resolveEffectJs(ctx, cast) {
     case 'self_or_enemy': recipients = [declared && declared !== me && alive(declared) && visible(declared) && ctx.enemyOf(me, declared) && ctx.dist(me, declared) <= 1 ? declared : me]; break;
     case 'self': recipients = [me]; break;
     default: recipients = [];
+  }
+  // allyFirst (Potion Brew, user 2026-12-19: "If there is an ally around brew to the ally at first priority"): no valid
+  // ally clicked → the ally in contact with the fewest stats holding a bonus token (tie: the most hurt, then id); none → me.
+  if (rule.allyFirst && !aura && !cast.aura && recipients[0] === me) {
+    const covered = (id) => new Set((ctx.statTokensOf ? [...ctx.statTokensOf(id)] : []).filter(t => t.value > 0).map(t => t.stat)).size;
+    const allies = ctx.peers().filter(id => id !== me && alive(id) && !ctx.enemyOf(me, id) && ctx.dist(me, id) <= 1)
+      .sort((a, b) => covered(a) - covered(b) || ctx.lifeOf(a) - ctx.lifeOf(b) || a.localeCompare(b));
+    if (allies.length) { recipients = [allies[0]]; out.notes.push(`potion brew: for the ally in contact ${allies[0]} (an ally first)`); }
   }
   if (aura && (rule.scope === 'self' || rule.scope === 'self_or_ally')) {
     recipients = [...new Set([...recipients, ...ctx.peers().filter(id => id !== me && alive(id) && !ctx.enemyOf(me, id) && ctx.dist(me, id) <= 1)])].sort();

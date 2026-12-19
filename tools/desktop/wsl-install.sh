@@ -57,6 +57,8 @@ SEED_NID="${SEED%%@*}"
 say() { printf '\n\033[1;33m== %s\033[0m\n' "$*"; }
 [ "$(id -u)" != 0 ] || { echo "run this as your normal user, not root (sudo is asked for when needed)" >&2; exit 1; }
 grep -qi microsoft /proc/version 2>/dev/null || echo "(this is not WSL — it works on any Ubuntu / Debian too)"
+# WSL appends Windows' PATH (/mnt/c/…): a Windows node / npm there breaks nvm — only the Linux ones (field test 2026-12-19)
+PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd: -)"; export PATH
 DIR="${DIR/#\~/$HOME}"; PARENT="$(dirname "$DIR")"
 # piped from curl, stdin is the script: questions (rad auth) go to the terminal
 TTY=/dev/stdin; [ -t 0 ] || { [ -r /dev/tty ] && TTY=/dev/tty; }
@@ -73,7 +75,7 @@ else
 fi
 LLM_FLAG=(); [ "$LLM" = 1 ] && LLM_FLAG=(--with-llm)
 bash "$SETUP" --dir "$DIR" --seed "$SEED" "${LLM_FLAG[@]}" "${SD[@]}" < "$TTY"
-export NVM_DIR="$HOME/.nvm"; set +u; . "$NVM_DIR/nvm.sh"; nvm use 22 >/dev/null; set -u
+export NVM_DIR="$HOME/.nvm"; set +eu; . "$NVM_DIR/nvm.sh"; nvm use 22 >/dev/null; set -eu   # nvm is not written for set -eu
 export PATH="$HOME/.radicle/bin:$HOME/.local/bin:$PATH"
 
 # ---- 2. the 1.7B (setup-desktop.sh --with-llm installed it) and the 8B
@@ -122,5 +124,5 @@ cat <<EOF
 
 Done. Play:   chaosd6-play        → open http://127.0.0.1:7357   (a new shell, or: . ~/.bashrc)
 Update:       bash $DIR/tools/desktop/wsl-install.sh --dir $DIR$([ "$BIG" = 1 ] && echo ' --big')
-Your node:    rad self --nid      (seed $SEED_NID)
+Your node:    rad self --did      (seed $SEED_NID)
 EOF

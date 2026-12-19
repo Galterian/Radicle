@@ -1173,7 +1173,7 @@ const effectUiOf = (id) => {
   if (r.everyInstant) o.every_instant = true;
   if (r.hides) o.hides = true;
   if (isLinkPerm(id)) o.link = true;
-  if (r.everyWidens) o.perm_action = 'aura'; else if (r.bonusPlans) o.perm_action = 'bonus'; else if (r.blessAttach) o.perm_action = 'bless'; else if (r.trapAttach) o.perm_action = 'retrap'; else if (r.everyCastFrom) o.perm_action = 'cast';
+  if (r.everyWidens) o.perm_action = 'aura'; else if (r.bonusPlans) o.perm_action = 'bonus'; else if (r.blessAttach) o.perm_action = 'bless'; else if (r.trapAttach) o.perm_action = 'retrap'; else if (r.everyCastFrom) o.perm_action = 'cast'; else if (r.permConsumeEvery) o.perm_action = 'consume';
   if (u.target_hint) o.target_hint = u.target_hint;
   if (u.perm_help) o.perm_help = u.perm_help;
   if (r.summon) o.summon = true;
@@ -2539,8 +2539,11 @@ function permCastCard(holder) {
   const r = EFFECT_RULES[holder] || {};
   if (r.blessAttach) { const ch = entity.channels.find(x => x.holder === holder && x.stop === 'held'); return ch ? heldCards.find(c => c.card_id === ch.card_id && c.kind === 'effect') || null : null; }
   if (r.everyCastFrom && entity.everyPerms.has(holder)) return heldCards.find(c => c.effect_id === holder && c.kind === 'effect') || null;
+  // flags.permConsumeEvery (Awake, user 2026-12-19): any standing copy — its card is cast as the ∀ and the permanent is spent
+  if (r.permConsumeEvery) return heldCards.find(c => c.effect_id === holder && c.kind === 'effect') || null;
   return null;
 }
+const permConsumes = (holder) => !!EFFECT_RULES[holder]?.permConsumeEvery && holder !== entity.classId;
 // A card of a cast: in my hand, or held under the permanent it is cast from.
 const castCardOf = (cid) => hand.find(c => c.card_id === cid) || heldCards.find(c => c.card_id === cid) || (classCastCard?.card_id === cid ? classCastCard : null);
 // (2026-12-10 L0 profile: a unit with no UI client — every NPC, every hosted villager — built the whole hand message,
@@ -5138,7 +5141,7 @@ function buildPlan(dry) {
     // the player did not switch to another effect; anything else interrupts it.
     const at = chainAt(casting.entries, casting.emitted + 1);
     const c0 = at && castCardOf(at.entry.cardId);
-    const allHeld = casting.entries.every(e => !!castCardOf(e.cardId) && (!e.every || !!castCardOf(e.cardId2)));
+    const allHeld = casting.entries.every(e => !!castCardOf(e.cardId) && (!e.every || !!e.consume || !!castCardOf(e.cardId2)));   // consume: the spent permanent is the ∀ pair
     const qc = typeof queuedEffect === 'number' ? hand[queuedEffect] : null;
     const switched = (qc?.kind === 'effect' && !casting.entries.some(e => e.cardId === qc.card_id || e.cardId2 === qc.card_id))
       || (!!permCast && !casting.entries.some(e => e.cardId === permCast.card_id));   // 2026-12-05: a cast from a permanent picked
@@ -5160,7 +5163,10 @@ function buildPlan(dry) {
   // Cast from a permanent (2026-12-05): its held card, alone (no ∀ pair, no chain); the permanent must still hold it.
   if (permCast && !permCastCard(permCast.holder) && !casting?.entries.some(e => e.cardId === permCast.card_id)) permCast = null;
   const pcCard = !plan && !trance && permCast ? permCastCard(permCast.holder) : null;
-  if (pcCard && emits(pcCard, false)) plan = { entries: [{ cardId: pcCard.card_id, cardId2: null, effectId: pcCard.effect_id, every: false, len: castLength(pcCard, false), kept: null, fromPerm: permCast.holder }], emitted: 0, aura: queuedAura && auraEvery };
+  // Awake (user 2026-12-19, flags.permConsumeEvery): the permanent itself is the second copy — a ∀ cast of its card,
+  // the permanent spent when it lands (doResolution).
+  const pcEvery = !!pcCard && permConsumes(permCast.holder);
+  if (pcCard && emits(pcCard, pcEvery)) plan = { entries: [{ cardId: pcCard.card_id, cardId2: null, effectId: pcCard.effect_id, every: pcEvery, len: castLength(pcCard, pcEvery), kept: null, fromPerm: permCast.holder, ...(pcEvery ? { consume: true } : {}) }], emitted: 0, aura: queuedAura && auraEvery };
   if (!plan && !trance && typeof queuedEffect === 'number' && hand[queuedEffect]?.kind === 'effect') {
     const ec = hand[queuedEffect];
     const c2 = typeof queuedEffect2 === 'number' ? hand[queuedEffect2] : null;
@@ -5185,7 +5191,7 @@ function buildPlan(dry) {
       plan = null; casting = null;
     }
   } else if (queuedDestroy?.building) { fortressNote = `stat buy at (${queuedDestroy.building}) dropped: this action is no Posture / Empty Posture${trance ? ' (a Trance pick)' : ''}`; console.log(`[${PEER_LABEL}] ${fortressNote}`); }
-  let effectStep = 1, effectOf = 0, chainTotal = 0, chainEnd = 0, every = false, effectKept = null, fromPerm = null;
+  let effectStep = 1, effectOf = 0, chainTotal = 0, chainEnd = 0, every = false, effectKept = null, fromPerm = null, consumePerm = null;
   // Empower (user spec 2026-10-29): the permanent is spent to put two elements of this cast out in one action.
   // F2: any permanent of mine with a plan_emit program (definition `standing`); the first that answers pays.
   let empowered = false;
@@ -5202,6 +5208,7 @@ function buildPlan(dry) {
     effectCard = castCardOf(at.entry.cardId);
     effectCard2 = at.entry.every ? castCardOf(at.entry.cardId2) : null;
     fromPerm = at.entry.fromPerm || null;
+    consumePerm = at.entry.consume ? fromPerm : null;
     every = !!at.entry.every; effectStep = at.step; effectOf = at.of; chainTotal = at.total; chainEnd = at.end;
     effectKept = Array.isArray(at.entry.kept) ? [...at.entry.kept] : null;
   }
@@ -5413,6 +5420,7 @@ function buildPlan(dry) {
     effectId: effectCard?.effect_id || null,
     effectCardId: effectCard?.card_id || null,
     effectFromPerm: fromPerm,   // 2026-12-05: cast from this permanent's held card (the wire sends no card id: nothing to route)
+    effectConsume: consumePerm,   // 2026-12-19: that permanent is spent when the cast lands (Awake → Awake ∀); applied by me only
     effectCardId2: effectCard2?.card_id || null,
     effectEvery: every,
     effectAura: !!plan?.aura,
@@ -8793,8 +8801,21 @@ async function doResolution() {
     dropPermanent(d.id); permDroppedFirst.add(d);
     console.log(`[${PEER_LABEL}] my perm ${d.id} ${d.result} by ${d.actor.slice(0, 8)} (die ${d.die} ≥ ${d.power}) — a fresh ${d.id} lands this action and stands`);
   }
+  // A permanent spent for a ∀ cast of its card (flags.permConsumeEvery — Awake, user 2026-12-19: "consume it in order to
+  // use it as double cast Awake"): the cast landed → the permanent falls (its card to the discard pile, its channel goes),
+  // no fresh copy stands. My holding only — every peer reads it in my snapshot; the outcome itself is the same everywhere.
+  const consumed = myLastReveal?.effectConsume && entity.permanents.has(myLastReveal.effectConsume)
+    && effectOutcomes.some(x => x.actor === PEER_ID_STRING && !x.bonus && !x.channel && x.eff.effect_id === myLastReveal.effectId && x.oc.status === 'done')
+    ? myLastReveal.effectConsume : null;
+  if (consumed) {
+    dropPermanent(consumed);
+    entity.channels = entity.channels.filter(c => c.effect_id !== consumed);
+    awakeLast.delete(PEER_ID_STRING);
+    console.log(`[${PEER_LABEL}] ${consumed}: the permanent is spent — its card was cast as the ∀ (${effectOutcomes.find(x => x.actor === PEER_ID_STRING && x.eff.effect_id === consumed)?.oc.notes.find(n => /^awake moves/.test(n)) || 'landed'}); the card goes to the discard pile`);
+  }
   // Effect permanents carry a point-buy die of their first element's stat (Rule 12).
   for (const id of permanentsToAdd) {
+    if (id === consumed) continue;
     entity.permanents.add(id);
     const el = data.effects[id]?.data?.element_cost?.[0];
     const seed = `${myLastReveal?.salt || ''}:perm:${id}:${hg.action}`;
@@ -9858,7 +9879,7 @@ function npcCast(enemies, nearest) {
     if (!pc || !nearest || hexDistance(here, nearest) > 3) return false;
     const aim = pc.scope === 'target' ? nearest.peer_id : null;
     plan(null, aim); permCast = { holder, card_id: pc.card_id };
-    console.log(`[${PEER_LABEL}] ${NPC_CAST_TAG}: start ${pc.effect_id} from my ${holder} (its card stays)${aim ? ` at ${aim.slice(0, 14)}` : ''}`);
+    console.log(`[${PEER_LABEL}] ${NPC_CAST_TAG}: start ${pc.effect_id} from my ${holder} (${permConsumes(holder) ? '∀, the permanent is spent' : 'its card stays'})${aim ? ` at ${aim.slice(0, 14)}` : ''}`);
     return true;
   };
   // A cast in progress goes on (endRound re-queued its card) — still at the unit I aimed at while it stands.
@@ -16689,7 +16710,8 @@ wss.on('connection', (ws) => {
           permCast = { holder, card_id: c.card_id }; queuedEffect = null; queuedEffect2 = null; queuedChain = []; queuedAura = false;
           if (!queued.length) queued = ['EMPTY'];
           if (!casting) prepareSummon(c, false);
-          notice = `✨ ${c.name} is cast from your ${data.effects[holder]?.name || holder} — its card stays there; Posture / Empty Posture emits it`;
+          notice = permConsumes(holder) ? `✨ ${c.name} ∀ from your ${data.effects[holder]?.name || holder} permanent — Posture / Empty Posture emits it; when it lands the permanent is spent`
+            : `✨ ${c.name} is cast from your ${data.effects[holder]?.name || holder} — its card stays there; Posture / Empty Posture emits it`;
         }
         console.log(`[${PEER_LABEL}] perm cast: ${permCast ? `${permCast.holder} → ${c?.effect_id}` : 'none'}`);
         broadcastUI(handMsg({ notice, queued, queued_effect: queuedEffect, queued_effect2: queuedEffect2 }));

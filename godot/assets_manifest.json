@@ -1,6 +1,6 @@
 {
-  "generated": "2026-12-18T23:20:29.748Z",
-  "total_bytes": 633489811,
+  "generated": "2026-12-19T01:50:34.488Z",
+  "total_bytes": 633497057,
   "count": 4191,
   "missing": 0,
   "entries": [
@@ -20581,7 +20581,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_awake.json",
-      "size": 27023,
+      "size": 27562,
       "src": "code"
     },
     {
@@ -20811,7 +20811,7 @@
     },
     {
       "path": "game/effects-data/effects/effect_potion_brew.json",
-      "size": 11404,
+      "size": 18111,
       "src": "code"
     },
     {

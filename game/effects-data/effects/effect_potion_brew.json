@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_potion_brew",
   "name": "Potion brew",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "source": {
     "collection": "effects",
     "version": "1.0.0"
@@ -17,13 +17,15 @@
     "behaviour": "resolver",
     "note": "Becomes a permanent with this ability: its holder casts the effect from it without losing it (peer.mjs permCast)."
   },
-  "text": "Create a distributive potion; the target puts an element token over their hero as a permanent bonus until someone destroys it by point-buy.",
+  "text": "Create a distributive potion for an ally in contact (the one you click, else the one with the fewest bonus tokens; none: yourself): a bonus token on the stat that has none (all four have one: it replaces the smallest, if bigger), a permanent bonus until someone destroys it by point-buy.",
   "flags": {
     "scope": "self_or_ally",
     "statBonus": [
       "elem_vitality"
     ],
-    "everyCastFrom": true
+    "everyCastFrom": true,
+    "statBonusBest": true,
+    "allyFirst": true
   },
   "bot": {
     "tags": [
@@ -88,7 +90,7 @@
       "effect_mutate"
     ],
     "logic": {
-      "description": "Implemented. A Vitality point-buy becomes a +die token on the Vitality stat of the caster or of a right-clicked living ally in contact (the distributed potion); permanent until destroyed by a Rule 24 point-buy. Under Aura the adjacent allies all get a token, under Aura ∀ everyone within 10. A failed roll re-emits.",
+      "description": "Implemented. A Vitality point-buy becomes a +die bonus token for the recipient: a right-clicked living ally in contact, else (user 2026-12-19) the ally in contact with the fewest stats holding a bonus token (tie: the most hurt, then id), else the caster. The token lands where it gains most (flags.statBonusBest, placeBestStatToken): a stat with no bonus token (a penalty first), all four with one → it replaces the smallest if bigger, else it is dropped; permanent until destroyed by a Rule 24 point-buy. Under Aura the adjacent allies all get a token, under Aura ∀ everyone within 10. A failed roll re-emits.",
       "prerequisites": [
         {
           "id": "action_may_cast",
@@ -395,6 +397,208 @@
           "self_or_ally",
           1,
           false
+        ]
+      },
+      {
+        "if": [
+          {
+            "and": [
+              {
+                "!": [
+                  {
+                    "var": "aura"
+                  }
+                ]
+              },
+              {
+                "!": [
+                  {
+                    "var": "cast.aura"
+                  }
+                ]
+              },
+              {
+                "===": [
+                  {
+                    "at": [
+                      {
+                        "var": "recipients"
+                      },
+                      0
+                    ]
+                  },
+                  {
+                    "var": "me"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "let": [
+              {
+                "allies": {
+                  "sort_by": [
+                    {
+                      "filter": [
+                        {
+                          "peers": []
+                        },
+                        {
+                          "and": [
+                            {
+                              "!==": [
+                                {
+                                  "var": "a"
+                                },
+                                {
+                                  "var": "me"
+                                }
+                              ]
+                            },
+                            {
+                              "call": [
+                                "alive",
+                                {
+                                  "var": "a"
+                                }
+                              ]
+                            },
+                            {
+                              "!": [
+                                {
+                                  "enemy_of": [
+                                    {
+                                      "var": "me"
+                                    },
+                                    {
+                                      "var": "a"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "<=": [
+                                {
+                                  "dist": [
+                                    {
+                                      "var": "me"
+                                    },
+                                    {
+                                      "var": "a"
+                                    }
+                                  ]
+                                },
+                                1
+                              ]
+                            }
+                          ]
+                        },
+                        "a"
+                      ]
+                    },
+                    {
+                      "asc": {
+                        "len": [
+                          {
+                            "uniq": [
+                              {
+                                "map": [
+                                  {
+                                    "filter": [
+                                      {
+                                        "stat_tokens_of": [
+                                          {
+                                            "var": "a"
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        ">": [
+                                          {
+                                            "var": "t.value"
+                                          },
+                                          0
+                                        ]
+                                      },
+                                      "t"
+                                    ]
+                                  },
+                                  {
+                                    "var": "t.stat"
+                                  },
+                                  "t"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "asc": {
+                        "life_of": [
+                          {
+                            "var": "a"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "locale": {
+                        "var": "a"
+                      }
+                    },
+                    "a"
+                  ]
+                }
+              },
+              {
+                "if": [
+                  {
+                    "len": [
+                      {
+                        "var": "allies"
+                      }
+                    ]
+                  },
+                  {
+                    "seq": [
+                      {
+                        "set": [
+                          "recipients",
+                          {
+                            "slice": [
+                              {
+                                "var": "allies"
+                              },
+                              0,
+                              1
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "note": [
+                          "potion brew: for the ally in contact ",
+                          {
+                            "at": [
+                              {
+                                "var": "allies"
+                              },
+                              0
+                            ]
+                          },
+                          " (an ally first)"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
         ]
       },
       {

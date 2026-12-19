@@ -6,7 +6,7 @@ import { pickAltAction, combatHit, pickManipTarget, applyManipSwap } from '../co
 import { chargesLeft, trapsInRange, clericRoute, disabledCardMoves } from '../world-prims.mjs';   // class isolation phase 6 (were class-*.mjs)
 import { diceCount, pointBuy, resolveEffect, roundHalfUp10, trapDamageSum } from '../effects.mjs';
 import { invisibilityBreaks } from '../effects-data/oracle/effects-js.mjs';   // F9e: the JS reference (Invisibility's break rule)
-import { pickBySalt, pickHandDiscards } from '../effects.mjs';
+import { pickBySalt, pickHandDiscards, placeBestStatToken, EFFECT_RULES } from '../effects.mjs';
 import { awakePlan, gatherPlan } from '../awake.mjs';
 import { possessArchivePick, phylacteryPick, releasedPossessed, releasedCompanions } from '../possess.mjs';
 import { placedBuildingsFrom } from '../js/features.js';
@@ -768,6 +768,29 @@ const dmgTo = (oc, id) => { const h = oc.hits.find(h => h.victim === id); return
   const away = resolveEffect(world({ C: M(15, 10, 3, 10), E: M(10, 10, 10, 10) }, { C: { q: 0, r: 0 }, E: { q: 5, r: 0 } }, sides), { actor: 'C', effect_id: 'effect_fossilization', elements: ['elem_earth', 'elem_vitality'], salt: 'rt0', target: null, is_instant: false, kept: [4, null] });
   eq('retry with nobody in reach: no fizzle, no lock', [away.status === 'fizzled', away.locks.length], [false, 0]);
   eq('Ice Blast keeps the old all-or-nothing retry', tokenRetryOwed('effect_ice_blast', { status: 'done', kept: [null] }), false);
+}
+
+// Potion Brew (user 2026-12-19): "brew at the stat where I don't have a stat token … on all 4 stats try to brew bigger than
+// the existing one. If there is an ally around brew to the ally at first priority".
+{
+  const stats = { C: M(10, 10, 10, 10), E: M(10, 10, 10, 10), F: M(10, 10, 10, 10), A: M(10, 10, 10, 10), B: M(10, 10, 10, 10) };
+  const pb = { actor: 'C', effect_id: 'effect_potion_brew', elements: ['elem_vitality'], salt: 'abc', target: null, is_instant: false };
+  const on = (w, c = pb) => resolveEffect(w, c).statTokens.map(t => t.on);
+  eq('potion brew: no click, an ally in contact → the ally', on(world(stats, tiles, sides)), ['A']);
+  eq('potion brew: an enemy clicked → still the ally', on(world(stats, tiles, sides), { ...pb, target: { kind: 'character', ref: 'E' } }), ['A']);
+  eq('potion brew: no ally in contact → me', on(world(stats, { ...tiles, A: { q: -3, r: 0 } }, sides)), ['C']);
+  const two = { ...tiles, B: { q: 0, r: -1 } }, sides2 = { ...sides, B: 'player' };
+  const w2 = world(stats, two, sides2); w2.statTokensOf = (id) => id === 'A' ? [{ id: 't1', stat: 'will', elem: 'elem_harmony', value: 3 }] : [];
+  eq('potion brew: two allies → the one with fewer bonus stats', resolveEffect(w2, pb).notes.filter(n => n.startsWith('potion brew:')), ['potion brew: for the ally in contact B (an ally first)']);   // (this salt's roll fails: the recipient shows in the note)
+  eq('potion brew: the clicked ally wins', on(w2, { ...pb, target: { kind: 'character', ref: 'A' } }), ['A']);
+  eq('potion brew places on its best stat', !!EFFECT_RULES.effect_potion_brew.statBonusBest, true);
+  const tok = (stat, value) => ({ id: `${stat}${value}`, stat, elem: Object.keys(ELEM_TO_STAT).find(e => ELEM_TO_STAT[e] === stat), value });
+  const brew = (list, v) => placeBestStatToken(list, { id: 'new', stat: 'vitality', elem: 'elem_vitality', value: v, effect_id: 'effect_potion_brew' }, M(10, 10, 10, 10), ELEM_TO_STAT);
+  eq('brew: vitality has a token → a stat with none', brew([tok('vitality', 4)], 3).stat, 'world');
+  eq('brew: all 4 hold one → it replaces the smallest', [brew([tok('vitality', 4), tok('world', 2), tok('matter', 5), tok('will', 6)], 3)].map(r => [r.stat, r.replaced?.value]), [['world', 2]]);
+  eq('brew: all 4 hold a bigger one → dropped', brew([tok('vitality', 4), tok('world', 4), tok('matter', 5), tok('will', 6)], 3).placed, false);
+  // Awake (user 2026-12-19): a standing Awake permanent can be spent for an Awake ∀ cast of its card.
+  eq('awake: permanent can be spent for its ∀', !!EFFECT_RULES.effect_awake.permConsumeEvery, true);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nall checks passed');
 process.exit(fails ? 1 : 0);

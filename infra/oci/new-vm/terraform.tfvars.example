@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Root-compartment deploy = compartment_ocid is the tenancy OCID
+# from ~/.oci/config. ssh_public_key is the one-line content of infra/oci/new-vm/keys/oci_seeder.pub
+# (ssh-keygen -t ed25519 -f infra/oci/new-vm/keys/oci_seeder -N '').
+compartment_ocid = "ocid1.tenancy.oc1..<your tenancy ocid>"
+ssh_public_key   = "ssh-ed25519 AAAA... chaosd6-new-seed"
+# Optional overrides (Always Free: 4 OCPU / 24 GB across ALL your A1 VMs — the running chaosD6 seed already uses its share if it is in the same account):
+# region      = "eu-frankfurt-1"
+# ocpus       = 4
+# memory_gb   = 24
+# p2p_port    = 4001

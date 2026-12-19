@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs ON a fresh Ubuntu 22.04/24.04 VM (OCI Ampere A1 or any amd64/arm64 box), as a sudo-capable user (OCI: ubuntu).
 # Turns it into a chaosD6 Radicle seed set up like the live one (92-5-138-121.sslip.io, 2026-11-23):
-#   - user `radicle`, rad + radicle-node (radicle.xyz/install) + radicle-httpd (files.radicle.xyz apt repo),
+#   - user `radicle`, rad + radicle-node 1.10.3 (radicle.dev/install) + radicle-httpd (files.radicle.xyz apt repo),
 #     an unencrypted node identity (headless seed),
 #   - radicle-node on 0.0.0.0:<GOSSIP_PORT> and radicle-httpd on 127.0.0.1:<HTTP_PORT>, systemd, Restart=always,
 #   - the "private seed" policy (2026-11-18): peers dynamic (players' nodes may connect), seedingPolicy block
@@ -62,8 +62,9 @@ echo "host $HOST  alias $ALIAS  gossip $GOSSIP_PORT  httpd 127.0.0.1:$HTTP_PORT 
 
 say "user radicle + rad / radicle-node"
 id radicle >/dev/null 2>&1 || sudo useradd -m -s /bin/bash radicle
-if [ ! -x "$RH/bin/rad" ] || [ ! -x "$RH/bin/radicle-node" ]; then
-  asrad bash -c 'curl -sSfL https://radicle.xyz/install | sh' | tail -3
+RAD_VERSION="${CHAOSD6_RAD_VERSION:-1.10.3}"   # the same Radicle as the desktops (tools/setup-desktop.sh): bump together
+if [ ! -x "$RH/bin/radicle-node" ] || [ "$(asrad rad --version 2>/dev/null | cut -d' ' -f2)" != "$RAD_VERSION" ]; then
+  asrad bash -c "curl -sSfL https://radicle.dev/install | sh -s -- --version=$RAD_VERSION" | tail -3
 fi
 asrad rad --version
 
@@ -85,7 +86,7 @@ say "node identity (unencrypted — headless seed)"
 if [ ! -f "$RH/keys/radicle" ]; then
   asrad env RAD_PASSPHRASE='' rad auth --alias "$ALIAS"
 fi
-NID="$(asrad rad self --nid)"
+NID="$(asrad rad self --did | sed 's/^did:key://')"   # (rad self --nid is deprecated)
 echo "NID $NID"
 
 say "config.json (private-seed policy, merged — existing pins kept)"

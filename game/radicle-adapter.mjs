@@ -23,7 +23,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { publishDimensionPush, publishSeedPresence, seedsEnabled } from './local-seeds.mjs';
+import { publishSeedPresence, seedsEnabled } from './local-seeds.mjs';
 
 const pexec = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -553,15 +553,12 @@ export async function pushDimension(peerId, dimensionName, filesByRelPath, remov
   // no-op when FIREBASE_PROJECT_ID / FIREBASE_API_KEY are unset. We advertise
   // the dims RID so the Firebase explorer's /explore page queries the right
   // repo for the ActiveDimensions list.
+  // 2026-12-19 (user: "I dont want to publish the Active dimensions anywhere in the firebase. Only the Known seeds,
+  // Peers"): only my presence goes to Firestore — no dimensions/<name> doc, door or commit rows (nothing read them).
   if (seedsEnabled && dimsEnv.enabled) {
-    const doorPath = Object.keys(filesByRelPath).find(k => /\/doors\/[^/]+\.json$/.test(k));
-    const doorDoc  = doorPath ? (typeof filesByRelPath[doorPath] === 'string' ? safeParse(filesByRelPath[doorPath]) : filesByRelPath[doorPath]) : null;
-    const subject  = `[${peerId}] push ${dimensionName}`;
     const addr = ENV.RADICLE_PUBLIC_ADDR || '';
-    Promise.all([
-      publishSeedPresence({ nid: dimsEnv.nid, rid: `rad:${dimsEnv.rid}`, alias: peerId, radicleAddr: addr }),
-      publishDimensionPush({ dimensionName, nid: dimsEnv.nid, rid: `rad:${dimsEnv.rid}`, alias: peerId, doorDoc, commit: head, subject, branch }),
-    ]).catch(e => console.warn(`[radicle] firebase registry publish failed: ${e.message}`));
+    publishSeedPresence({ nid: dimsEnv.nid, rid: `rad:${dimsEnv.rid}`, alias: peerId, radicleAddr: addr })
+      .catch(e => console.warn(`[radicle] firebase registry publish failed: ${e.message}`));
   }
   return { pushed: true, commit: head, branch, remote, explorerUrl, treeUrl };
 }

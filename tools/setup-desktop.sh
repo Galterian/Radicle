@@ -9,7 +9,7 @@
 # Steps (each idempotent):
 #   1. apt packages: git curl jq python3 python3-venv build-essential screen xz-utils ca-certificates (sudo)
 #   2. Node 22 via nvm (the game needs >= 18; system Node 16 on old Ubuntu is too old)
-#   3. Radicle CLI + node (radicle.xyz/install) into ~/.radicle/bin, PATH line in ~/.bashrc
+#   3. Radicle CLI + node 1.10.3 (radicle.dev/install) into ~/.radicle/bin, PATH line in ~/.bashrc
 #   4. `rad auth` — creates YOUR identity if missing (asks for a passphrase; empty = no prompt later, weaker)
 #   5. ~/.radicle/config.json: the seed in preferredSeeds + node.connect, privacy policy like the reference desktop
 #      (peers static = connect only to the seed, seedingPolicy block + explicit seeds below), then `rad node start`
@@ -27,6 +27,14 @@
 #   --branch NAME       git branch to check out after cloning (default: the repo's default branch)
 #   --with-llm  --dev  --no-apt  --no-start (do not start the rad node / launcher test)
 set -euo pipefail
+# WSL appends Windows' PATH (/mnt/c/…): a Windows node / npm there breaks nvm ("npm error … C:\Users\…\AppData\Roaming\npm")
+# — this script uses only the Linux ones (field test 2026-12-19)
+PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd: -)"; export PATH
+# the Radicle the network runs: 1.10.3 = heartwood commit 7e1cb406, the same as the seed (seed-provision.sh), the desktop
+# rad / radicle-node, the Windows build and the Android FFI (godot/android/radicle-node/build.sh RADICLE_TAG) — bump together
+RAD_VERSION="${CHAOSD6_RAD_VERSION:-1.10.3}"
+# questions (rad auth, the node's passphrase) go to the terminal: this script may come through a pipe (curl | bash)
+TTY=/dev/stdin; [ -t 0 ] || { [ -r /dev/tty ] && TTY=/dev/tty; }
 
 SEED="z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT@92-5-138-121.sslip.io:8776"
 CODE_RID="rad:zqZmP6itceBMqYwi1K1n8phQqCaj"
@@ -70,9 +78,14 @@ export NVM_DIR="$HOME/.nvm"
 if [ ! -s "$NVM_DIR/nvm.sh" ]; then
   curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | PROFILE=/dev/null bash >/dev/null
 fi
-set +u; . "$NVM_DIR/nvm.sh"
+# nvm is not written for `set -eu`: loaded and used without it. A Node 22 already there is kept, and so is your nvm
+# default (only set when there is none)
+set +eu; . "$NVM_DIR/nvm.sh"
 nvm ls "$NODE_MAJOR" >/dev/null 2>&1 || nvm install "$NODE_MAJOR" >/dev/null
-nvm use "$NODE_MAJOR" >/dev/null; set -u
+nvm use "$NODE_MAJOR" >/dev/null
+[ -s "$NVM_DIR/alias/default" ] || nvm alias default "$NODE_MAJOR" >/dev/null
+set -eu
+command -v node >/dev/null || { echo "!! Node $NODE_MAJOR did not install (nvm): open a new terminal and run this again" >&2; exit 1; }
 NODE_BIN="$(dirname "$(command -v node)")"
 echo "node $(node -v) at $NODE_BIN"
 grep -q 'NVM_DIR' "$HOME/.bashrc" 2>/dev/null || printf '\nexport NVM_DIR="$HOME/.nvm"\n[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"\n' >> "$HOME/.bashrc"
@@ -80,20 +93,25 @@ grep -q 'NVM_DIR' "$HOME/.bashrc" 2>/dev/null || printf '\nexport NVM_DIR="$HOME
 # ------------------------------------------------------------------ 3. radicle
 say "Radicle"
 export PATH="$HOME/.radicle/bin:$PATH"
-if ! command -v rad >/dev/null || ! command -v radicle-node >/dev/null; then
-  curl -sSfL https://radicle.xyz/install | sh | tail -3
+# radicle.xyz/install now redirects to radicle.dev/install (so straight there, and -L); the version the network runs
+if ! command -v radicle-node >/dev/null || [ "$(rad --version 2>/dev/null | cut -d' ' -f2)" != "$RAD_VERSION" ]; then
+  echo "installing Radicle $RAD_VERSION (the version the network runs)"
+  curl -sSfL https://radicle.dev/install | sh -s -- --version="$RAD_VERSION" | tail -3
 fi
-grep -q '.radicle/bin' "$HOME/.bashrc" 2>/dev/null || printf '\nexport PATH="$HOME/.radicle/bin:$PATH"\n' >> "$HOME/.bashrc"
+grep -q '.radicle/bin' "$HOME/.bashrc" 2>/dev/null || printf '\n# Radicle (chaosD6 setup-desktop.sh)\nexport PATH="$HOME/.radicle/bin:$PATH"\n' >> "$HOME/.bashrc"
 rad --version
 
 # ------------------------------------------------------------------ 4. identity
-if [ ! -f "$HOME/.radicle/keys/radicle" ]; then
+if ! rad self --did >/dev/null 2>&1; then
   say "rad auth — your Radicle identity (alias $ALIAS)"
   echo "   Choose a passphrase (or leave it empty). With a passphrase run 'rad auth' once per session before playing."
-  rad auth --alias "$ALIAS"
+  rad auth --alias "$ALIAS" < "$TTY"
 fi
-MY_NID="$(rad self --nid)"
+# (rad self --nid is deprecated: the NID is the did:key without its prefix)
+MY_NID="$(rad self --did | sed 's/^did:key://')"
 echo "your NID: $MY_NID"
+# `rad node status` exits 0 for a stopped node too: --only nid answers only while it runs (exit 2 when stopped)
+node_up() { rad node status --only nid >/dev/null 2>&1; }
 
 # ------------------------------------------------------------------ 5. node config
 say "node config: seed $SEED_NID@$SEED_ADDR"
@@ -110,8 +128,10 @@ jq --arg s "$SEED_NID@$SEED_ADDR" '
 jq -c '{preferredSeeds, node: (.node | {connect, peers, seedingPolicy})}' "$CFG"
 if [ "$START" = 1 ]; then
   rad node stop >/dev/null 2>&1 || true; sleep 1
-  rad node start >/dev/null 2>&1 || rad node start
-  sleep 3
+  echo "   starting your Radicle node (your passphrase, if it asks)"
+  rad node start < "$TTY" || true
+  for _ in $(seq 1 30); do node_up && break; sleep 1; done
+  node_up || { echo "!! the Radicle node did not start: rad node start, then run this again (rad node logs shows why)" >&2; exit 1; }
   rad node connect "$SEED_NID@$SEED_ADDR" --timeout 20s 2>&1 | tail -1 || echo "   (could not reach the seed yet — check your network; continuing)"
 fi
 
@@ -166,7 +186,7 @@ cat > "$HOME/.local/bin/chaosd6-play" <<EOF
 #!/usr/bin/env bash
 # Start the chaosD6 launcher (http://127.0.0.1:7357). Extra args go to start-all.mjs (e.g. --list).
 . "\$HOME/.config/chaosd6/env"
-rad node status >/dev/null 2>&1 || rad node start
+rad node status --only nid >/dev/null 2>&1 || rad node start
 cd "$DIR/game" && exec node start-all.mjs "\$@"
 EOF
 chmod +x "$HOME/.local/bin/chaosd6-play"

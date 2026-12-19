@@ -2,7 +2,7 @@
   "schema": "chaosd6.effect/2",
   "id": "effect_awake",
   "name": "Awake",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "source": {
     "collection": "effects",
     "version": "1.1.0"
@@ -26,10 +26,12 @@
     "channel": {
       "stop": "break"
     },
-    "everyOutlastsChannel": true
+    "everyOutlastsChannel": true,
+    "permConsumeEvery": true
   },
   "ui": {
-    "target_hint": "Awake: left-click the free hex (≤ 3) to move to — the thing near you that gains most goes there; or click yourself / an ally next to you / a building within 2 to pick what moves. No click: the most beneficial move."
+    "target_hint": "Awake: left-click the free hex (≤ 3) to move to — the thing near you that gains most goes there; or click yourself / an ally next to you / a building within 2 to pick what moves. No click: the most beneficial move.",
+    "perm_help": "Awake permanent: click it to spend it — its card is cast as an Awake ∀ (Posture / Empty Posture emits it: a free hex near the one 10 steps along your facing); when that cast lands the permanent and its Harmony channel are gone and the card goes to the discard pile."
   },
   "card": {
     "name": "Awake",
@@ -78,7 +80,7 @@
       "text": "Move yourself, an ally in contact, a building or a wall token (obstacle, labyrinth wall) within 2 hexes to a free hex within 3: click the hex (the thing that gains most goes there), or click the thing (it goes to its best hex); with no click the most beneficial move. Channel: a Harmony token on your tile every action until contact with an enemy."
     },
     "logic": {
-      "description": "Implemented 2026-10-29, reworked 2026-11-17 (user: clicking a tile while casting moves the nearby building / ally / me there; no click → the most beneficial position). The resolver (game/awake.mjs, same view on every peer) moves me, an ally in contact or a building within 2 hexes to a free hex within 3: the clicked hex (the thing that gains most goes there), the clicked thing (to its best hex), or with no click the most beneficial move. A moved building keeps its look, bonus and hidden trap (world edits moved:/made:). The Empty slot plays as Empty Posture while a tile-taking cast is queued. 1.1.0 (user rulings 2026-11-18): wall tokens (obstacles, labyrinth walls) are movable too; the card stands as a channel permanent (smallest die) that puts a Harmony bonus token (Will point-buy) on my tile every following action until I play A/B/M/EM, emit another element, or stand next to an enemy (stop 'contact'); ∀: the permanent stays when the channel ends and adds the target's stat to mine (an ally's Will, a moved building's stat bonus). World edits are dimension state: every peer keeps a ledger (world_ledger_json, autosaved) so a mover who leaves leaves the map changed.",
+      "description": "Implemented 2026-10-29, reworked 2026-11-17 (user: clicking a tile while casting moves the nearby building / ally / me there; no click → the most beneficial position). The resolver (game/awake.mjs, same view on every peer) moves me, an ally in contact or a building within 2 hexes to a free hex within 3: the clicked hex (the thing that gains most goes there), the clicked thing (to its best hex), or with no click the most beneficial move. A moved building keeps its look, bonus and hidden trap (world edits moved:/made:). The Empty slot plays as Empty Posture while a tile-taking cast is queued. 1.1.0 (user rulings 2026-11-18): wall tokens (obstacles, labyrinth walls) are movable too; the card stands as a channel permanent (smallest die) that puts a Harmony bonus token (Will point-buy) on my tile every following action until I play A/B/M/EM, emit another element, or stand next to an enemy (stop 'contact'); ∀: the permanent stays when the channel ends and adds the target's stat to mine (an ally's Will, a moved building's stat bonus). World edits are dimension state: every peer keeps a ledger (world_ledger_json, autosaved) so a mover who leaves leaves the map changed. Spent (user 2026-12-19, flags.permConsumeEvery): a click on a standing Awake permanent casts its held card as an Awake ∀ (∀ length); when it lands the permanent falls (card → discard) and no new permanent stands.",
       "prerequisites": [
         {
           "id": "action_may_cast",

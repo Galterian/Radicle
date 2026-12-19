@@ -284,6 +284,8 @@ export const RULE_KEYS = {
   everyQuarry: (v) => typeof v === 'boolean',
   everyGather: (v) => typeof v === 'boolean',
   everyCastFrom: (v) => typeof v === 'boolean',
+  permConsumeEvery: (v) => typeof v === 'boolean',
+  allyFirst: (v) => typeof v === 'boolean',
   // 2026-12-06: Haste passive (EP / EM fights as …), Light/Darkness ∀ guard, Oblivion ∀ reach, Invisibility ∀ shared.
   emptyAs: (v) => ['A', 'B', 'M', 'P'].includes(v),
   everyEmptyAs: (v) => ['A', 'B', 'M', 'P'].includes(v),

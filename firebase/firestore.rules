@@ -21,24 +21,11 @@ service cloud.firestore {
                    && fresh(request.resource.data.lastSeen);
     }
 
-    match /dimensions/{dim} {
+    // 2026-12-19 (user): Active Dimensions are not published to Firebase any more — nothing may write them (older
+    // game builds still try; their writes are refused). Read stays open until the old documents are deleted.
+    match /dimensions/{document=**} {
       allow read: if true;
-      allow write: if dim.size() > 0 && dim.size() < 64
-                   && fresh(request.resource.data.lastPushAt);
-
-      match /doors/{nid} {
-        allow read: if true;
-        allow write: if isNid(nid)
-                     && request.resource.data.nid == nid
-                     && fresh(request.resource.data.pushed_at);
-      }
-
-      match /commits/{sha} {
-        allow read: if true;
-        allow write: if sha.matches('^[0-9a-f]{7,40}$')
-                     && isNid(request.resource.data.pushedBy)
-                     && fresh(request.resource.data.when);
-      }
+      allow write: if false;
     }
   }
 }

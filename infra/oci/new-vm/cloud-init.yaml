@@ -1,0 +1,24 @@
+#cloud-config
+# Minimal first boot of a new chaosD6 OCI seed (terraform templatefile: gossip_port, p2p_port). Everything else —
+# radicle, caddy, models, gate, peer, relay — is installed over ssh by infra/oci/new-seed.sh, so a re-run can repair
+# it and the same steps work on a VM that was not made by terraform.
+#  - packages the setup scripts use
+#  - the OCI Ubuntu image's iptables REJECT rule: open 80, 443, Radicle gossip and libp2p before it (the VCN security
+#    list in main.tf is the cloud side of the same ports); seed-provision.sh does the same idempotently.
+package_update: true
+package_upgrade: false
+packages:
+  - curl
+  - ca-certificates
+  - jq
+  - git
+  - python3
+  - xz-utils
+  - iptables-persistent
+  - debian-keyring
+  - debian-archive-keyring
+  - apt-transport-https
+
+runcmd:
+  - [ bash, -c, 'for p in 80 443 ${gossip_port} ${p2p_port}; do iptables -C INPUT -p tcp --dport $p -j ACCEPT 2>/dev/null || iptables -I INPUT 5 -p tcp --dport $p -j ACCEPT; done; mkdir -p /etc/iptables; iptables-save > /etc/iptables/rules.v4' ]
+  - [ bash, -c, 'echo "cloud-init done $(date -u +%FT%TZ) — next: bash infra/oci/install-oci.sh ubuntu@<this ip>" > /etc/motd.d/chaosd6 2>/dev/null || true' ]
