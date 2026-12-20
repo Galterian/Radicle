@@ -96,6 +96,7 @@ import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // 
 import { agendaGoal, questMet, voiceShade } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
 import { comicFor, comicRace, heroPortraitFor } from './js/comics.js';   // comic meetings (2026-12-17); the hero's comic portrait (2026-12-18)
+import { npcStory, openAgendas, agendaById, agendaTier, fillAgenda, guildOfRole, guildName, guildRank, guildScores, masterOf, GUILD_NOTIFY_MIN, GUILD_REL_STEP, GUILD_REL_MAX, greetingOf, comicForAgenda } from './js/agendas.js';   // NPC storylines + guilds (2026-12-20)
 import { npcBehaviour, raceModel, personaCandidates } from './js/behaviour.js';   // NPC behaviour (2026-12-06): the team's pattern + the NPC's personality
 import { MIND, interestKinds, heroFacts, informOutcome, informEdit, informAdjust, intelOptions, intelEditId, quizScore, quizFallback, quizPrompt, quizSchema, parseQuiz, QUIZ_SYSTEM, profileFallback, profilePrompt, profileSchema, parseProfile, PROFILE_SYSTEM, SOUL_SYSTEM, soulPrompt, soulSchema, parseSoul, askJson, seeded, parseMind, MIND_QUIZZES, MIND_REGEN_TURNS, MIND_NEAR, MIND_FACTS_BATCH, MIND_REACTIONS_MAX, INFO_SYSTEM, infoPrompt, infoSchema, parseInfo, REACT_SYSTEM, reactPrompt, reactSchema, parseReactions, quizId, slotsFree, MIND_QUESTS_MAX, MIND_QUEST_TURNS, QUEST_SYSTEM, questPrompt, questSchema, parseGenQuest, genQuestCatalog, genQuestLabel } from './npc-mind.mjs';   // NPC minds (2026-12-06)
 import { RIVAL, rivalPartyNo, rivalPartyId, rivalParties, rivalPartyNear, rivalPartyLive, rivalSize, rivalBandName, rivalCharacters, rivalSpawnAt, pickRivalTarget, rivalRelation, rivalRiders, rivalJoinedRaid, rivalHostiles } from './rival-party.mjs';   // rival parties (2026-12-06)
@@ -2548,7 +2549,7 @@ const permConsumes = (holder) => !!EFFECT_RULES[holder]?.permConsumeEvery && hol
 const castCardOf = (cid) => hand.find(c => c.card_id === cid) || heldCards.find(c => c.card_id === cid) || (classCastCard?.card_id === cid ? classCastCard : null);
 // (2026-12-10 L0 profile: a unit with no UI client — every NPC, every hosted villager — built the whole hand message,
 // fortresses / relics / towers scans included, for nobody: then only the stub)
-const handMsg = (extra = {}) => !uiClients.size ? { kind: 'hand', ...extra } : ({ kind: 'hand', relics: relicsForUI(), relic: queuedRelic, raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
+const handMsg = (extra = {}) => !uiClients.size ? { kind: 'hand', ...extra } : ({ kind: 'hand', relics: relicsForUI(), relic: queuedRelic, raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), village_guilds: villageGuildsNear(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
 // Phase 4: a class with a `blocked` hook (Necromancer) says why its card cannot be clicked now (null = it can).
@@ -2931,6 +2932,7 @@ function currentStateSnapshot(slim = false) {
     ai_role: AI_ROLE,   // AI skirmish: 'builder' lets every resolver raise my Barricades (reveal `build`)
     ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, ...(teamLed?.size ? { team_led_csv: [...teamLed].sort().join(',') } : {}), ruler_of: myRulerTitles(), watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
     ...(entity.kind === 'character' && !IS_COMPANION && !NPC_DEF && !SHADOW_OF && myComicPortrait() ? { comic_portrait: myComicPortrait() } : {}),   // 2026-12-18: my comic portrait (roster / hero card); not hashed
+    ...(guildSnapJson() ? { guild_json: guildSnapJson() } : {}),   // 2026-12-20: my guild scores (heroes compare: the Master; not read by the resolver)
     ...(myMind ? { mind_n: String(myMind.ver) } : {}),   // 2026-12-07: my mind's version — heroes ask for it when it changed (evt_mind_request); not hashed
     ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO,...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
     ...(HOMEWARD_TO ? { homeward_to: HOMEWARD_TO } : {}),
@@ -8477,6 +8479,7 @@ async function doResolution() {
   // (worldEditGone reads my world edits live: an earlier record of this loop counts).
   const spentHookCtx = { effectKnown: (id) => !!data.effects[id], worldEditGone: (id) => entity.worldEdits.some(e => e.id === id && e.gone) };
   for (const ts of trapsSpent) {
+    if (ts.victim === PEER_ID_STRING || ts.by === PEER_ID_STRING) agendaDeed({ k: 'trap' });   // 2026-12-20: sprung or disabled — an agenda's "destroy a trap"
     const isDungeon = String(ts.id).startsWith('dng:');
     applyHookRecords(effectHook('trap_spent', spentHookCtx, { ts, self: PEER_ID_STRING, turn: hg.turn, action: hg.action }), {
       trap_remove: (x) => { entity.traps = entity.traps.filter(t => t.id !== x.id); },
@@ -8671,6 +8674,7 @@ async function doResolution() {
   // (`vwall:q,r` — −5 % with the village, js/villages.js villageRep).
   for (const x of classAbilityOut.siegeShots) if (x.by === PEER_ID_STRING) { entity.siegeShots.push(x.shot); entity.siegeTurn = hg.turn; }
   for (const x of classAbilityOut.siegeRams) {
+    if (x.broke && x.owner === PEER_ID_STRING) agendaDestroyed({ id: x.kind === 'fortress' ? 'bld:' : 'wall:', wall: x.kind !== 'fortress', village: x.village || null });   // an agenda deed (2026-12-20)
     if (x.by === PEER_ID_STRING) {
       entity.ram = x.n > 0 && !x.broke ? { q: x.q, r: x.r, n: x.n, at: hg.action } : null;
       if (x.broke) {
@@ -8709,6 +8713,7 @@ async function doResolution() {
     const first = IS_HUMAN && !IS_COMPANION && !entity.worldEdits.some(e => typeof e.id === 'string' && e.id.startsWith(`vtwr:${x.q},${x.r}#`));
     entity.worldEdits.push({ id, v: x.v, d: 1, at: hg.action, turn: hg.turn, ...(first ? { first: 1 } : {}) });
     if (x.falls) {
+      agendaDeed({ k: 'tower', v: x.v });   // 2026-12-20
       entity.worldEdits = entity.worldEdits.filter(e => e.id !== `moved:${x.q},${x.r}`);
       entity.worldEdits.push({ id: `moved:${x.q},${x.r}`, q: x.q, r: x.r, vacated: true, at: hg.action, turn: hg.turn });
     }
@@ -8872,7 +8877,7 @@ async function doResolution() {
   const repairedSince = (id) => { const m = /^bld:(-?\d+),(-?\d+)$/.exec(id); const g = m && entity.worldEdits.find(e => e.id === id && e.gone); return !!g && !brokenHexesNow(ledgerEdits(villageLedger())).has(`${m[1]},${m[2]}`); };
   const worldGone = (id, why) => { if (!entity.worldEdits.some(e => e.id === id && e.gone) || repairedSince(id)) { entity.worldEdits = entity.worldEdits.filter(e => e.id !== id); entity.worldEdits.push({ id, gone: true, at: hg.action, turn: hg.turn }); console.log(`[${PEER_LABEL}] world feature ${id} is gone (${why})`); } };
   for (const t of tokensSpent) if (t.owner === 'world' && t.by === PEER_ID_STRING) worldGone(t.id, 'pulled');
-  for (const d of destroyOutcomes) if ((d.result === 'destroyed' || d.result === 'taken') && d.owner === 'world' && d.actor === PEER_ID_STRING) { if (d.wall) wallStatBought(d); else if (String(d.id).startsWith('den:')) denStatBought(d); else worldGone(d.id, d.result); }
+  for (const d of destroyOutcomes) if ((d.result === 'destroyed' || d.result === 'taken') && d.owner === 'world' && d.actor === PEER_ID_STRING) { agendaDestroyed(d); if (d.wall) wallStatBought(d); else if (String(d.id).startsWith('den:')) denStatBought(d); else worldGone(d.id, d.result); }
   for (const d of destroyOutcomes) if (d.result === 'destroyed' && d.ptower) { const [q, r] = d.id.slice(4).split(',').map(Number); ptowerDown(q, r, d.actor, d.ptower, 'stat buy'); }   // 2026-11-30: a player tower torn down
   applyFortressOutcomes(destroyOutcomes);
   let healForMe = 0, drawForMe = 0;
@@ -9260,6 +9265,7 @@ async function doResolution() {
   if (entity.classFlags && myMove) entity.classFlags.movedRounds = [...new Set([...(entity.classFlags.movedRounds || []), hg.round])];   // CR: guardian_move — which actions I moved on (2026-11-17)
   const myDmg = sumDmg(damage.get(PEER_ID_STRING));
   try { epicDeedNote(damage); } catch (e) { console.warn(`[${PEER_LABEL}] epic deeds: ${e.message}`); }   // 2026-12-06
+  try { agendaKillNote(damage); } catch (e) { console.warn(`[${PEER_LABEL}] agenda kills: ${e.message}`); }   // 2026-12-20
   const wasAlive = entity.life > 0;
   if (myDmg) entity.life = Math.max(0, entity.life - myDmg);
   // Blood-Trophy (City-Heart Relic, 2026-12-07): each enemy I kill this action gives me its rider's HP
@@ -11792,6 +11798,9 @@ function raidRun(v, raid, units, gone, edits, ledger, cfg, livePeer) {
   }
   // the party musters outside the gate (gather) and marches from there: a raider not out, not fallen walks out there
   const fell = (l) => edits.some(e => e.id === `vgone:${l}` && (e.turn ?? 0) >= (rec.turn ?? 0));
+  // a raider a hero hired after the raid was prepared (`vrec:` open, gone null) follows that hero, not the raid: walked
+  // out here it would see its record and vanish again — out and gone every tick (swarm-0400, a move contest each time)
+  const hired = (l) => gone.has(l) && gone.get(l) === null;
   const muster = raidMuster(v);
   // out = its process runs here, or its snapshot is alive and not walking in (a unit that walked in leaves a corpse
   // snapshot behind for a while — livePeer would wait for it to fade)
@@ -11801,7 +11810,7 @@ function raidRun(v, raid, units, gone, edits, ledger, cfg, livePeer) {
   const slotsAround = (m) => [m, ...hexNeighbours(m.q, m.r), ...ringHexes(m, 2)].filter(h => dimMap.has(h.q, h.r) && hexWalkableAt(MAP_SEED, h.q, h.r) && !isLabyrinthWallAt(MAP_SEED, h.q, h.r) && !buildingFeatureAt(MAP_SEED, h.q, h.r) && !taken.has(`${h.q},${h.r}`));
   const slots = slotsAround(muster);
   const slotOf = (u, from = slots) => { const h = from.shift(); if (h) taken.add(`${h.q},${h.r}`); return h || null; };
-  for (const u of rec.units || []) if (!isOut(u.label) && !fell(u.label) && !villageSpawning.has(u.label)) { const at = slotOf(u); if (at) spawnVillager(v, { ...u, at, ignore: null, name: u.name || `${GAMEMODELS.npcs[u.npc]?.name || 'Villager'} of ${v.name}` }); }
+  for (const u of rec.units || []) if (!isOut(u.label) && !fell(u.label) && !hired(u.label) && !villageSpawning.has(u.label)) { const at = slotOf(u); if (at) spawnVillager(v, { ...u, at, ignore: null, name: u.name || `${GAMEMODELS.npcs[u.npc]?.name || 'Villager'} of ${v.name}` }); }
   if (phase !== 'march') return;
   // R7: the trader + diplomat calls a village at peace in (once, when the raid goes): the two villages pay −ally_price
   if (rec.allies === undefined) {
@@ -12328,7 +12337,8 @@ function talkCtx(npcPeerId) {
   const me = { q: entity.tile.q, r: entity.tile.r };
   let dist = Number.isInteger(p.tile_q) ? _hd(me, _tq(p)) : Infinity;
   if (TEST_STASH_NEAR && v && npcHasRole(def, 'dragon') && dist <= 40) dist = Math.min(dist, TALK_RANGE);   // test knob: the Dragon's stash from afar (live tests only)
-  const rep = v ? villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedger(), MY_RACE) : null;
+  const rep0 = v ? villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedger(), MY_RACE) : null;
+  const rep = rep0 == null ? null : Math.min(100, rep0 + guildRelBonus(def));   // +2 % per contribution to its guild (2026-12-20)
   const done = new Set((entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith('vq:')).map(e => e.id.slice(3)));
   const items = archiveItems(archive, (id) => data.creatures[id]?.tags || []);
   const quests = questsOfGiver(p, v).map(([id, q]) => {
@@ -12360,6 +12370,7 @@ const ROLE_TOPICS = {
 function talkTopics(c) {
   const fill = (s) => s.replace(/\{village\}/g, c.v?.name || 'the village');
   const t = [{ id: 'who', ask: 'Who are you?' }];
+  t.push(...agendaTopics(c));   // 2026-12-20: its storylines' agendas, its guild
   if (c.mine) t.push(...followCmdTopics());   // Phase C: my follower — "Hold the line!" / "Full back!" / "Follow my lead!"
   const seenTopic = new Set();
   for (const [id, ask] of npcRolesOf(c.def).flatMap(r => ROLE_TOPICS[r] || [])) {
@@ -13198,6 +13209,7 @@ function talkAnswer(c, topic) {
   }
   if ((topic.startsWith('amb:') || topic === 'amb_stop') && c.mine && c.def.role === 'ambusher') return ambushAnswer(c, topic);   // 2026-12-06 (mine: before the hostile check)
   if (c.v && c.rep < rp.hostile && topic !== 'standing' && !c.mine) return { text: line('warn') || 'Begone.' };   // my own hired unit takes my commands and build orders (2026-11-30)
+  if (topic === 'agenda' || topic === 'guild' || /^ag[dp]?:/.test(topic)) return agendaAnswer(c, topic);   // 2026-12-20
   const myAlign = heroAlignment(villageLedgerWithMine(), PEER_ID_STRING, MY_RACE);
   if (c.def.role === 'wanderer' && !c.follower && c.v && Math.abs(myAlign - raceAlignment(c.v.race)) > ALIGN_HOSTILE_GAP && topic !== 'standing')
     return { text: `${line('warn') || 'Keep your distance.'} (You are ${myAlign}% good, the ${c.v.race_name} ${raceAlignment(c.v.race)}% — too far apart: this wanderer is hostile to you.)` };
@@ -15146,7 +15158,7 @@ function visionForUI() {
   return visionLog.map(v => ({ id: `vision:${v.q},${v.r}`, kind: 'effect', name: v.name, need: v.name, giver: 'Vision', team: '', race: '', where: v.where, q: v.q, r: v.r, ready: false }));
 }
 function questLogForUI() {
-  return [...visionForUI(), ...questLogBase()];
+  return [...visionForUI(), ...questLogBase(), ...agendaLogForUI()];
 }
 function questLogBase() {
   if (!questLog?.length || !GAMEMODELS) return [];
@@ -15213,6 +15225,433 @@ function completeQuest(q, qid, giver, v, opts = {}) {
   _autosave?.markDirty?.();
   publishPublicState().catch(() => {});
   return gave;
+}
+// ---- NPC storylines and guilds (user 2026-12-19/20, js/agendas.js) ----
+// A villager greets me by its race and asks for the next agenda of each of its three storylines; its 8B (else the
+// rules: the nearest / most possible) points me to the most relevant one — that answer is recorded once per villager
+// and agenda set (knowledge.guides). "I promise" records `vagp:<agenda>@<villager>` { v, g, npc, name, turn, base }
+// in my world edits (AGENDA_MAX at once) and the villager may come along (a hire, as a builder's); a decide agenda is
+// answered on the spot. My own peer checks the promised agendas every few seconds against my deeds (agendaDeeds: what
+// I killed, broke, sprang) and the ledger (villages found, raids, envoys, spies, village relations); done →
+// `vag:<agenda>@<villager>` { v, g: guild, t: tier, turn }, a notice "… helps the <Guild>", the comic of that agenda
+// (user 2026-12-20 PS) and the guild score. UI / ledger only — the resolver reads none of it.
+const AGENDA_MAX = 3, AGENDA_JOIN_MAX = 2, AGENDA_NO_JOIN = new Set(['dragon', 'siege', 'guard']);
+// TEST_AGENDA_DONE=1 (test games and Swarm-* only): every promise is kept two turns later — the completion path
+// (vag: edit, notice, the agenda's comic, the guild score, guild_json between heroes) without walking the map
+const TEST_AGENDA_DONE = (TEST_GAME || DIM_PRIVATE || /^Swarm-/.test(DIM_NAME)) && ENV.TEST_AGENDA_DONE === '1';
+var agendaDeeds = [];                 // { k: kill|tower|wall|building|trap|den, …, turn } (var: the resolver hooks may run first)
+var agendaKillCand = new Map();       // victim peer id → { t, role, monster, name, at }
+const agendaOn = () => !!GAMEMODELS?.storylines && IS_HUMAN && !IS_COMPANION && !SHADOW_OF && entity?.kind === 'character';
+const agendaLabel = (p) => homeLabel(unitLabelOf(p));
+const agendaKey = (id) => { const m = /^vagp?:([^@]+)@(.+)$/.exec(String(id || '')); return m ? { ag: m[1], label: m[2] } : null; };
+const agendaEditsMine = (prefix) => (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(prefix));
+const agendaPromises = () => agendaEditsMine('vagp:');
+const agendaDoneSet = (label) => new Set(agendaEditsMine('vag:').map(e => agendaKey(e.id)).filter(k => k?.label === label).map(k => k.ag));
+const agendaStory = (label) => npcStory(GAMEMODELS, MAP_SEED, label);
+const agendaNpcOk = (def) => !!def && def.role !== 'siege';
+const agendaGuildOf = (def) => guildOfRole(def?.role) || (npcRolesOf(def) || []).map(guildOfRole).find(Boolean) || 'commons';
+const agendaMin = (g) => Number(g.min) || (g.act === 'ally' ? 70 : 60);
+function agendaDeed(d) {
+  if (!agendaOn() || !agendaPromises().length) return;
+  agendaDeeds.push({ ...d, turn: hg.turn });
+  if (agendaDeeds.length > 400) agendaDeeds.shift();
+  console.log(`[${PEER_LABEL}] agenda deed: ${d.k}${d.t ? ` ${d.t}` : ''}${d.role ? ` (${d.role})` : ''}${d.v ? ` of ${d.v}` : ''}`);
+}
+function agendaVictimKind(p) {
+  if (!p || p.peer_id === PEER_ID_STRING) return null;
+  const def = p.npc_id ? GAMEMODELS?.npcs?.[p.npc_id] : null;
+  if (def) return { t: def.role === 'wanderer' ? 'wanderer' : 'npc', role: def.role, v: p.village_id || null };
+  if (p.den_guard) return { t: 'den_guardian', monster: p.creature_id || '' };
+  if (isWildMonsterSnap(p) || (p.creature_id && !p.owner_peer_id && !p.character_id)) return { t: 'monster', monster: p.creature_id || '' };
+  if (p.character_id && !p.owner_peer_id && !p.shadow_of && !(PROFILE_TEAM && p.team_name === PROFILE_TEAM)) return { t: 'rival_hero' };
+  return null;
+}
+// the resolver's damage of this action: a victim I (or my units) hurt most — a kill of mine when it falls (agendaTick)
+function agendaKillNote(damage) {
+  if (!agendaOn() || !agendaPromises().length) return;
+  const mineId = (a) => a === PEER_ID_STRING || peersPublic.get(a)?.owner_peer_id === PEER_ID_STRING;
+  for (const [victim, list] of damage || []) {
+    const by = new Map();
+    for (const d of list || []) if (d.amount > 0 && d.attacker && d.attacker !== victim) { const k = mineId(d.attacker) ? PEER_ID_STRING : d.attacker; by.set(k, (by.get(k) || 0) + d.amount); }
+    const top = [...by].sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))[0]?.[0];
+    if (top !== PEER_ID_STRING) continue;
+    const k = agendaVictimKind(peersPublic.get(victim));
+    if (k) agendaKillCand.set(victim, { ...k, name: peersPublic.get(victim)?.name || victim, at: hg.action });
+  }
+}
+// a stat buy / ram of mine broke a world target (destroyOutcomes, siege rams)
+function agendaDestroyed(d) {
+  const id = String(d?.id || '');
+  agendaDeed({ k: d.wall ? 'wall' : id.startsWith('den:') ? 'den' : 'building', v: d.village || null });
+}
+// the village I stand in (its wall ring, else its cleared disc)
+function agendaInside(me) {
+  return villagesNear(MAP_SEED, me.q, me.r, 40).find(v => _hd(me, v) <= (v.wall ? v.wall.radius : (v.clear_radius ?? 9))) || null;
+}
+// the places next to me (≤ 1): village buildings by role, the map's dens / dungeons / ruins / shrines / towers
+function agendaPlacesNear(me, home) {
+  const out = [], seen = new Set();
+  for (const h of [me, ...discAround(me, 1)]) {
+    const k = `${h.q},${h.r}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const f = buildingFeatureAt(MAP_SEED, h.q, h.r), vil = f?.village;
+    if (vil?.id) {
+      const role = vil.tower ? 'tower' : vil.role === 'city_heart_relic' ? 'relic' : vil.role;
+      if (role) out.push({ place: role, where: vil.id === home?.id ? 'own_village' : 'other_village', v: vil.id });
+    } else if (f) {
+      const lb = String(f.label || '');
+      if (f.landmark || /ruin|wreck|colonnade/i.test(lb)) out.push({ place: 'ruin', where: 'map' });
+      if (/shrine|temple/i.test(lb)) out.push({ place: 'shrine', where: 'map' });
+      if (/tower/i.test(lb)) out.push({ place: 'tower', where: 'map' });
+      if (/library/i.test(lb)) out.push({ place: 'lore', where: 'map' });
+    }
+    if (dungeonAt(MAP_SEED, h.q, h.r)) out.push({ place: 'dungeon', where: 'map' });
+  }
+  if (densNear(MAP_SEED, me.q, me.r, 2, { budgetMs: DEN_SCAN_BUDGET_MS }).length) out.push({ place: 'den', where: 'map' });
+  return out;
+}
+const agendaFoundIds = () => ledgerEdits(villageLedgerWithMine()).filter(e => typeof e.id === 'string' && e.id.startsWith('vfound:')).map(e => e.v).filter(Boolean);
+function agendaVillageOk(which, v, home, base, dip) {
+  if (!v || v.id === home?.id) return false;
+  if (which === 'unknown') return base ? !(base.known || []).includes(v.id) : !agendaFoundIds().includes(v.id);
+  if (which === 'other_race') return v.race !== home?.race;
+  if (which === 'same_race') return v.race === home?.race;
+  if (!home) return false;
+  const rel = villageRelation(home, v, dip || diplomacyLedger(villageLedgerWithMine()));
+  return which === 'at_war' ? rel < WAR_BELOW : which === 'ally' ? rel >= 70 : false;
+}
+function agendaWarPairs(home) {
+  const led = villageLedgerWithMine(), out = new Set();
+  for (const v of villagesNear(MAP_SEED, home.q, home.r, 450).slice(0, 8)) for (const x of villageRelations(MAP_SEED, v, led)) if (x.war) out.add(pairKey(v.id, x.village.id));
+  return [...out];
+}
+const agendaCards = () => [...archive, ...hand, ...deck, ...discard];
+function agendaFindCount(g) {
+  if (g.kind === 'charge') return Object.values(myCharges?.s || {}).filter(it => it && !it.broken && (!g.id || it.id === g.id)).length;
+  const key = g.kind === 'effect' ? 'effect_id' : g.kind === 'skill' ? 'skill_id' : 'creature_id';
+  return (g.id ? agendaCards() : archive).filter(c => c.kind === g.kind && (!g.id || c[key] === g.id)).length;
+}
+// what an agenda needs remembered from the moment of the promise
+function agendaBase(a, home) {
+  const g = a.goal || {}, b = {};
+  if (a.kind === 'visit_village' && g.which === 'unknown') b.known = agendaFoundIds().slice(-120);
+  if (a.kind === 'find') { b.n = agendaFindCount(g); if (g.kind === 'charge' && g.category) b.cid = myCharges?.s?.[g.category]?.id || ''; }
+  if (a.kind === 'diplomacy' && home) {
+    const rels = villageRelations(MAP_SEED, home, villageLedgerWithMine());
+    if (g.act === 'ally' || g.act === 'trade_pact') b.over = rels.filter(x => x.relation >= agendaMin(g)).map(x => x.village.id);
+    if (g.act === 'turn_ally') b.low = rels.filter(x => x.relation < 50).map(x => x.village.id);
+    if (g.act === 'peace') b.war = rels.filter(x => x.war).map(x => x.village.id);
+    if (g.act === 'war') b.wars = agendaWarPairs(home);
+  }
+  return b;
+}
+// is a promised agenda done now? (pr = its vagp: edit; my own peer only)
+function agendaMet(a, pr, home) {
+  const g = a.goal || {}, t0 = pr.turn ?? 0, b = pr.base || {}, me = { q: entity.tile.q, r: entity.tile.r };
+  const deeds = (k) => agendaDeeds.filter(d => d.k === k && (d.turn ?? 0) >= t0);
+  const mineSince = (prefix) => agendaEditsMine(prefix).filter(e => (e.turn ?? hg.turn) >= t0);
+  switch (a.kind) {
+    case 'decide': return pr.answer != null;
+    case 'visit_village': { const v = agendaInside(me); return !!v && agendaVillageOk(g.which, v, home, b); }
+    case 'visit_place': return agendaPlacesNear(me, home).some(x => x.place === g.place && x.where === g.where);
+    case 'kill': return deeds('kill').filter(d => (g.target === 'monster' ? d.t === 'monster' || d.t === 'den_guardian' : d.t === g.target)
+      && (!g.monster || d.monster === g.monster) && (!g.role || d.role === g.role)).length >= (Number(g.count) || 1);
+    case 'destroy': {
+      if (g.target === 'siege') return deeds('kill').some(d => d.role === 'siege');
+      if (g.target === 'den') return deeds('den').length > 0 || mineSince('dden:').some(e => e.who === ENTITY_NAME || e.by_statbuy)
+        || mineSince('vrde:').some(e => e.result === 'success' && agendaRaidKind(e) === 'den');
+      const list = deeds(g.target);
+      return g.where === 'map' ? list.length > 0 : list.some(d => d.v && d.v !== home?.id);
+    }
+    case 'find': {
+      if (g.kind === 'charge' && g.category && !g.id) { const it = myCharges?.s?.[g.category]; return !!it && !it.broken && it.id !== b.cid; }
+      return g.id ? agendaFindCount(g) > 0 : agendaFindCount(g) > (b.n ?? 0);
+    }
+    case 'escort': {
+      if (g.who === 'wanderer' && g.to === 'home' && mineSince('vhome:').length) return true;
+      if (g.who === 'diplomat' && mineSince('venvoy:').some(e => !e.spy)) return true;
+      const fl = livePeers().filter(p => p?.owner_peer_id === PEER_ID_STRING && p.follower && (p.life ?? 0) > 0 && p.npc_id && Number.isInteger(p.tile_q));
+      return fl.some(p => {
+        const def = GAMEMODELS.npcs[p.npc_id];
+        if (!(g.who === 'wanderer' ? npcHasRole(def, 'wanderer') || npcHasRole(def, 'trap_seeker') || !!p.homeward_to : npcHasRole(def, g.who))) return false;
+        const at = _tq(p), v = agendaInside(at);
+        if (g.to === 'den') return densNear(MAP_SEED, at.q, at.r, 2, { budgetMs: DEN_SCAN_BUDGET_MS }).length > 0;
+        if (g.to === 'other_village') return !!v && v.id !== p.village_id;
+        return !!v && v.id === (home?.id || p.village_id) && agendaAway.has(unitLabelOf(p));   // home: back after it was away
+      });
+    }
+    case 'raid': return mineSince('vrde:').some(e => e.result === 'success' && (agendaRaidKind(e) || g.target) === g.target);
+    case 'diplomacy': {
+      if (!home) return false;
+      if (g.act === 'envoy') return mineSince('venvoy:').some(e => !e.spy);
+      if (g.act === 'sabotage') return mineSince('vspy:').length > 0;
+      if (g.act === 'war') return agendaWarPairs(home).some(k => !(b.wars || []).includes(k));
+      const rels = villageRelations(MAP_SEED, home, villageLedgerWithMine());
+      if (g.act === 'peace') return rels.some(x => (b.war || []).includes(x.village.id) && !x.war);
+      if (g.act === 'turn_ally') return rels.some(x => (b.low || []).includes(x.village.id) && x.relation >= 60);
+      return rels.some(x => x.relation >= agendaMin(g) && !(b.over || []).includes(x.village.id));
+    }
+  }
+  return false;
+}
+function agendaRaidKind(e) {
+  const r = ledgerEdits(villageLedgerWithMine()).find(x => x.id === `vrd:${e.v}:${e.n}`);
+  return r?.target?.kind || null;
+}
+// where an agenda leads from here (the guide's hint, the quest pill): { d, hint, at } — rules only
+function agendaRelevance(a, home, me) {
+  const g = a.goal || {};
+  const far = (o, what) => { if (!o) return { d: 150, hint: '' }; const d = Math.round(_hd(me, o)); return { d, hint: `${what} lies ${d} hexes ${compassOf(me, o)}.`, at: { q: o.q, r: o.r, name: o.team || o.source || what } }; };
+  const other = (f = () => true) => villagesNear(MAP_SEED, me.q, me.r, 300).find(v => v.id !== home?.id && f(v));
+  const den = () => { const ed = ledgerEdits(villageLedgerWithMine()); return densNear(MAP_SEED, me.q, me.r, 60, { budgetMs: DEN_SCAN_BUDGET_MS }).find(x => { const st = denState(MAP_SEED, x, ed); return !st.broken; }); };
+  switch (a.kind) {
+    case 'decide': return { d: 0, hint: '' };
+    case 'visit_village': { const b = { known: agendaFoundIds() }; return far(other(v => agendaVillageOk(g.which, v, home, b)), 'The nearest such village'); }
+    case 'visit_place': return g.where === 'own_village' ? { d: home ? Math.round(_hd(me, home)) : 5, hint: '' } : g.where === 'other_village' ? far(other(), 'The nearest other village') : g.place === 'den' ? far(den(), 'A den') : { d: 90, hint: '' };
+    case 'kill': {
+      if (g.target === 'den_guardian') return far(den(), 'A den');
+      if (g.target === 'npc') return far(other(), 'The nearest other village');
+      const m = livePeers().filter(p => isWildMonsterSnap(p) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)).sort((x, y) => _hd(me, _tq(x)) - _hd(me, _tq(y)))[0];
+      return m ? far({ ..._tq(m), team: m.name || 'a monster' }, m.name || 'A monster') : { d: 60, hint: '' };
+    }
+    case 'destroy': return g.target === 'den' ? far(den(), 'A den') : g.target === 'tower' || g.target === 'wall' ? far(other(), 'The nearest other village') : { d: 70, hint: '' };
+    case 'raid': return { d: 50, hint: 'Ask the GateKeeper about the next raid.' };
+    case 'escort': return { d: 40, hint: '' };
+    case 'diplomacy': return g.with === 'found_village' ? far(other(), 'The nearest other village') : { d: 45, hint: '' };
+    case 'find': return { d: g.id && agendaFindCount(g) > 0 ? 1 : 60, hint: '' };
+  }
+  return { d: 99, hint: '' };
+}
+// followers of mine that went away from home (an escort "home" needs it back after it was away)
+var agendaAway = new Set();
+// ---- the talk: topics and answers
+function agendaTopics(c) {
+  if (!agendaOn() || !agendaNpcOk(c.def) || !c.v || (c.follower && !c.mine)) return [];
+  const label = agendaLabel(c.p), st = agendaStory(label);
+  if (!st) return [];
+  const prom = new Set(agendaPromises().map(e => agendaKey(e.id)).filter(k => k?.label === label).map(k => k.ag));
+  const vn = c.v.name, out = [{ id: 'agenda', ask: '🤝 Anything I can do for you?' }];
+  for (const { a } of openAgendas(st, agendaDoneSet(label))) {
+    const ask = fillAgenda(a.ask, vn);
+    if (a.kind === 'decide') (a.answers || []).forEach((x, i) => out.push({ id: `agd:${a.id}:${i}`, ask: `⚖️ ${fillAgenda(a.goal?.question || ask, vn).slice(0, 70)} → ${fillAgenda(x.text, vn)}`.slice(0, 150) }));
+    else if (prom.has(a.id)) out.push({ id: `agp:${a.id}`, ask: `📜 ${ask} (promised)`.slice(0, 150), ready: true });
+    else out.push({ id: `ag:${a.id}`, ask: `🤝 I promise: ${ask}`.slice(0, 150) });
+  }
+  out.push({ id: 'guild', ask: `🏛 How do I stand with the ${guildName(agendaGuildOf(c.def))}?` });
+  return out;
+}
+function agendaAnswer(c, topic) {
+  const label = agendaLabel(c.p), st = agendaStory(label), vn = c.v?.name || 'the village', g = agendaGuildOf(c.def);
+  const greet = greetingOf(c.v?.race || c.def.race, `${PEER_ID_STRING}:${label}`);
+  if (topic === 'guild') return { text: guildWords(g, c.def) };
+  if (topic === 'agenda') {
+    const open = openAgendas(st, agendaDoneSet(label));
+    if (!open.length) return { text: `${greet} You did all I ever asked. The ${guildName(g)} knows your name.` };
+    return { text: `${greet} ${agendaGuide(c, open).line}` };
+  }
+  const id = topic.replace(/^ag[dp]?:/, '').split(':')[0], x = agendaById(st, id);
+  if (!x) return { text: 'Hm? I asked you nothing of the sort.' };
+  if (topic.startsWith('agd:')) {
+    const i = Number(topic.split(':')[2]), ans = x.a.answers?.[i];
+    if (!ans) return { text: '…' };
+    agendaComplete({ id: `vagp:${id}@${label}`, v: c.v?.id || null, g, npc: c.p.npc_id, name: String(c.p.name || c.def.name || '').slice(0, 40), race: c.v?.race || c.def.race || '', turn: hg.turn, answer: i, leans: ans.leans || '' }, x.a, x.s);
+    return { text: `${fillAgenda(ans.text, vn)} — ${fillAgenda(x.a.done, vn)}` };
+  }
+  if (topic.startsWith('agp:')) {
+    const r = agendaRelevance(x.a, c.v, c.me);
+    return { text: `Still waiting: ${fillAgenda(x.a.ask, vn)}${r.hint ? ` ${r.hint}` : ''}` };
+  }
+  return agendaPromise(c, x);
+}
+const agendaJoinedN = () => (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith('vrec:') && String(e.by_quest || '').startsWith('ag_') && e.ended == null).length;
+function agendaPromise(c, x) {
+  const label = agendaLabel(c.p), id = `vagp:${x.a.id}@${label}`, vn = c.v?.name || 'the village';
+  if ((entity.worldEdits || []).some(e => e.id === id)) return { text: `You promised already: ${fillAgenda(x.a.ask, vn)}` };
+  if (agendaPromises().length >= AGENDA_MAX) return { text: `You carry ${AGENDA_MAX} promises already. Keep one, then come back.` };
+  const g = agendaGuildOf(c.def);
+  entity.worldEdits.push({ id, v: c.v?.id || null, g, npc: c.p.npc_id, name: String(c.p.name || c.def.name || '').slice(0, 40), race: c.v?.race || c.def.race || '', turn: hg.turn, at: hg.action, base: agendaBase(x.a, c.v) });
+  let join = '';
+  if (!c.follower && !c.hired && c.v && !AGENDA_NO_JOIN.has(c.def.role) && agendaJoinedN() < AGENDA_JOIN_MAX) {
+    const got = recruitFollowers(c.v, { kind: 'allies', count: 1, units: [c.p.npc_id] }, `ag_${x.a.id}`, c.p);
+    if (got.length) join = ' I will come with you!';
+  }
+  console.log(`[${PEER_LABEL}] agenda: I promised ${c.p.name || c.def.name} (${c.def.role}, ${c.v?.team || '?'}) ${x.a.id} "${x.s.name}" — ${x.a.kind}${join ? ' — it joins me' : ''}`);
+  _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+  setTimeout(() => broadcastUI(handMsg()), 0);
+  return { text: `You promise? Good. ${fillAgenda(x.s.text, vn)}${join}` };
+}
+// the 8B's pick of the most relevant agenda, recorded once per villager + agenda set; the rules' pick meanwhile
+var agendaGuides = new Map(), agendaGuiding = new Set();
+knowledge.guides ||= {};
+const AGENDA_GUIDE_SYSTEM = 'You voice a villager NPC of a fantasy strategy game talking to a hero. You get the villager (race, role, personality) and its open agendas, each with how far its goal is from the hero. Pick the ONE agenda most relevant to the hero right now (closest or most possible) and write ONE short in-character line (max 150 characters, plain text, no emoji, no quotes) that asks for it and hints where to go. Return JSON {"pick": <agenda id>, "line": <the line>}.';
+function agendaGuide(c, open) {
+  const label = agendaLabel(c.p), key = `${label}|${open.map(x => x.a.id).join(',')}`, vn = c.v?.name || 'the village';
+  const was = agendaGuides.get(key) || knowledge.guides?.[key];
+  if (was?.line) return was;
+  const scored = open.map(x => ({ ...x, ...agendaRelevance(x.a, c.v, c.me) })).sort((p, q) => p.d - q.d || (p.a.id < q.a.id ? -1 : 1));
+  const best = scored[0];
+  agendaGuide8B(c, scored, key);
+  return { pick: best.a.id, line: `${fillAgenda(best.a.ask, vn)}${best.hint ? ` ${best.hint}` : ''}${open.length > 1 ? ` That first — I have ${open.length - 1} more to ask.` : ''}`, by: 'rules' };
+}
+async function agendaGuide8B(c, scored, key) {
+  if (agendaGuiding.has(key) || ENV.PARLEY_LLM === '0' || !IS_HUMAN || !hasWatcher()) return;   // a bot-driven hero keeps the rules' pick
+  agendaGuiding.add(key);
+  try {
+    const label = agendaLabel(c.p), vn = c.v?.name || 'the village', b = c.v ? npcBehaviour(MAP_SEED, c.v, label) : null, ids = scored.map(x => x.a.id);
+    const user = JSON.stringify({ npc: { name: c.p.name || c.def.name, role: c.def.role, race: c.v?.race_name || '', personality: b?.persona?.name || b?.persona?.id || '' }, village: vn,
+      agendas: scored.map(x => ({ id: x.a.id, ask: fillAgenda(x.a.ask, vn), storyline: x.s.name, distance_hexes: x.d, where: x.hint || '' })) });
+    const a = await mind8B({ system: AGENDA_GUIDE_SYSTEM, user, schema: { type: 'object', properties: { pick: { type: 'string', enum: ids }, line: { type: 'string' } }, required: ['pick', 'line'], additionalProperties: false }, name: 'agenda_guide', maxTokens: 200 }, 300_000);
+    const pick = a?.json?.pick, line = String(a?.json?.line || '').replace(/[\u0000-\u001f"]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200);
+    if (!ids.includes(pick) || line.length < 8) return;
+    const rec = { pick, line, by: a.tag, turn: hg.turn };
+    agendaGuides.set(key, rec); knowSet('guides', key, rec); knowSave(true);
+    console.log(`[${PEER_LABEL}] agenda guide: ${c.p.name || c.def.name} by ${a.tag} (${a.ms} ms) → ${pick}: "${line}"`);
+    const greet = greetingOf(c.v?.race || c.def.race, `${PEER_ID_STRING}:${label}`);
+    broadcastUI(talkMenuMsg(c.p.peer_id, { answer: { topic: 'agenda', ask: '🤝 Anything I can do for you?', text: `${greet} ${line}` } }));
+  } catch (e) { console.warn(`[${PEER_LABEL}] agenda guide: ${e.message}`); }
+}
+// done: the vag: edit, the notice, the comic of the agenda, the guild
+function agendaComplete(pr, a, s) {
+  const k = agendaKey(pr.id), home = pr.v ? villageById(MAP_SEED, pr.v) : null;
+  if (!k) return;
+  entity.worldEdits = (entity.worldEdits || []).filter(e => e.id !== pr.id);
+  const id = `vag:${k.ag}@${k.label}`;
+  if (entity.worldEdits.some(e => e.id === id)) return;
+  entity.worldEdits.push({ id, v: pr.v, g: pr.g, t: agendaTier(k.ag), turn: hg.turn, at: hg.action, ...(pr.answer != null ? { ans: pr.answer } : {}) });
+  guildNoteDone(id, pr.g, agendaTier(k.ag));
+  const sc = guildMyScores()[pr.g] || 0, rank = guildRank(sc), vn = home?.name || 'the village';
+  console.log(`[${PEER_LABEL}] agenda done: ${k.ag} "${s?.name || ''}" for ${pr.name} (${home?.team || '?'}) — the ${guildName(pr.g)} ${sc}${rank ? ` (${rank})` : ''}`);
+  const comic = comicForAgenda(comicsIndex(), { npcRace: home?.race || pr.race, agenda: k.ag, heroRace: MY_RACE, key: PEER_ID_STRING });
+  broadcastUI(handMsg({ notice: `✅ ${pr.name || 'A villager'}${home ? ` of ${home.team}` : ''}: ${fillAgenda(a?.done, vn)} — you completed a task that helps the ${guildName(pr.g)} (score ${sc}${rank ? `, ${rank}` : ''}; +${GUILD_REL_STEP}% with its people everywhere)` }));
+  if (comic && ENV.COMICS !== '0') {
+    if (ENV.TTS !== '0' && hasWatcher()) comicJob(comic.f, comic.pages, 'en-US');   // its voices: only for a player watching
+    const hp = myComicPortrait();
+    console.log(`[${PEER_LABEL}] comic: agenda ${k.ag} → ${comic.f}`);
+    broadcastUI({ kind: 'comic', comic: { ...comic, n: 0, ...(hp ? { hp } : {}) } });
+  }
+  guildTick(true);
+  _autosave?.markDirty?.(); publishPublicState().catch(() => {});
+}
+function agendaTick() {
+  if (!agendaOn() || entity.life <= 0) return;
+  for (const [id, c] of agendaKillCand) {
+    const p = peersPublic.get(id);
+    if (p && (p.life ?? 1) <= 0) { agendaKillCand.delete(id); agendaDeed({ k: 'kill', t: c.t, role: c.role, monster: c.monster, v: c.v }); }
+    else if (hg.action - c.at > 6) agendaKillCand.delete(id);
+  }
+  const prs = agendaPromises();
+  if (!prs.length) return;
+  for (const p of livePeers()) if (p?.owner_peer_id === PEER_ID_STRING && p.follower && p.village_id && Number.isInteger(p.tile_q)) {
+    const v = villageById(MAP_SEED, p.village_id);
+    if (v && _hd(_tq(p), v) > 20) agendaAway.add(unitLabelOf(p));
+  }
+  for (const pr of prs) {
+    const k = agendaKey(pr.id), x = k && agendaById(agendaStory(k.label), k.ag);
+    if (!x) { entity.worldEdits = entity.worldEdits.filter(e => e !== pr); continue; }
+    let met = TEST_AGENDA_DONE && hg.turn > (pr.turn ?? 0) + 1;   // test knob: a promise counts as kept two turns later
+    try { met ||= agendaMet(x.a, pr, pr.v ? villageById(MAP_SEED, pr.v) : null); } catch (e) { console.warn(`[${PEER_LABEL}] agenda ${k.ag}: ${e.message}`); }
+    if (met) agendaComplete(pr, x.a, x.s);
+  }
+}
+setInterval(() => { try { agendaTick(); } catch (e) { console.warn(`[${PEER_LABEL}] agenda tick: ${e.message}`); } }, 3000).unref?.();
+// the quest pills of my promises: where the goal lies (rules), at most every 5 s
+var agendaLogMemo = { at: 0, list: [] };
+function agendaLogForUI() {
+  if (!agendaLogMemo || !agendaOn() || !Number.isInteger(entity.tile?.q)) return [];
+  if (Date.now() - agendaLogMemo.at < 5000) return agendaLogMemo.list;
+  const me = { q: entity.tile.q, r: entity.tile.r };
+  const list = agendaPromises().map(pr => {
+    const k = agendaKey(pr.id), x = k && agendaById(agendaStory(k.label), k.ag), home = pr.v ? villageById(MAP_SEED, pr.v) : null;
+    if (!x) return null;
+    let r = { d: 0 };
+    try { r = agendaRelevance(x.a, home, me); } catch {}
+    const at = r.at || (x.a.kind === 'decide' ? home : null);
+    return { id: `ag:${k.ag}@${k.label}`, kind: 'agenda', name: x.s.name, need: fillAgenda(x.a.ask, home?.name || 'the village').slice(0, 80), giver: pr.name || '', team: home?.team || '', race: home?.race_name || '', guild: guildName(pr.g), q: at?.q ?? null, r: at?.r ?? null, ready: false, ...(r.at?.name ? { goal: r.at.name } : {}) };
+  }).filter(Boolean);
+  agendaLogMemo = { at: Date.now(), list };
+  return list;
+}
+// ---- guilds: my score (this profile character, every game: GUILD_FILE), the heroes I met and theirs, the Master
+const GUILD_FILE = PROFILE_KEEPS ? path.join(profileDir(), `guilds-${String(PROFILE_CHAR_ID || 'hero').replace(/[^A-Za-z0-9_.-]/g, '_')}.json`) : null;
+var guildState = { done: {}, known: {}, told: {} };
+try { if (GUILD_FILE && fsSync.existsSync(GUILD_FILE)) guildState = { ...guildState, ...JSON.parse(fsSync.readFileSync(GUILD_FILE, 'utf8')) }; } catch (e) { console.warn(`[${PEER_LABEL}] guilds: unreadable (${e.message})`); }
+const guildMyKey = () => String(PROFILE_CHAR_ID || ENV.CHARACTER_ID || PEER_ID_STRING);
+function guildSave() { if (!GUILD_FILE) return; try { fsSync.writeFileSync(GUILD_FILE, JSON.stringify(guildState)); } catch (e) { console.warn(`[${PEER_LABEL}] guilds: not saved (${e.message})`); } }
+function guildNoteDone(id, g, t) { guildState.done[`${DIM_NAME}:${id}`] = { g, t }; guildSave(); }
+// my score: every agenda this character finished (any game), these games' vag: edits too
+function guildMyScores() {
+  const all = { ...guildState.done };
+  for (const e of agendaEditsMine('vag:')) all[`${DIM_NAME}:${e.id}`] ||= { g: e.g, t: e.t };
+  return guildScores(Object.values(all));
+}
+// +2 % with that NPC type per contribution (user 2026-12-19) — in my talks with any villager of that guild
+function guildRelBonus(def) {
+  if (!guildState || !agendaOn() || !def) return 0;
+  const g = agendaGuildOf(def), n = Object.values({ ...guildState.done }).filter(x => x.g === g).length + agendaEditsMine('vag:').filter(e => e.g === g && !guildState.done[`${DIM_NAME}:${e.id}`]).length;
+  return Math.min(GUILD_REL_MAX, GUILD_REL_STEP * n);
+}
+function guildSnapJson() {
+  if (!guildState || !agendaOn()) return '';   // (var: the snapshot may ask before this line ran)
+  const s = guildMyScores();
+  return Object.keys(s).length ? JSON.stringify({ k: guildMyKey(), s }) : '';
+}
+const guildKnownList = () => [{ key: guildMyKey(), name: ENTITY_NAME, scores: guildMyScores() }, ...Object.entries(guildState.known).filter(([k]) => k !== guildMyKey()).map(([key, x]) => ({ key, name: x.name, scores: x.scores || {} }))];
+function guildWords(g, def) {
+  const n = guildMyScores()[g] || 0, rank = guildRank(n), m = masterOf(g, guildKnownList());
+  const rel = guildRelBonus(def);
+  return `The ${guildName(g)}: you have ${n} point${n === 1 ? '' : 's'}${rank ? ` — ${rank}` : ' — not one of us yet'}${rel ? ` (+${rel}% with us everywhere)` : ''}. ${m ? (m.key === guildMyKey() ? 'You are its Master among the heroes you know.' : `${m.name} is its Master (${m.n}) among the heroes you know.`) : 'No Master yet among the heroes you know.'}`;
+}
+// the heroes in contact (their snapshots' guild_json): anyone who outranks me in a guild I hold ≥ GUILD_NOTIFY_MIN in
+// is told once per score; so is my becoming the Master among the heroes I know (decision 2026-12-20)
+function guildTick(force = false) {
+  if (!agendaOn()) return;
+  let dirty = false;
+  for (const p of livePeers()) {
+    if (!p?.guild_json || p.peer_id === PEER_ID_STRING) continue;
+    let j; try { j = JSON.parse(p.guild_json); } catch { continue; }
+    if (!j?.k || typeof j.s !== 'object') continue;
+    const was = guildState.known[j.k];
+    if (!was || JSON.stringify(was.scores) !== JSON.stringify(j.s)) { guildState.known[j.k] = { name: String(p.name || j.k).slice(0, 40), scores: j.s, at: Date.now() }; dirty = true; }
+  }
+  if (!dirty && !force) return;
+  const keys = Object.keys(guildState.known);
+  if (keys.length > 200) { keys.sort((a, b) => (guildState.known[a].at || 0) - (guildState.known[b].at || 0)); for (const k of keys.slice(0, keys.length - 200)) delete guildState.known[k]; }
+  const mine = guildMyScores(), known = guildKnownList();
+  for (const [g, n] of Object.entries(mine)) {
+    if (n < GUILD_NOTIFY_MIN) continue;
+    for (const o of known.slice(1)) {
+      const on = o.scores[g] || 0, tk = `${g}:${o.key}:${guildRank(on) || on}`;   // once per rank it reaches (not every point: swarm-0525, 9 notices in 4 min)
+      if (on <= n || guildState.told[tk]) continue;
+      guildState.told[tk] = Date.now(); dirty = true;
+      const m = masterOf(g, known);
+      console.log(`[${PEER_LABEL}] guild: ${o.name} has ${on} in the ${guildName(g)}, I have ${n}${m?.key === o.key ? ' — the Master' : ''}`);
+      broadcastUI(handMsg({ notice: `🏛 ${o.name} has ${on} in the ${guildName(g)} — more than your ${n}${m?.key === o.key ? `; ${o.name} is its Master among the heroes you know` : ''}` }));
+    }
+    const m = masterOf(g, known), tk = `${g}:master:${n}`;
+    if (m?.key === guildMyKey() && known.length > 1 && !guildState.told[tk]) {
+      guildState.told[tk] = Date.now(); dirty = true;
+      broadcastUI(handMsg({ notice: `👑 You are the Master of the ${guildName(g)} among the ${known.length} heroes you know (${n})` }));
+    }
+  }
+  if (dirty) guildSave();
+}
+setInterval(() => { try { guildTick(); } catch (e) { console.warn(`[${PEER_LABEL}] guild tick: ${e.message}`); } }, 10_000).unref?.();
+// a village's guilds (its residents' NPC types) and my standing in each — the village building card (hand msg)
+var vgMemo = { at: 0, out: {} };
+function villageGuildsNear() {
+  if (!vgMemo || !guildState || !agendaOn() || !Number.isInteger(entity.tile?.q)) return {};
+  if (Date.now() - vgMemo.at < 5000) return vgMemo.out;
+  const out = {};
+  for (const v of villagesNear(MAP_SEED, entity.tile.q, entity.tile.r, 40).slice(0, 3)) out[v.id] = villageGuildsFor(v);
+  vgMemo = { at: Date.now(), out };
+  return out;
+}
+function villageGuildsFor(v) {
+  if (!agendaOn() || !v) return [];
+  const gs = [...new Set(villageResidents(MAP_SEED, v).map(r => GAMEMODELS.npcs[r.npc]).filter(agendaNpcOk).map(agendaGuildOf))].sort();
+  const mine = guildMyScores(), known = guildKnownList();
+  return gs.map(g => { const m = masterOf(g, known); return { g, name: guildName(g), n: mine[g] || 0, rank: guildRank(mine[g] || 0), master: m ? (m.key === guildMyKey() ? 'you' : m.name) : '' }; });
 }
 // The siege engine following me (its name), '' when none — an engineer builds one at a time (2026-11-25).
 function mySiegeEngine() {

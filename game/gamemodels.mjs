@@ -43,6 +43,23 @@ export const KINDS = {
   // NPC behaviour (user 2026-12-06): a model per race, 4 patterns per race (one per village team), 16 personalities (one
   // per alignment step) — the direction the 8B combines into each NPC's behaviour, interests, goods and quizzes
   behaviour: ['behaviours', 'chaosd6.behaviour/1', /^beh_[a-z0-9_]+$/],
+  // NPC storylines (user 2026-12-19): an NPC's story = its race + one storyline of each tier (20 per tier), each storyline
+  // 5 agendas (60 × 5 = 300) — what the NPC wants done; the comics' agenda pages and the 8B's talk follow them
+  storyline: ['storylines', 'chaosd6.storyline/1', /^st_[1-3]_[0-9]{2}$/],
+};
+// Agenda kinds a storyline may hold (each one engine-checkable) → the goal keys each needs and their allowed values.
+// A list = one of these values; 'int:a..b' = an integer in range; 'str' = a string; 'id:<prefix>' = an id of that kind.
+export const STORY_TIERS = { 1: 'personal', 2: 'craft', 3: 'purpose' };
+export const AGENDA_KINDS = {
+  visit_village: { which: ['unknown', 'other_race', 'same_race', 'at_war', 'ally'] },                       // stand inside that village's cleared disc
+  visit_place: { place: ['lore', 'keep', 'temple', 'tower', 'shop', 'ministry', 'centre', 'relic', 'den', 'dungeon', 'ruin', 'shrine'], where: ['other_village', 'own_village', 'map'] },
+  kill: { target: ['monster', 'den_guardian', 'npc', 'wanderer', 'rival_hero'], count: 'int:1..5' },         // + optional monster (mon_*) / role (an NPC role) / tag
+  destroy: { target: ['den', 'tower', 'wall', 'building', 'trap', 'siege'], where: ['other_village', 'map', 'enemy_village'] },   // + optional role (a building role)
+  find: { kind: ['effect', 'skill', 'charge', 'creature'] },                                                 // + optional id (effect_* / skill_* / chg_* / mon_*) or category (a charge category)
+  escort: { who: ['wanderer', 'diplomat', 'trader', 'healer', 'mercenary'], to: ['home', 'other_village', 'den'] },
+  raid: { target: ['den', 'village'] },                                                                     // join this village's raid and live to its success
+  decide: { question: 'str' },                                                                              // + answers: exactly 2 × { text, leans: help|refuse|… }
+  diplomacy: { act: ['ally', 'war', 'peace', 'envoy', 'sabotage', 'trade_pact', 'turn_ally'], with: ['found_village', 'rival_village', 'other_race', 'at_war'] },   // + optional min (relation %, ally / trade_pact)
 };
 // A charge item's category (the action card that spends it) and the engine kinds (game/charges.mjs CHARGE_KINDS —
 // tools/charges-check.mjs keeps the two lists equal).
@@ -500,7 +517,48 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     if (P.length !== 16 || P.some((b, i) => b.step !== i + 1)) err.push('behaviours: 16 personalities, steps 1..16 once each');
     else if (anchors.length === 16 && P.some((b, i) => b.alignment_pct !== anchors[i])) err.push(`behaviours: personality alignment_pct must be the race alignments in order (${anchors.join(',')})`);
   }
+  if (Object.keys(m.storyline || {}).length) storylineCheck(m, err, known);
   return err;
+}
+
+// NPC storylines (2026-12-19): 20 per tier, 5 agendas each with ids ag_<tier>_<nn>_<a..e>, every goal of AGENDA_KINDS.
+function storylineCheck(m, err, known) {
+  const S = Object.values(m.storyline), seen = new Set();
+  for (const t of Object.keys(STORY_TIERS)) { const n = S.filter(s => String(s.tier) === t).length; if (n !== 20) err.push(`storylines: tier ${t} needs 20 storylines, found ${n}`); }
+  const okVal = (spec, v) => Array.isArray(spec) ? spec.includes(v) : spec === 'str' ? typeof v === 'string' && v.length > 0
+    : /^int:/.test(spec) ? (() => { const [a, b] = spec.slice(4).split('..').map(Number); return Number.isInteger(v) && v >= a && v <= b; })() : false;
+  for (const s of S) {
+    const e = (msg) => err.push(`${s.id}: ${msg}`);
+    if (!STORY_TIERS[s.tier] || s.id.slice(3, 4) !== String(s.tier)) e('tier 1..3, the id\'s first digit');
+    for (const k of ['theme', 'text', 'version']) if (typeof s[k] !== 'string' || !s[k]) e(`missing ${k}`);
+    if (!Array.isArray(s.agendas) || s.agendas.length !== 5) { e('agendas: exactly 5'); continue; }
+    s.agendas.forEach((a, i) => {
+      const at = `agendas[${i}] ${a?.id}`, want = `ag_${s.id.slice(3)}_${'abcde'[i]}`;
+      if (a?.id !== want) e(`${at}: id must be ${want}`);
+      if (seen.has(a?.id)) e(`${at}: id used twice`); seen.add(a?.id);
+      const spec = AGENDA_KINDS[a?.kind];
+      if (!spec) { e(`${at}: kind not in ${Object.keys(AGENDA_KINDS).join('|')}`); return; }
+      const g = a.goal || {};
+      for (const [k, v] of Object.entries(spec)) if (!okVal(v, g[k])) e(`${at}: goal.${k} ${Array.isArray(v) ? `one of ${v.join('|')}` : v}`);
+      for (const k of ['ask', 'done', 'comic']) if (typeof a[k] !== 'string' || a[k].length < 8) e(`${at}: ${k} (a sentence)`);
+      if (a.kind === 'decide') {
+        if (!Array.isArray(a.answers) || a.answers.length !== 2 || a.answers.some(x => typeof x?.text !== 'string' || typeof x?.leans !== 'string')) e(`${at}: answers: exactly 2 × { text, leans }`);
+      }
+      if (a.kind === 'kill') {
+        if (g.monster !== undefined && !(m.monster?.[g.monster] || known?.creatures?.has(g.monster))) e(`${at}: unknown monster ${g.monster}`);
+        if (g.role !== undefined && !ROLES.includes(g.role)) e(`${at}: role not in ${ROLES.join('|')}`);
+      }
+      if (a.kind === 'destroy' && g.role !== undefined && !BUILDING_ROLES.includes(g.role)) e(`${at}: role not a building role`);
+      if (a.kind === 'find') {
+        if (g.category !== undefined && (g.kind !== 'charge' || !CHARGE_CATEGORIES.includes(g.category))) e(`${at}: category only for a charge, one of ${CHARGE_CATEGORIES.join('|')}`);
+        if (g.id !== undefined) {
+          const ok = g.kind === 'charge' ? !!m.charge?.[g.id] : g.kind === 'creature' ? !!m.monster?.[g.id] : !known ? /^(effect|skill)_[a-z0-9_]+$/.test(g.id) : (g.kind === 'effect' ? known.effects : known.skills).has(g.id);
+          if (!ok) e(`${at}: unknown ${g.kind} ${g.id}`);
+        }
+      }
+      if (a.kind === 'diplomacy' && g.min !== undefined && !(Number.isInteger(g.min) && g.min >= 50 && g.min <= 100)) e(`${at}: min 50..100`);
+    });
+  }
 }
 
 // a race model's / personality's `voice` block (2026-12-08): race { style, pitch, rate, volume, accents[] },
@@ -613,6 +671,9 @@ export function compileCatalog(m) {
         // how a unit sounds (2026-12-08, agenda.mjs voiceShade): the one voice behaviour, its JsonLogic as written
         ...(B.some(b => b.kind === 'voice') ? { voice: strip(B.find(b => b.kind === 'voice')) } : {}) };
     })(),
+    // NPC storylines (2026-12-19): tier → the 20 storylines in id order (an NPC picks one per tier, seeded)
+    storylines: Object.fromEntries(Object.keys(STORY_TIERS).map(t => [t, Object.values(m.storyline || {}).filter(s => String(s.tier) === t)
+      .sort((a, b) => (a.id < b.id ? -1 : 1)).map(s => pick(s, ['id', 'name', 'theme', 'text', 'agendas']))])),
   };
 }
 

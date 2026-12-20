@@ -316,6 +316,12 @@ function startAgent(peerId, port, attempt = 0) {
       if (!a.talkTopics || a.talkNpc !== visit.peer_id) { a.talkNpc = visit.peer_id; send({ kind: 'talk', npc: visit.peer_id }); }
       else if (next) { a.talked.add(next); a.talks = (a.talks || 0) + 1; send({ kind: 'talk', npc: visit.peer_id, topic: next }); }
     }
+    // NPC storylines (2026-12-20): a villager within 3 — now and then (SWARM_AGENDA_P, every 8 rounds) ask what it needs;
+    // the answer's topics: a decide agenda is answered at once, else one agenda is promised (the talk handler below)
+    {
+      const vil = a.rounds - (a.agendaAt ?? -99) >= 8 ? [...a.peers.values()].find(p => p.npc_id && p.village_id && !p.owner_peer_id && !/siege/.test(p.npc_id) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3) : null;
+      if (vil && Math.random() < Number(process.env.SWARM_AGENDA_P ?? 0.3)) { a.agendaAt = a.rounds; a.agendaNpc = vil.peer_id; a.agendaStep = 0; send({ kind: 'talk', npc: vil.peer_id, topic: 'agenda' }); }
+    }
     // Phase E (2026-11-29): a Smith within 2 — now and then ask for its charges (SWARM_CHARGES_P), at most every 10 rounds
     {
       const smith = (a.chargeBuys || 0) < 6 && a.rounds - (a.smithAt ?? -99) >= 10 ? [...a.peers.values()].find(p => /smith/.test(p.npc_id || '') && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 2) : null;
@@ -717,6 +723,12 @@ function startAgent(peerId, port, attempt = 0) {
     if (m.kind === 'parley_ask') {   // another hero's popup: answer it after a moment, lightly random
       const yes = Math.random() < (m.ask === 'raid' ? 0.6 : 0.5);
       setTimeout(() => { send({ kind: 'parley_reply', id: m.id, yes }); a.parleyReplies = (a.parleyReplies || 0) + 1; console.log(`[swarm] ${peerId.slice(0, 14)} answers ${m.ask} from ${String(m.name || m.from).slice(0, 24)}: ${yes ? 'yes' : 'no'}`); }, 1000 + Math.random() * 3000);
+    }
+    if (m.kind === 'talk' && m.npc === a.agendaNpc && (a.agendaStep ?? 9) < 1) {   // 2026-12-20: decide one, or promise one
+      a.agendaStep = 1;
+      const ts = (m.topics || []).filter(t => !t.disabled);
+      const pick = ts.find(t => /^agd:/.test(t.id) && Math.random() < 0.7) || ts.find(t => /^ag:/.test(t.id));
+      if (pick) { send({ kind: 'talk', npc: m.npc, topic: pick.id }); a.agendaTalks = (a.agendaTalks || 0) + 1; console.log(`[swarm] ${peerId.slice(0, 14)} agenda: ${pick.id} with ${String(m.name || m.npc).slice(0, 24)}`); }
     }
     if (m.kind === 'talk' && m.npc === a.talkNpc) a.talkTopics = (m.topics || []).filter(t => !t.disabled && t.id !== 'hire' && t.id !== 'bye' && !String(t.id).startsWith('build:')).map(t => t.id);
     if (m.kind === 'peers') for (const p of m.peers || []) a.peers.set(p.peer_id, { ...(a.peers.get(p.peer_id) || {}), ...p });

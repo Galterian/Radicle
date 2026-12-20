@@ -12,7 +12,7 @@ const OUT = path.join(HERE, '..', 'comics-index.json');
 const probe = assetFile('Images/Comic/barbarian_meets_orc_quest_loot_the_dwarf_hold/page_01.json');
 if (!probe) { console.error('comic-index: no comics under the media root (chaosD6-Resources assets/Images/Comic)'); process.exit(1); }
 const DIR = path.resolve(path.dirname(probe), '..');
-const comics = {};
+const comics = {}, agendas = {};
 let n = 0, bad = 0;
 for (const f of fs.readdirSync(DIR).sort()) {
   if (!f.includes('_meets_')) continue;
@@ -24,11 +24,14 @@ for (const f of fs.readdirSync(DIR).sort()) {
   if (![...Array(pages).keys()].every(i => fs.existsSync(path.join(d, `page_0${i + 1}.png`)) && fs.existsSync(path.join(d, `page_0${i + 1}.json`)))) { bad++; continue; }
   const pl = p.cast?.player, np = p.cast?.npc;
   if (!pl?.race || !np?.race || !p.type) { bad++; continue; }
-  (comics[`${pl.race}|${np.race}`] ||= []).push([p.type, f, np.npc || '', np.behaviours?.persona || '', np.behaviours?.pattern || '', pages]);
+  // the agenda pages (2026-12-20, comic-mcp agenda_pages.py): page_02/03.json "agenda" → the agenda comics of the NPC race
+  const ag = [2, 3].map(i => { try { return JSON.parse(fs.readFileSync(path.join(d, `page_0${i}.json`), 'utf8')).agenda || ''; } catch { return ''; } });
+  (comics[`${pl.race}|${np.race}`] ||= []).push([p.type, f, np.npc || '', np.behaviours?.persona || '', np.behaviours?.pattern || '', pages, ...(ag.some(Boolean) ? ag : [])]);
+  for (const id of new Set(ag.filter(Boolean))) ((agendas[np.race] ||= {})[id] ||= []).push([pl.race, f, pages]);
   n++;
 }
 const out = JSON.stringify({ schema: 'chaosd6.comics_index/1', base: 'Images/Comic', count: n,
-  note: 'built by tools/comic-index.mjs from chaosD6-Resources; row = [type, folder, npc id, npc persona, npc pattern, pages]', comics }) + '\n';
+  note: 'built by tools/comic-index.mjs from chaosD6-Resources; row = [type, folder, npc id, npc persona, npc pattern, pages, agenda of page 2, agenda of page 3]; agendas = { npc race: { agenda id: [[hero race, folder, pages]] } }', comics, agendas }) + '\n';
 // The hero portraits (2026-12-18): the comic MCP's hero_overlays.py writes Images/Comic/_hero/index.json (every portrait
 // inked for every comic slot) → js/comic_portraits.json: what the character editor offers, what the comic viewer draws
 // over a page, and the hero's face in the roster / hero card (js/comics.js heroPortraitFor).
@@ -51,4 +54,4 @@ if (process.argv.includes('--check')) {
 }
 fs.writeFileSync(OUT, out);
 if (out2) { fs.writeFileSync(OUT2, out2); console.log(`comic-index: hero portraits → ${path.relative(process.cwd(), OUT2)} (${(out2.length / 1024).toFixed(0)} KB)`); }
-console.log(`comic-index: ${n} comics in ${Object.keys(comics).length} race pairs${bad ? `, ${bad} incomplete skipped` : ''} → ${path.relative(process.cwd(), OUT)} (${(out.length / 1024).toFixed(0)} KB)`);
+console.log(`comic-index: ${n} comics in ${Object.keys(comics).length} race pairs, ${Object.values(agendas).reduce((k, x) => k + Object.keys(x).length, 0)} agenda pages${bad ? `, ${bad} incomplete skipped` : ''} → ${path.relative(process.cwd(), OUT)} (${(out.length / 1024).toFixed(0)} KB)`);

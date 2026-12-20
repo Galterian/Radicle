@@ -1950,6 +1950,10 @@ function updateGuidePills() {
   if (here) for (const v of guideVillages(me).slice(1)) items.push({ cls: 'village far', key: `v:${v.id}`, text: `🏘 ${v.team} (${v.race_name}) — ${v.dist <= (v.clear_radius ?? 9) ? 'here' : where(v)}`, title: `${v.team} — click: walk towards it`, to: v });
   for (const x of (state.questLog || []).slice(0, 6)) {
     const at = Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : null;
+    if (x.kind === 'agenda') {   // an NPC's agenda I promised (2026-12-20, peer agendaLogForUI)
+      items.push({ cls: 'quest', key: `q:${x.id}`, text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${x.team.replace(/ (Village|Outpost)$/, '')})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${where(at)}` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.goal || x.team || x.name, race_name: x.race || '' } : null });
+      continue;
+    }
     if (x.kind === 'effect') {   // Vision (2026-12-06): where an effect card lies
       items.push({ cls: 'quest', key: `q:${x.id}`, text: `🔮 Vision: ${x.name}${here && at ? ` — ${where(at)}` : ''}`, title: `${x.name} lies in the ${x.where || 'building'} at (${x.q},${x.r})${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.where || x.name, race_name: 'Vision' } : null });
       continue;
@@ -2795,6 +2799,9 @@ function villageCardText(o, broken) {
   const homeOf = (n) => n?.role === 'builder' ? (t?.layout || []).find(l => cat.buildings[l.building]?.role === 'centre')?.building : n?.home;
   const reborn = [...new Set((t?.residents || []).map(rs => cat.npcs[rs.npc]).filter(n => n && homeOf(n) === v.building).map(n => n.role === 'fighter' ? `${n.name} (50 turns)` : `${n.name} (20 turns)`))];
   if (reborn.length) lines.push(`${broken ? 'Once mended it brings back' : 'Brings back'} who falls: ${reborn.join(', ')}.`);
+  // the guilds of the village (2026-12-20: one per NPC type living here — my score, rank, the Master among the heroes I know)
+  const gs = (v.role === 'centre' || v.role === 'keep' || v.role === 'lore') && state.villageGuilds?.[v.id];
+  if (gs?.length) lines.push(`🏛 Guilds of ${v.team}:\n${gs.map(g => `• ${g.name} — you ${g.n}${g.rank ? ` (${g.rank})` : ''}${g.master ? ` · Master: ${g.master}` : ''}`).join('\n')}`);
   // the Ministry of Foreign Affairs: a live count of this village's relations with every village found so far
   if (v.role === 'ministry' && full) {
     const rel = villageRelations(state.map.seed, full, ledgerUnits(state.entities || []));
@@ -3898,7 +3905,8 @@ function connect() {
         if (m.phylactery_target !== undefined) state.phylacteryTarget = m.phylactery_target || null;
         if (Array.isArray(m.channels)) state.channels = m.channels;
         if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
-        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 4).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
+        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 7).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
+        if (m.village_guilds && typeof m.village_guilds === 'object') state.villageGuilds = m.village_guilds;   // 2026-12-20: the guilds of the villages near me (peer villageGuildsNear)
         if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;
         if (m.banned && typeof m.banned === 'object') state.banned = m.banned;   // 2026-11-30: codes my charged items forbid this action   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
         if (Array.isArray(m.sensed_traps)) {
@@ -4240,6 +4248,7 @@ function connect() {
         if (m.comic) comicOpen(m.comic);   // the comic of this meeting (2026-12-17)
         if (state.ui.objectCard?.talk === m.npc) showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
       }
+      if (m.kind === 'comic' && m.comic) comicOpen(m.comic);   // the comic of an agenda I completed (2026-12-20)
       if (m.kind === 'talk' && m.stash) stashPopup(m);   // the village Dragon's stash (2026-11-30): its card list
       if (m.kind === 'standoff') {
         logUI(m.winner ? `standoff — only ${m.winner} remains; rounds continue until a challenger joins` : 'a challenger has arrived — the fight resumes', 'damage');
