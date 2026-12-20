@@ -2800,6 +2800,9 @@ function villageCardText(o, broken) {
   const reborn = [...new Set((t?.residents || []).map(rs => cat.npcs[rs.npc]).filter(n => n && homeOf(n) === v.building).map(n => n.role === 'fighter' ? `${n.name} (50 turns)` : `${n.name} (20 turns)`))];
   if (reborn.length) lines.push(`${broken ? 'Once mended it brings back' : 'Brings back'} who falls: ${reborn.join(', ')}.`);
   // the guilds of the village (2026-12-20: one per NPC type living here — my score, rank, the Master among the heroes I know)
+  // the guild halls (2026-12-20): a building that makes or brings back an NPC type is that type's guild hall
+  const hallOf = (state.villageGuilds?.[v.id] || []).filter(g => (g.halls || []).includes(v.building));
+  for (const g of hallOf) lines.push(`🏛 ${g.name} hall — your contributions: ${g.n}${g.rank ? ` (${g.rank})` : ' (not a member yet)'}${g.master ? ` · Master: ${g.master}` : ''}. Help its people with their agendas to rise.`);
   const gs = (v.role === 'centre' || v.role === 'keep' || v.role === 'lore') && state.villageGuilds?.[v.id];
   if (gs?.length) lines.push(`🏛 Guilds of ${v.team}:\n${gs.map(g => `• ${g.name} — you ${g.n}${g.rank ? ` (${g.rank})` : ''}${g.master ? ` · Master: ${g.master}` : ''}`).join('\n')}`);
   // the Ministry of Foreign Affairs: a live count of this village's relations with every village found so far

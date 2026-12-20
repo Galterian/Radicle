@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadProfile, saveProfile, profilePath } from './profile.mjs';
+import { loadProfile, saveProfile, profilePath, mergeDims } from './profile.mjs';
 import { openProfileStore, listDeviceBranches, listTeamBranches, loadIdentity, extraCa, DEFAULTS } from './profile-sync.mjs';
 import { teamRef, teamSlug, ownerIds, caseTwins } from './profile-auth.mjs';
 
@@ -64,6 +64,12 @@ export function mergeProfiles(local, remote) {
   // the benched list (profile.mjs team_out) travels with the order: the newer order's side wins
   out.team_out = (first.team_out ?? second.team_out ?? []).filter(id => by.has(id));
   for (const c of out.characters) c.team = out.team_name;
+  // a character's dimensions (profile.mjs mergeDims, 2026-12-20): guild contributions are a union, the standing of the
+  // later write — an agenda finished on the phone and another on the desktop both count, whichever record is newer
+  for (const c of out.characters) {
+    const sides = [...(R.characters || []), ...(L.characters || [])].filter(x => x?.id === c.id && x.dims && typeof x.dims === 'object');
+    if (sides.length) c.dims = sides.reduce((m, x) => mergeDims(m, x.dims), {});
+  }
   return out;
 }
 

@@ -156,7 +156,7 @@ import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/auto
 import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef, archiveCardsOf, profileDir, tradeStateOf, pendingTradesOf, tradeBegin, tradeApply, tradeRevert, tradeVoid, tradeSettle, tradeBeginOn, tradeApplyOn, tradeRevertOn, tradeVoidOn, tradeSettleOn, setFollowOrder } from './profile.mjs';
 import { PARLEY_PROTO, FOLLOW_CMDS, PATROL_RADIUS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
 import { stashCard, sameStashCard, newNonce, depFor, makeDeposit, makeWithdraw, stashState, stashFor, stashNext, stashPendingOf, stashDoneOf, depositBeginOn, depositApplyOn, depositCancelOn, withdrawBeginOn, withdrawApplyOn, withdrawSettleOn, withdrawLoseOn, STASH_DEPOSIT, STASH_WITHDRAW } from './dragon-stash.mjs';   // the village Dragon's stash (2026-11-30)
-import { updateProfile as updateProfileFile } from './profile.mjs';
+import { updateProfile as updateProfileFile, profileDimOf, saveProfileDims } from './profile.mjs';
 import { lookRaceOf, raceRecordFields, payloadRaceFields, recordRaceOf } from './wbc3-catalog.mjs';   // WBC3 look picker (user 2026-12-01): a picked look gives the race
 import { generateIdentity as newStashIdentity, ownerIds as profileOwnerIds } from './profile-auth.mjs';
 import { loadIdentity as loadDeviceIdentity } from './profile-sync.mjs';
@@ -12598,12 +12598,16 @@ function respawnKept() {
 function restoreKnownSelf() {
   if (!Array.isArray(questLog)) return;   // (module still loading: try again next tick)
   selfRestored = true;
-  const s = knowledge.self;
-  if (!s || s.peer_id !== PEER_ID_STRING) return;
-  const ql = (Array.isArray(s.quest_log) ? s.quest_log : []).filter(x => x?.id && questOf(x.id) && !questLog.some(e => e.id === x.id));
+  const s0 = knowledge.self, s = s0 && s0.peer_id === PEER_ID_STRING ? s0 : null;
+  if (!s && !(profileDim0?.standing || []).length) return;
+  const ql = (Array.isArray(s?.quest_log) ? s.quest_log : []).filter(x => x?.id && questOf(x.id) && !questLog.some(e => e.id === x.id));
   for (const x of ql) if (questLog.length < QUEST_LOG_MAX) questLog.push({ id: x.id, v: x.v || null, giver: String(x.giver || '').slice(0, 60) });
   const have = new Map((entity.worldEdits || []).map(e => [e.id, e]));
-  const back = (Array.isArray(s.edits) ? s.edits : []).filter(e => e && typeof e.id === 'string' && (!have.has(e.id) || (e.at ?? 0) > (have.get(e.id).at ?? 0)));
+  // + my standing from the profile (written on another device, or before this device's file): the newer edit wins
+  const saved = new Map();
+  for (const e of [...(Array.isArray(profileDim0?.standing) ? profileDim0.standing : []), ...(s && s.peer_id === PEER_ID_STRING && Array.isArray(s.edits) ? s.edits : [])])
+    if (e && typeof e.id === 'string' && (!saved.has(e.id) || (e.at ?? 0) > (saved.get(e.id).at ?? 0))) saved.set(e.id, e);
+  const back = [...saved.values()].filter(e => !have.has(e.id) || (e.at ?? 0) > (have.get(e.id).at ?? 0));
   if (back.length) {
     entity.worldEdits = [...(entity.worldEdits || []).filter(e => !back.some(b => b.id === e.id)), ...back];
     _autosave?.markDirty?.(); publishPublicState().catch(() => {});
@@ -12612,7 +12616,7 @@ function restoreKnownSelf() {
   respawnKept();
   if (kpN) { _autosave?.markDirty?.(); publishPublicState().catch(() => {}); }
   if (ql.length || back.length || kpN) {
-    console.log(`[${PEER_LABEL}] restore: ${ql.length} quest(s) back in my log, ${back.length} world edit(s) of mine back (village standing) from ${KNOW_FILE}`);
+    console.log(`[${PEER_LABEL}] restore: ${ql.length} quest(s) back in my log, ${back.length} world edit(s) of mine back (village standing) from ${KNOW_FILE} + the profile`);
     broadcastUI(handMsg());
   }
 }
@@ -12635,6 +12639,29 @@ function knowledgeTick() {
   knowSave(selfChanged);   // a new quest / standing change is written at once (the phone app can be killed any time)
 }
 setInterval(() => { try { knowledgeTick(); } catch (e) { console.warn(`[${PEER_LABEL}] knowledge tick: ${e.message}`); } }, 10_000).unref?.();
+// ---- this dimension's share in the profile (user 2026-12-20: "the relationship with the villages, should be synced at
+// 10 minutes … not commit and push it on change but on a … schedule trigger"): every PROFILE_DIM_EVERY_MS (and at a
+// clean shutdown) my guild contributions and my village edits go into profile.json's character (profile.mjs
+// saveProfileDims) — only when they changed; the Radicle profile sync pushes that write. A village edit = one of mine
+// naming a village (villageRep reads them: vq: / ventry: / vinf: / vquiz: / vrec: / vhome: / vag: …), the newest 400.
+const DIM_IN_PROFILE = PROFILE_KEEPS && !!PROFILE_FILE && !!PROFILE_CHAR_ID;
+const PROFILE_DIM_EVERY_MS = /^\d+$/.test(ENV.PROFILE_DIM_EVERY_MS || '') ? Number(ENV.PROFILE_DIM_EVERY_MS) : 10 * 60_000;
+const isStandingEdit = (e) => e && typeof e.id === 'string' && typeof e.v === 'string' && /^v[a-z]*:/.test(e.id);
+let profileDimJson = '';
+function profileDimTick(why = 'schedule') {
+  if (!DIM_IN_PROFILE || !selfRestored || entity.kind !== 'character' || IS_COMPANION || SHADOW_OF) return;   // (not before my old standing is back)
+  const guilds = {};
+  for (const [k, x] of Object.entries(guildState.done || {})) if (k.startsWith(`${DIM_NAME}:vag:`) && x?.g) guilds[k.slice(DIM_NAME.length + 1)] = { g: x.g, t: x.t | 0 };
+  const standing = (entity.worldEdits || []).filter(isStandingEdit).slice(-400);
+  const json = JSON.stringify({ guilds, standing });
+  if (json === profileDimJson) return;
+  try {
+    const changed = saveProfileDims(PROFILE_FILE, PROFILE_CHAR_ID, { [DIM_NAME]: { guilds, standing } });
+    profileDimJson = json;
+    if (changed) console.log(`[${PEER_LABEL}] profile: ${DIM_NAME} saved (${why}) — ${Object.keys(guilds).length} guild contribution(s), ${standing.length} village edit(s)`);
+  } catch (e) { console.warn(`[${PEER_LABEL}] profile: ${DIM_NAME} not saved (${e.message})`); }
+}
+if (DIM_IN_PROFILE) setInterval(() => { try { profileDimTick(); } catch (e) { console.warn(`[${PEER_LABEL}] profile tick: ${e.message}`); } }, PROFILE_DIM_EVERY_MS).unref?.();
 // heroFacts' shape, from where I stand now (the newest first, near ones only)
 function knowledgeNow(me) {
   const rel = (x) => ({ dir: compassOf(me, x), hexes: Math.round(_hd(me, x)) });
@@ -15576,19 +15603,29 @@ function agendaLogForUI() {
 const GUILD_FILE = PROFILE_KEEPS ? path.join(profileDir(), `guilds-${String(PROFILE_CHAR_ID || 'hero').replace(/[^A-Za-z0-9_.-]/g, '_')}.json`) : null;
 var guildState = { done: {}, known: {}, told: {} };
 try { if (GUILD_FILE && fsSync.existsSync(GUILD_FILE)) guildState = { ...guildState, ...JSON.parse(fsSync.readFileSync(GUILD_FILE, 'utf8')) }; } catch (e) { console.warn(`[${PEER_LABEL}] guilds: unreadable (${e.message})`); }
+// The profile keeps this dimension's guild contributions and my village standing (profile.mjs profileDimOf, user
+// 2026-12-20): they reload with the character on any device. Written on a schedule, not on change (profileDimTick):
+// the device files (this one, knowledge-<char>.json) keep everything in between.
+var profileDim0 = DIM_IN_PROFILE ? profileDimOf(profileChar, DIM_NAME) : {};   // (var: restoreKnownSelf, above, reads it)
+if (DIM_IN_PROFILE) {
+  for (const [id, x] of Object.entries(profileDim0.guilds || {})) if (x?.g) guildState.done[`${DIM_NAME}:${id}`] ||= { g: x.g, t: x.t | 0 };
+  console.log(`[${PEER_LABEL}] profile: ${Object.keys(profileDim0.guilds || {}).length} guild contribution(s), ${(profileDim0.standing || []).length} village edit(s) of ${DIM_NAME}`);
+}
 const guildMyKey = () => String(PROFILE_CHAR_ID || ENV.CHARACTER_ID || PEER_ID_STRING);
 function guildSave() { if (!GUILD_FILE) return; try { fsSync.writeFileSync(GUILD_FILE, JSON.stringify(guildState)); } catch (e) { console.warn(`[${PEER_LABEL}] guilds: not saved (${e.message})`); } }
-function guildNoteDone(id, g, t) { guildState.done[`${DIM_NAME}:${id}`] = { g, t }; guildSave(); }
+function guildNoteDone(id, g, t) { guildState.done[`${DIM_NAME}:${id}`] = { g, t }; guildSave(); }   // (the profile: profileDimTick)
+// a guild is one of this dimension's (user 2026-12-20: "under the proper dimension"): my contributions here only
+const guildDoneHere = () => Object.entries(guildState.done || {}).filter(([k]) => k.startsWith(`${DIM_NAME}:vag:`)).map(([, x]) => x);
 // my score: every agenda this character finished (any game), these games' vag: edits too
 function guildMyScores() {
-  const all = { ...guildState.done };
+  const all = Object.fromEntries(Object.entries(guildState.done || {}).filter(([k]) => k.startsWith(`${DIM_NAME}:vag:`)));
   for (const e of agendaEditsMine('vag:')) all[`${DIM_NAME}:${e.id}`] ||= { g: e.g, t: e.t };
   return guildScores(Object.values(all));
 }
 // +2 % with that NPC type per contribution (user 2026-12-19) — in my talks with any villager of that guild
 function guildRelBonus(def) {
   if (!guildState || !agendaOn() || !def) return 0;
-  const g = agendaGuildOf(def), n = Object.values({ ...guildState.done }).filter(x => x.g === g).length + agendaEditsMine('vag:').filter(e => e.g === g && !guildState.done[`${DIM_NAME}:${e.id}`]).length;
+  const g = agendaGuildOf(def), n = guildDoneHere().filter(x => x.g === g).length + agendaEditsMine('vag:').filter(e => e.g === g && !guildState.done[`${DIM_NAME}:${e.id}`]).length;
   return Math.min(GUILD_REL_MAX, GUILD_REL_STEP * n);
 }
 function guildSnapJson() {
@@ -15651,7 +15688,23 @@ function villageGuildsFor(v) {
   if (!agendaOn() || !v) return [];
   const gs = [...new Set(villageResidents(MAP_SEED, v).map(r => GAMEMODELS.npcs[r.npc]).filter(agendaNpcOk).map(agendaGuildOf))].sort();
   const mine = guildMyScores(), known = guildKnownList();
-  return gs.map(g => { const m = masterOf(g, known); return { g, name: guildName(g), n: mine[g] || 0, rank: guildRank(mine[g] || 0), master: m ? (m.key === guildMyKey() ? 'you' : m.name) : '' }; });
+  // the guild's halls (user 2026-12-20: "the building in each village that is producing the NPC of that type"): the
+  // buildings that make its NPCs (produces) or bring them back (their home; the builders: the centre) — js/main.js
+  // shows the guild on those buildings' cards
+  const B = GAMEMODELS.buildings || {}, layout = villageTemplate(v)?.layout || [];
+  const centre = layout.find(l => B[l.building]?.role === 'centre')?.building;
+  const halls = new Map();
+  const add = (def, b) => { if (!b || !agendaNpcOk(def)) return; const g = agendaGuildOf(def); if (!halls.has(g)) halls.set(g, new Set()); halls.get(g).add(b); };
+  for (const l of layout) { const pr = B[l.building]?.produces; if (pr?.npc) add(GAMEMODELS.npcs[pr.npc], l.building); }
+  for (const r of villageResidents(MAP_SEED, v)) { const def = GAMEMODELS.npcs[r.npc]; add(def, def?.role === 'builder' ? centre : def?.home); }
+  // the Thieves' Guild (decision 2026-12-20: the Trap Seeker = a wanderer a hero walked home): its trap seekers live at
+  // the centre (village-life.mjs rescuedUnits) — a village with wanderers has the guild, its hall is the centre
+  if (centre && villageTemplate(v)?.wanderers?.npcs?.length) {
+    if (!gs.includes('thieves')) { gs.push('thieves'); gs.sort(); }
+    if (!halls.has('thieves')) halls.set('thieves', new Set());
+    halls.get('thieves').add(centre);
+  }
+  return gs.map(g => { const m = masterOf(g, known); return { g, name: guildName(g), n: mine[g] || 0, rank: guildRank(mine[g] || 0), master: m ? (m.key === guildMyKey() ? 'you' : m.name) : '', halls: [...(halls.get(g) || [])].sort() }; });
 }
 // The siege engine following me (its name), '' when none — an engineer builds one at a time (2026-11-25).
 function mySiegeEngine() {
@@ -17419,6 +17472,7 @@ async function _gracefulShutdown(sig) {
   console.log(`[${PEER_LABEL}] shutting down (${sig})`);
   try { await _autosave?.stop(); } catch {}
   try { knowSave(true); } catch {}
+  try { profileDimTick('shutdown'); } catch {}
   for (const c of companions) { try { c.proc.kill(); } catch {} }
   try { await libp2p.stop(); } catch {}
   peerExit(0);

@@ -47,6 +47,35 @@ const idx = { base: 'Images/Comic', agendas: { orcs: { ag_1_01_a: [['dwarves', '
 eq('agenda comic: my race first', comicForAgenda(idx, { npcRace: 'race_orcs', agenda: 'ag_1_01_a', heroRace: 'High Elves', key: 'k' })?.f, 'high_elf_meets_orc_y');
 eq('agenda comic: another race when mine has none', !!comicForAgenda(idx, { npcRace: 'race_orcs', agenda: 'ag_1_01_a', heroRace: 'undead', key: 'k' })?.f, true);
 eq('agenda comic: none for an unknown agenda', comicForAgenda(idx, { npcRace: 'race_orcs', agenda: 'ag_9_99_z' }), null);
+// a character's share of each dimension lives in the profile (2026-12-20): guild contributions + village standing under
+// the dimension, written on a schedule, merged across devices (guilds a union, standing the later write)
+{
+  const os = await import('node:os');
+  const { loadProfile, saveProfile, characterOf, profileDimOf, saveProfileDims } = await import('../profile.mjs');
+  const { mergeProfiles } = await import('../profile-radicle.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chaosd6-dims-'));
+  const file = path.join(dir, 'profile.json');
+  saveProfile({ version: 1, team_name: 'T', team_order: ['c1'], characters: [{ id: 'c1', name: 'Hero', rev: 1, cards: [] }] }, file);
+  const st = [{ id: 'vq:vil_0_0:q1', v: 'vil:0,0', at: 30 }];
+  eq('profile: a dimension\'s share is written', saveProfileDims(file, 'c1', { Moon: { guilds: { 'vag:ag_1_02_a@v_r1': { g: 'smiths', t: 1 } }, standing: st } }), true);
+  eq('profile: the same share again changes nothing (no push)', saveProfileDims(file, 'c1', { Moon: { guilds: { 'vag:ag_1_02_a@v_r1': { g: 'smiths', t: 1 } }, standing: st } }), false);
+  saveProfileDims(file, 'c1', { Sun: { guilds: { 'vag:ag_1_05_a@v_r2': { g: 'healers', t: 1 } }, standing: [] } });
+  const c = characterOf(loadProfile(file), 'c1');
+  eq('profile: each dimension keeps its own (scores)', [guildScores(Object.values(profileDimOf(c, 'Moon').guilds)), guildScores(Object.values(profileDimOf(c, 'Sun').guilds))], [{ smiths: 1 }, { healers: 1 }]);
+  eq('profile: the standing reloads under its dimension', profileDimOf(c, 'Moon').standing, st);
+  eq('profile: the character rev moved twice (two real writes)', c.rev, 3);
+  const phone = structuredClone(loadProfile(file)), desk = loadProfile(file);
+  const pm = characterOf(phone, 'c1');
+  pm.dims.Moon = { ...pm.dims.Moon, guilds: { ...pm.dims.Moon.guilds, 'vag:ag_2_03_b@v_r4': { g: 'healers', t: 2 } }, standing: [...st, { id: 'vinf:vil_0_0:x', v: 'vil:0,0', at: 40 }], at: '2026-12-21T10:00:00Z' };
+  pm.rev = 9;
+  const dm = characterOf(desk, 'c1');
+  dm.dims.Moon = { ...dm.dims.Moon, guilds: { ...dm.dims.Moon.guilds, 'vag:ag_1_09_a@v_r6': { g: 'bards', t: 1 } }, at: '2026-12-21T09:00:00Z' };
+  const m = characterOf(mergeProfiles(desk, phone), 'c1');
+  eq('sync: both devices\' contributions in a dimension survive', Object.keys(profileDimOf(m, 'Moon').guilds).sort(), ['vag:ag_1_02_a@v_r1', 'vag:ag_1_09_a@v_r6', 'vag:ag_2_03_b@v_r4']);
+  eq('sync: the standing of the later write', profileDimOf(m, 'Moon').standing.length, 2);
+  eq('sync: the other dimension is kept', Object.keys(profileDimOf(m, 'Sun').guilds), ['vag:ag_1_05_a@v_r2']);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
 // the comics index (when built from the rewritten comics): every agenda of every NPC race has a comic
 try {
   const ci = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'comics-index.json'), 'utf8'));

@@ -366,6 +366,45 @@ export function addArchivedCard(file, charId, card, from = '', { kill = true, cu
   }, file);
 }
 
+// A character's share of each dimension it played (user 2026-12-20: "the contribution should be stored in your profile as
+// well, since on opening the game it should be reloaded … under the proper dimension. Also the relationship with the
+// villages … synced at 10 minutes … not on change but on a schedule trigger"):
+//   c.dims["<dimension>"] = { guilds: { "vag:<agenda>@<villager>": { g, t, at } },   the agendas finished there
+//                             standing: [world edit, …],   my village edits there (villageRep: vq: / ventry: / vinf: / vrec: …)
+//                             at }                         when it was written
+// The peer writes it on a schedule (peer.mjs PROFILE_DIM_EVERY_MS) and reloads it at start; the Radicle sync merges two
+// devices' (mergeDims: the guilds a union, the standing of the later write).
+export const profileDimOf = (c, dim) => (c?.dims && typeof c.dims === 'object' && c.dims[dim] && typeof c.dims[dim] === 'object' ? c.dims[dim] : {});
+export function mergeDims(a, b) {
+  const out = {};
+  for (const dim of new Set([...Object.keys(a || {}), ...Object.keys(b || {})])) {
+    const x = (a || {})[dim] || {}, y = (b || {})[dim] || {};
+    const [old, neu] = String(x.at || '') > String(y.at || '') ? [y, x] : [x, y];
+    out[dim] = { ...old, ...neu, guilds: { ...(old.guilds || {}), ...(neu.guilds || {}) } };
+    if (!Object.keys(out[dim].guilds).length) delete out[dim].guilds;
+  }
+  return out;
+}
+// dims: { "<dimension>": { guilds?, standing? } } — guilds are added (never dropped), standing replaces that dimension's.
+// → true when the profile changed (updateProfile bumps the character's rev: the sync pushes it)
+export function saveProfileDims(file, charId, dims) {
+  return updateProfile(p => {
+    const c = characterOf(p, charId);
+    if (!c) return false;
+    const before = JSON.stringify(c.dims || {});
+    const now = new Date().toISOString(), next = { ...(c.dims || {}) };
+    for (const [dim, d] of Object.entries(dims || {})) {
+      const was = next[dim] || {}, g = { ...(was.guilds || {}) };
+      for (const [k, v] of Object.entries(d.guilds || {})) if (v?.g && !g[k]) g[k] = { g: String(v.g), t: v.t | 0, at: v.at || now };
+      const rec = { ...was, ...(Object.keys(g).length ? { guilds: g } : {}), ...(Array.isArray(d.standing) ? { standing: d.standing } : {}) };
+      if (JSON.stringify(rec) !== JSON.stringify(was)) next[dim] = { ...rec, at: now };
+    }
+    if (JSON.stringify(next) === before) return false;
+    c.dims = next;
+    return true;
+  }, file);
+}
+
 // A card I bartered away (GameModels trader, peer.mjs completeQuest consume): the first archived card of that kind + id.
 export function removeArchivedCard(file, charId, card) {
   return updateProfile(p => {
