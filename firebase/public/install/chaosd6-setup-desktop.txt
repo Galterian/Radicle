@@ -24,7 +24,8 @@
 #   --dir PATH          checkout location (default ~/chaosD6, or the checkout this script lives in)
 #   --seed NID@HOST:PORT  the seed node (default the live chaosD6 OCI seed)
 #   --alias NAME        Radicle alias for a new identity (default $USER)
-#   --branch NAME       git branch to check out after cloning (default: the repo's default branch)
+#   --branch NAME       git branch to check out (default $CHAOSD6_BRANCH or feature/godot-use — the branch the game
+#                       is developed on; the repo's default branch master is old)
 #   --with-llm  --dev  --no-apt  --no-start (do not start the rad node / launcher test)
 set -euo pipefail
 # WSL appends Windows' PATH (/mnt/c/…): a Windows node / npm there breaks nvm ("npm error … C:\Users\…\AppData\Roaming\npm")
@@ -43,7 +44,7 @@ OTHER_REPOS="Dimensions:rad:z2xbfJfwT3kukR73m8LXmmuvchEwr:all Effects:rad:z9X3fY
 NODE_MAJOR=22
 HERE="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$HERE/../game/peer.mjs" ]; then DIR="$(cd "$HERE/.." && pwd)"; else DIR="$HOME/chaosD6"; fi
-ALIAS="${USER:-player}"; BRANCH=""; WITH_LLM=0; DEV=0; APT=1; START=1
+ALIAS="${USER:-player}"; BRANCH="${CHAOSD6_BRANCH:-feature/godot-use}"; WITH_LLM=0; DEV=0; APT=1; START=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR="$2"; shift ;;
@@ -142,12 +143,18 @@ if [ -d "$DIR/.git" ]; then
   rad seed "$CODE_RID" --scope all --no-fetch >/dev/null 2>&1 || true
   rad sync --fetch "$CODE_RID" --seed "$SEED_NID" --timeout 120sec 2>&1 | tail -1 || true
   git -C "$DIR" fetch --all -q 2>/dev/null || true
-  git -C "$DIR" diff --quiet && git -C "$DIR" pull --ff-only -q 2>/dev/null || echo "   (local changes or no upstream — not pulling)"
 else
   mkdir -p "$(dirname "$DIR")"
   rad clone "$CODE_RID" "$DIR" --scope all --seed "$SEED_NID" --timeout 10min
 fi
-if [ -n "$BRANCH" ]; then git -C "$DIR" checkout -q "$BRANCH" && echo "on branch $BRANCH"; fi
+# switch first, then pull — a re-run on a checkout left on master moves to the branch and updates it
+if [ -n "$BRANCH" ] && [ "$(git -C "$DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BRANCH" ]; then
+  if git -C "$DIR" rev-parse -q --verify "refs/remotes/rad/$BRANCH" >/dev/null || git -C "$DIR" rev-parse -q --verify "refs/heads/$BRANCH" >/dev/null; then
+    git -C "$DIR" checkout -q "$BRANCH" && echo "on branch $BRANCH" || echo "   !! could not switch to $BRANCH (local changes?) — staying on $(git -C "$DIR" rev-parse --abbrev-ref HEAD)"
+  else echo "   !! the seed has no branch $BRANCH — staying on $(git -C "$DIR" rev-parse --abbrev-ref HEAD)"; fi
+fi
+git -C "$DIR" diff --quiet && git -C "$DIR" pull --ff-only -q 2>/dev/null || echo "   (local changes or no upstream — not pulling)"
+echo "   game: $(git -C "$DIR" rev-parse --abbrev-ref HEAD) @ $(git -C "$DIR" log -1 --format='%h %cd' --date=short)"
 for spec in $OTHER_REPOS; do
   name="${spec%%:*}"; rest="${spec#*:}"; scope="${rest##*:}"; rid="${rest%:*}"
   rad seed "$rid" --scope "$scope" --no-fetch >/dev/null 2>&1 || true

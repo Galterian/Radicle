@@ -90,22 +90,39 @@ if [ "$LLM" = 1 ]; then
 else say "2/4 the 1.7B: skipped (--no-llm)"; fi
 
 # ---- 3. the definition repos and the media, next to the checkout
-clone() {   # name rid
-  local name=$1 rid=$2
+clone() {   # name rid [tries] → 0 when the working copy is there
+  local name=$1 rid=$2 tries=${3:-1} i
   if [ -d "$PARENT/$name/.git" ]; then
     echo "-- $name: there, updating"
     (cd "$PARENT/$name" && { rad sync --fetch --seed "$SEED_NID" >/dev/null 2>&1 || true; } && git pull --ff-only --quiet 2>/dev/null || true)
-  else
-    echo "-- $name ($rid)"
-    rad seed "$rid" --scope all --no-fetch >/dev/null 2>&1 || true
-    (cd "$PARENT" && rad clone "$rid" "$name" --scope all --seed "$SEED_NID" --timeout 20min) \
-      || echo "!! $name did not clone now (the seed may be busy): run this script again"
+    return 0
   fi
+  echo "-- $name ($rid)"
+  rad seed "$rid" --scope all --no-fetch >/dev/null 2>&1 || true
+  for i in $(seq 1 "$tries"); do
+    # a big repo: the fetch into ~/.radicle/storage first (a timed-out try keeps what it got), then the working copy
+    [ "$tries" -gt 1 ] && { rad sync --fetch "$rid" --seed "$SEED_NID" --timeout 30min >/dev/null 2>&1 || true; }
+    (cd "$PARENT" && rad clone "$rid" "$name" --scope all --seed "$SEED_NID" --timeout 30min) && return 0
+    rm -rf "${PARENT:?}/$name.partial"; [ -d "$PARENT/$name" ] && [ ! -d "$PARENT/$name/.git" ] && mv "$PARENT/$name" "$PARENT/$name.partial"
+    [ "$i" -lt "$tries" ] && { echo "   try $i/$tries failed (the seed timed out) — again in 30 s"; sleep 30; }
+  done
+  echo "!! $name did not clone now (the seed may be busy): run this script again"
+  return 1
 }
 say "3/4 the definition repos$([ "$RES" = 1 ] && echo ' and the media') in $PARENT"
 if [ "$DEFS" = 1 ]; then for r in "${DEF_REPOS[@]}"; do clone ${r%% *} ${r##* }; done; else echo "definitions: skipped (--no-defs)"; fi
-if [ "$RES" = 1 ]; then clone ${RES_REPO%% *} ${RES_REPO##* }; else echo "media: skipped (--no-resources: pictures from the seed's /pack)"; fi
-[ "$DEFS" = 1 ] && (cd "$DIR/game" && node tools/defs-build.mjs all --check 2>&1 | tail -3) || true
+if [ "$RES" = 1 ]; then
+  # ~2 GB: 3 tries; without it the game still runs — the pictures come from the seed's /pack (as --no-resources)
+  clone ${RES_REPO%% *} ${RES_REPO##* } 3 || echo "   media: for now the pictures come from the seed's /pack — re-run this script later to get the local copy"
+else echo "media: skipped (--no-resources: pictures from the seed's /pack)"; fi
+if [ "$DEFS" = 1 ]; then
+  if [ ! -f "$DIR/game/tools/defs-build.mjs" ]; then
+    echo "!! $DIR is on an old game ($(git -C "$DIR" rev-parse --abbrev-ref HEAD) @ $(git -C "$DIR" log -1 --format=%cd --date=short)) without tools/defs-build.mjs — re-run with --branch feature/godot-use"
+  else
+    DEFS_OUT="$(cd "$DIR/game" && node tools/defs-build.mjs all --check 2>&1)" && echo "$DEFS_OUT" | tail -1 \
+      || { echo "!! the definitions check failed:"; echo "$DEFS_OUT"; }
+  fi
+fi
 
 # ---- 4. check
 say "4/4 check"
