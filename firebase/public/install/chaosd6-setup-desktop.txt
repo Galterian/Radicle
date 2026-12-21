@@ -157,7 +157,10 @@ done
 
 # ------------------------------------------------------------------ 7. npm
 say "npm install (game/)"
-(cd "$DIR/game" && npm install --userconfig /dev/null --registry https://registry.npmjs.org/ --no-audit --no-fund 2>&1 | tail -2)
+# --replace-registry-host=always: every package from the public registry, whatever host the lock file names (a
+# developer's company mirror made the install hang, 2026-12-21); a fetch that stalls fails after 60 s instead of waiting
+(cd "$DIR/game" && npm install --userconfig /dev/null --registry https://registry.npmjs.org/ --replace-registry-host=always \
+  --fetch-timeout=60000 --fetch-retries=2 --no-audit --no-fund) || { echo "npm install failed — re-run this script (it resumes)"; exit 1; }
 node --check "$DIR/game/peer.mjs" && echo "peer.mjs parses"
 
 # ------------------------------------------------------------------ 8. optional
