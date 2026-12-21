@@ -28,6 +28,7 @@ set -euo pipefail
 DIR="$HOME/chaosD6"; LLM=1; BIG=0; DEFS=1; RES=1; START=1; SD=()
 SEED="${CHAOSD6_SEED:-z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT@92-5-138-121.sslip.io:8776}"
 BASE="${CHAOSD6_INSTALL_BASE:-https://dimensions-4e9ae.web.app/install}"
+DL="${CHAOSD6_DOWNLOADS:-https://92-5-138-121.sslip.io/downloads}"   # big files (the media bundle)
 # name rid — working copies the tools read (defs-build.mjs, gamemodels.mjs, asset-root.mjs)
 DEF_REPOS=(
   "chaosd6-effects-repo rad:z9X3fYPnz8QZnBmfnCaoY73zeKRZ"
@@ -111,9 +112,47 @@ clone() {   # name rid [tries] → 0 when the working copy is there
 }
 say "3/4 the definition repos$([ "$RES" = 1 ] && echo ' and the media') in $PARENT"
 if [ "$DEFS" = 1 ]; then for r in "${DEF_REPOS[@]}"; do clone ${r%% *} ${r##* }; done; else echo "definitions: skipped (--no-defs)"; fi
+# the media (~1.9 GB) over HTTPS: a git bundle on OCI's download folder (game/tools/oci/resources-bundle.sh) —
+# the seed times out on a p2p fetch that big (2026-12-21); resumable, sha256-checked; a newer bundle updates the copy
+res_bundle() {   # → 0 when the working copy is there and at the published commit
+  local name=${RES_REPO%% *} rid=${RES_REPO##* } vj sha commit size b
+  b="$PARENT/.$name.bundle"
+  vj="$(curl -fsSL -m 20 "$DL/version-resources.json" 2>/dev/null)" || { echo "-- $name: no bundle on $DL"; return 1; }
+  sha="$(printf '%s' "$vj" | grep -o '"sha256": "[0-9a-f]*"' | grep -o '[0-9a-f]\{64\}' || true)"
+  commit="$(printf '%s' "$vj" | grep -o '"commit": "[0-9a-f]*"' | grep -o '[0-9a-f]\{40\}' || true)"
+  size="$(printf '%s' "$vj" | grep -o '"size": [0-9]*' | grep -o '[0-9]*$' || echo 0)"
+  [ -n "$sha" ] && [ -n "$commit" ] || { echo "-- $name: $DL/version-resources.json is not readable"; return 1; }
+  if [ -d "$PARENT/$name/.git" ] && git -C "$PARENT/$name" merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
+    echo "-- $name: there, at the published media (${commit:0:9})"; return 0
+  fi
+  echo "-- $name: over HTTPS, $(awk -v s="$size" 'BEGIN { printf "%.1f GB", s / 1e9 }') ($DL)"
+  if [ ! -f "$b" ] || [ "$(sha256sum "$b" | cut -d' ' -f1)" != "$sha" ]; then
+    local rc=0
+    curl -fL -C - --retry 5 --retry-delay 10 --progress-bar -o "$b" "$DL/chaosd6-resources.bundle" || rc=$?
+    if [ "$rc" = 33 ]; then   # the server will not resume: from the start
+      rm -f "$b"; rc=0; curl -fL --retry 5 --retry-delay 10 --progress-bar -o "$b" "$DL/chaosd6-resources.bundle" || rc=$?
+    fi
+    [ "$rc" = 0 ] || { echo "   the download stopped — run this script again (it resumes where it stopped)"; return 1; }
+    [ "$(sha256sum "$b" | cut -d' ' -f1)" = "$sha" ] || { echo "   the download does not match its sha256 — removed; run this script again"; rm -f "$b"; return 1; }
+  fi
+  if [ -d "$PARENT/$name/.git" ]; then   # an older copy: fast-forward it from the bundle
+    git -C "$PARENT/$name" fetch -q "$b" "main:refs/remotes/bundle/main" && git -C "$PARENT/$name" merge -q --ff-only bundle/main \
+      || { echo "   !! $name has local changes or another history — not updated"; return 1; }
+  else
+    echo "   unpacking …"
+    git clone -q --branch main "$b" "$PARENT/$name" || { rm -rf "${PARENT:?}/$name"; return 1; }
+    # a Radicle working copy like rad clone's: later (small) updates can come p2p
+    git -C "$PARENT/$name" remote remove origin
+    git -C "$PARENT/$name" remote add rad "rad://${rid#rad:}"
+    git -C "$PARENT/$name" config branch.main.remote rad; git -C "$PARENT/$name" config branch.main.merge refs/heads/main
+  fi
+  rm -f "$b"
+  echo "   $name @ $(git -C "$PARENT/$name" log -1 --format='%h %cd' --date=short)"
+}
 if [ "$RES" = 1 ]; then
-  # ~2 GB: 3 tries; without it the game still runs — the pictures come from the seed's /pack (as --no-resources)
-  clone ${RES_REPO%% *} ${RES_REPO##* } 3 || echo "   media: for now the pictures come from the seed's /pack — re-run this script later to get the local copy"
+  # without it the game still runs — the pictures come from the seed's /pack (as --no-resources)
+  res_bundle || clone ${RES_REPO%% *} ${RES_REPO##* } 3 \
+    || echo "   media: for now the pictures come from the seed's /pack — re-run this script later to get the local copy"
 else echo "media: skipped (--no-resources: pictures from the seed's /pack)"; fi
 if [ "$DEFS" = 1 ]; then
   if [ ! -f "$DIR/game/tools/defs-build.mjs" ]; then

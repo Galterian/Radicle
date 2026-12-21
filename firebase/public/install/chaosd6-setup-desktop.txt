@@ -11,8 +11,9 @@
 #   2. Node 22 via nvm (the game needs >= 18; system Node 16 on old Ubuntu is too old)
 #   3. Radicle CLI + node 1.10.3 (radicle.dev/install) into ~/.radicle/bin, PATH line in ~/.bashrc
 #   4. `rad auth` — creates YOUR identity if missing (asks for a passphrase; empty = no prompt later, weaker)
-#   5. ~/.radicle/config.json: the seed in preferredSeeds + node.connect, privacy policy like the reference desktop
-#      (peers static = connect only to the seed, seedingPolicy block + explicit seeds below), then `rad node start`
+#   5. ~/.radicle/config.json: the seed is the ONLY preferred seed and node.connect (one seed is enough), peers dynamic,
+#      seedingPolicy block + explicit seeds below; the public-guard (tools/radicle-public-guard.mjs) `rad block`s every
+#      public seed the node hears of (no iris / rosa / public networks — user 2026-12-21), then `rad node start`
 #   6. repos: `rad clone` chaosD6 (Code) into --dir; seed + fetch Dimensions, Effects, Skills, Classes (scope all)
 #      and Profiles (scope followed) from the seed only
 #   7. game/: npm install (public registry, ignores any ~/.npmrc token)
@@ -62,6 +63,7 @@ while [ $# -gt 0 ]; do
 done
 case "$SEED" in z6Mk*@*:*) ;; *) echo "--seed must look like z6Mk…@host:8776" >&2; exit 2 ;; esac
 SEED_NID="${SEED%%@*}"; SEED_ADDR="${SEED#*@}"; SEED_HOST="${SEED_ADDR%:*}"
+BASE="${CHAOSD6_INSTALL_BASE:-https://dimensions-4e9ae.web.app/install}"
 say() { printf '\n== %s\n' "$*"; }
 
 # ------------------------------------------------------------------ 1. packages
@@ -119,20 +121,34 @@ say "node config: seed $SEED_NID@$SEED_ADDR"
 CFG="$HOME/.radicle/config.json"
 [ -f "$CFG" ] || rad config init --alias "$ALIAS" >/dev/null 2>&1 || echo '{}' > "$CFG"
 cp "$CFG" "$CFG.bak-$(date +%Y%m%dT%H%M%S)"
-jq --arg s "$SEED_NID@$SEED_ADDR" '
-    .preferredSeeds = ([$s] + ((.preferredSeeds // []) - [$s]))
+# the public-guard: from the checkout, beside this script, or the install site (a fresh machine has no checkout yet)
+GUARD="$HOME/.radicle/chaosd6-public-guard.mjs"
+for g in "$DIR/tools/radicle-public-guard.mjs" "$HERE/radicle-public-guard.mjs"; do [ -f "$g" ] && { cp "$g" "$GUARD"; break; }; done
+[ -f "$GUARD" ] || curl -fsSL "$BASE/chaosd6-radicle-public-guard.txt" -o "$GUARD" 2>/dev/null || rm -f "$GUARD"
+# dynamic peers only behind the guard; without it static (connect to the seed only) — the no-public-networks rule wins
+PEERS=dynamic
+{ [ -f "$GUARD" ] && node --no-warnings -e "require('node:sqlite')" 2>/dev/null; } || { PEERS=static; echo "   !! no public-guard (needs its file and Node ≥ 22.13 for node:sqlite): peers stay static"; }
+jq --arg s "$SEED_NID@$SEED_ADDR" --arg p "$PEERS" '
+    .preferredSeeds = [$s]
   | .node = (.node // {})
-  | .node.connect = ([$s] + ((.node.connect // []) - [$s]))
-  | .node.peers = {type: "static"}
+  | .node.connect = [$s]
+  | .node.peers = {type: $p}
   | .node.seedingPolicy = {default: "block", scope: "followed"}
 ' "$CFG" > "$CFG.new" && jq -e . "$CFG.new" >/dev/null && mv "$CFG.new" "$CFG"
 jq -c '{preferredSeeds, node: (.node | {connect, peers, seedingPolicy})}' "$CFG"
+rad follow "$SEED_NID" --alias chaos-oci-seed >/dev/null 2>&1 || true
+guard_loop() {   # one per machine (pid file); stops by itself when the node stops
+  [ "$PEERS" = dynamic ] || return 0
+  setsid nohup node --no-warnings "$GUARD" --loop 30 --seed "$SEED_NID" >> "$HOME/.radicle/public-guard.log" 2>&1 < /dev/null &
+}
 if [ "$START" = 1 ]; then
   rad node stop >/dev/null 2>&1 || true; sleep 1
+  if [ "$PEERS" = dynamic ]; then node --no-warnings "$GUARD" --seed "$SEED_NID" | sed 's/^/   /' || true; fi   # before the node dials anyone
   echo "   starting your Radicle node (your passphrase, if it asks)"
   rad node start < "$TTY" || true
   for _ in $(seq 1 30); do node_up && break; sleep 1; done
   node_up || { echo "!! the Radicle node did not start: rad node start, then run this again (rad node logs shows why)" >&2; exit 1; }
+  guard_loop
   rad node connect "$SEED_NID@$SEED_ADDR" --timeout 20s 2>&1 | tail -1 || echo "   (could not reach the seed yet — check your network; continuing)"
 fi
 
@@ -204,10 +220,17 @@ cat > "$HOME/.local/bin/chaosd6-play" <<EOF
 #!/usr/bin/env bash
 # Start the chaosD6 launcher (http://127.0.0.1:7357). Extra args go to start-all.mjs (e.g. --list).
 . "\$HOME/.config/chaosd6/env"
-rad node status --only nid >/dev/null 2>&1 || rad node start
+if [ -f "\$HOME/.radicle/chaosd6-public-guard.mjs" ] && [ "\$(jq -r '.node.peers.type' "\$HOME/.radicle/config.json" 2>/dev/null)" = dynamic ]; then
+  rad node status --only nid >/dev/null 2>&1 || node --no-warnings "\$HOME/.radicle/chaosd6-public-guard.mjs" --seed $SEED_NID
+  rad node status --only nid >/dev/null 2>&1 || rad node start
+  setsid nohup node --no-warnings "\$HOME/.radicle/chaosd6-public-guard.mjs" --loop 30 --seed $SEED_NID >> "\$HOME/.radicle/public-guard.log" 2>&1 < /dev/null &
+else
+  rad node status --only nid >/dev/null 2>&1 || rad node start
+fi
 cd "$DIR/game" && exec node start-all.mjs "\$@"
 EOF
 chmod +x "$HOME/.local/bin/chaosd6-play"
+[ -f "$DIR/tools/radicle-public-guard.mjs" ] && cp "$DIR/tools/radicle-public-guard.mjs" "$HOME/.radicle/chaosd6-public-guard.mjs"   # the checkout's (newest)
 grep -q '.local/bin' "$HOME/.bashrc" 2>/dev/null || printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$HOME/.bashrc"
 
 cat <<EOF
