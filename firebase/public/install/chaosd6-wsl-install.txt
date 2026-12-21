@@ -95,14 +95,14 @@ clone() {   # name rid [tries] → 0 when the working copy is there
   local name=$1 rid=$2 tries=${3:-1} i
   if [ -d "$PARENT/$name/.git" ]; then
     echo "-- $name: there, updating"
-    (cd "$PARENT/$name" && { rad sync --fetch --seed "$SEED_NID" >/dev/null 2>&1 || true; } && git pull --ff-only --quiet 2>/dev/null || true)
+    (cd "$PARENT/$name" && { rad sync --fetch --seed "$SEED_NID" --replicas 1 >/dev/null 2>&1 || true; } && git pull --ff-only --quiet 2>/dev/null || true)
     return 0
   fi
   echo "-- $name ($rid)"
   rad seed "$rid" --scope all --no-fetch >/dev/null 2>&1 || true
   for i in $(seq 1 "$tries"); do
     # a big repo: the fetch into ~/.radicle/storage first (a timed-out try keeps what it got), then the working copy
-    [ "$tries" -gt 1 ] && { rad sync --fetch "$rid" --seed "$SEED_NID" --timeout 30min >/dev/null 2>&1 || true; }
+    [ "$tries" -gt 1 ] && { rad sync --fetch "$rid" --seed "$SEED_NID" --replicas 1 --timeout 30min >/dev/null 2>&1 || true; }
     (cd "$PARENT" && rad clone "$rid" "$name" --scope all --seed "$SEED_NID" --timeout 30min) && return 0
     rm -rf "${PARENT:?}/$name.partial"; [ -d "$PARENT/$name" ] && [ ! -d "$PARENT/$name/.git" ] && mv "$PARENT/$name" "$PARENT/$name.partial"
     [ "$i" -lt "$tries" ] && { echo "   try $i/$tries failed (the seed timed out) — again in 30 s"; sleep 30; }

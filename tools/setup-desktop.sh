@@ -150,6 +150,8 @@ if [ "$START" = 1 ]; then
   node_up || { echo "!! the Radicle node did not start: rad node start, then run this again (rad node logs shows why)" >&2; exit 1; }
   guard_loop
   rad node connect "$SEED_NID@$SEED_ADDR" --timeout 20s 2>&1 | tail -1 || echo "   (could not reach the seed yet — check your network; continuing)"
+  # the syncs below wait for the seed's session: without it rad reaches for routing-table seeds (all blocked)
+  for _ in $(seq 1 20); do rad node status 2>/dev/null | grep -q "$SEED_NID.*✓" && break; sleep 1; done
 fi
 
 # ------------------------------------------------------------------ 6. repos
@@ -157,7 +159,7 @@ say "repos (fetched from the seed only)"
 if [ -d "$DIR/.git" ]; then
   echo "checkout $DIR exists — fetching"
   rad seed "$CODE_RID" --scope all --no-fetch >/dev/null 2>&1 || true
-  rad sync --fetch "$CODE_RID" --seed "$SEED_NID" --timeout 120sec 2>&1 | tail -1 || true
+  rad sync --fetch "$CODE_RID" --seed "$SEED_NID" --replicas 1 --timeout 120sec 2>&1 | grep -E 'Fetched from|Target met|Target not met|Error: no seeds' | tail -1 || true
   git -C "$DIR" fetch --all -q 2>/dev/null || true
 else
   mkdir -p "$(dirname "$DIR")"
@@ -175,7 +177,7 @@ for spec in $OTHER_REPOS; do
   name="${spec%%:*}"; rest="${spec#*:}"; scope="${rest##*:}"; rid="${rest%:*}"
   rad seed "$rid" --scope "$scope" --no-fetch >/dev/null 2>&1 || true
   printf '   %-11s %s  ' "$name" "$rid"
-  rad sync --fetch "$rid" --seed "$SEED_NID" --timeout 120sec 2>&1 | tail -1 || echo "fetch failed (re-run later)"
+  rad sync --fetch "$rid" --seed "$SEED_NID" --replicas 1 --timeout 120sec 2>&1 | grep -E 'Fetched from|Target met|Target not met|Error: no seeds' | tail -1 || echo "fetch failed (re-run later)"
 done
 
 # ------------------------------------------------------------------ 7. npm

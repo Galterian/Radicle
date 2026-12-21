@@ -1,3 +1,4 @@
+#!/usr/bin/env -S node --no-warnings
 // The "no public Radicle networks" rule for a node with dynamic peers (user 2026-12-21: dynamic, the OCI seed preferred,
 // one seed is enough — but never iris / rosa / any other public seed). Radicle has no allow-list for dynamic peers, but
 // radicle-node 1.10 never connects to a BLOCKED node, either way ("attempted connection with blocked peer" /
@@ -6,10 +7,13 @@
 // OCI seed, this node, the nodes you follow (rad follow) and $CHAOSD6_ALLOW_NIDS. Players behind NAT announce no address
 // — they still reach you (inbound, via the seed's gossip). New public seeds show up in the address book over time:
 // run it before the node starts, then --loop while it runs (setup-desktop.sh and chaosd6-play do both).
-//   node radicle-public-guard.mjs [--check] [--loop SEC] [--seed NID]
+//   node radicle-public-guard.mjs (or ./radicle-public-guard.mjs) [--check] [--loop SEC] [--seed NID]
 //   --check: list what would be blocked, exit 1 if any.  --loop: again every SEC s while the Radicle node runs, one
 //   loop per machine (pid file ~/.radicle/public-guard.pid), log ~/.radicle/public-guard.log.  Needs Node ≥ 22.13 (node:sqlite).
-import { DatabaseSync } from 'node:sqlite';
+// node:sqlite needs Node ≥ 22.13 — say so instead of a stack trace (the system node may be older than nvm's)
+const { DatabaseSync } = await import('node:sqlite').catch(() => {
+  console.error(`[public-guard] this node (${process.version}) has no node:sqlite — run it with Node ≥ 22.13 (nvm use 22)`); process.exit(2);
+});
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
