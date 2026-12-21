@@ -2549,7 +2549,7 @@ const permConsumes = (holder) => !!EFFECT_RULES[holder]?.permConsumeEvery && hol
 const castCardOf = (cid) => hand.find(c => c.card_id === cid) || heldCards.find(c => c.card_id === cid) || (classCastCard?.card_id === cid ? classCastCard : null);
 // (2026-12-10 L0 profile: a unit with no UI client — every NPC, every hosted villager — built the whole hand message,
 // fortresses / relics / towers scans included, for nobody: then only the stub)
-const handMsg = (extra = {}) => !uiClients.size ? { kind: 'hand', ...extra } : ({ kind: 'hand', relics: relicsForUI(), relic: queuedRelic, raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), village_guilds: villageGuildsNear(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
+const handMsg = (extra = {}) => !uiClients.size ? { kind: 'hand', ...extra } : ({ kind: 'hand', relics: relicsForUI(), relic: queuedRelic, raid_status: raidStatusLine, hand, deck_count: deck.length, discard_count: discard.length, archive, archive_count: archive.length, will_archive: [...willArchive], held: heldCards.map(c => ({ card_id: c.card_id, name: c.name, perm: c.effect_id || c.skill_id })), deck_min: DECK_MIN, circulating: circulating(), turn: hg.turn, round: hg.round, casting: castingForUI(), lost_actions: entity.lostActions, destroy: queuedDestroy, queued_chain: queuedChain, aura: queuedAura, bonus: bonusForUI(), sensed_traps: sensedTraps(), channels: entity.channels.map(ch => ({ effect_id: ch.effect_id, name: data.effects[ch.effect_id]?.name || ch.effect_id, holder: ch.holder || null, stop: ch.stop })), queued_attach: queuedAttach, queued_link: queuedLink, queued_elem: queuedElem, queued_phylactery: queuedPhylactery, perm_cast: permCast?.holder || null, queued_class_ability: queuedClassAbility, class_state: classStateForUI(), possessing: entity.possessing?.peer_id || null, possess_pick: queuedPossessPick, possess_mode: entity.possessMode || null, phylactery_target: phylacteryHint(),fortresses: fortressesNearForUI(), quest_log: questLogForUI(), village_guilds: villageGuildsNear(), dragon_stash: stashAllForUI(), charges: chargesForUI(), banned: chargesBannedNow(), risky: IS_HUMAN ? undefined : chargesRiskyNow(), ptowers: ptowersForUI(), ...extra });
 // My class as the UI shows it: colours (stat → elements) with the ones struck down, tapped / archived flags and recast / untap progress.
 const reanimatedAll = (peers) => CS.unionOf(peers.map(p => p?.class_state_json), 'raised');   // phase 2: every unit any class raised
 // Phase 4: a class with a `blocked` hook (Necromancer) says why its card cannot be clicked now (null = it can).
@@ -12338,7 +12338,7 @@ function talkCtx(npcPeerId) {
   let dist = Number.isInteger(p.tile_q) ? _hd(me, _tq(p)) : Infinity;
   if (TEST_STASH_NEAR && v && npcHasRole(def, 'dragon') && dist <= 40) dist = Math.min(dist, TALK_RANGE);   // test knob: the Dragon's stash from afar (live tests only)
   const rep0 = v ? villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedger(), MY_RACE) : null;
-  const rep = rep0 == null ? null : Math.min(100, rep0 + guildRelBonus(def));   // +2 % per contribution to its guild (2026-12-20)
+  const rep = rep0 == null ? null : Math.max(0, Math.min(100, rep0 + guildRelBonus(def)));   // +2 % per contribution to its guild (2026-12-20)
   const done = new Set((entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith('vq:')).map(e => e.id.slice(3)));
   const items = archiveItems(archive, (id) => data.creatures[id]?.tags || []);
   const quests = questsOfGiver(p, v).map(([id, q]) => {
@@ -12651,7 +12651,7 @@ let profileDimJson = '';
 function profileDimTick(why = 'schedule') {
   if (!DIM_IN_PROFILE || !selfRestored || entity.kind !== 'character' || IS_COMPANION || SHADOW_OF) return;   // (not before my old standing is back)
   const guilds = {};
-  for (const [k, x] of Object.entries(guildState.done || {})) if (k.startsWith(`${DIM_NAME}:vag:`) && x?.g) guilds[k.slice(DIM_NAME.length + 1)] = { g: x.g, t: x.t | 0 };
+  for (const [k, x] of Object.entries(guildState.done || {})) if ((k.startsWith(`${DIM_NAME}:vag:`) || k.startsWith(`${DIM_NAME}:vagx:`)) && x?.g) guilds[k.slice(DIM_NAME.length + 1)] = { g: x.g, t: x.t | 0, ...(x.x ? { x: 1 } : {}) };
   const standing = (entity.worldEdits || []).filter(isStandingEdit).slice(-400);
   const json = JSON.stringify({ guilds, standing });
   if (json === profileDimJson) return;
@@ -14694,6 +14694,7 @@ function stashDeposit(c, card) {
   const k = stashCard(card);
   const mine = k && myStashable().find(x => sameStashCard(x, k));
   if (!mine) return '(That card is not free in your archive.)';
+  if (myStashAt(c.v.id).filter(x => x.card.kind === k.kind && x.card.id === k.id).length >= STASH_KIND_MAX) return `(The Dragon keeps ${STASH_KIND_MAX} of ${parleyCardName(k)} for you already — at most ${STASH_KIND_MAX} of a kind in a stash.)`;
   const id = stashIdentity(), nonce = newNonce(), dep = depFor(id.id, nonce);
   if (!profileChar && !stashMem.cards.some(y => !y.trade_hold && sameStashCard(y, k))) stashMem.cards.push({ uid: `m_${stashMem.cards.length}_${Date.now().toString(36)}`, where: 'archive', ...k });
   const b = stashStore(depositBeginOn, { dep, nonce, v: c.v.id, card: { ...k, ...(mine.met ? { met: true } : {}), ...(mine.custom ? { custom: true } : {}) }, act: hg.action });
@@ -14705,11 +14706,39 @@ function stashDeposit(c, card) {
 function stashWithdraw(c, dep) {
   const x = myStashAt(c.v.id).find(y => y.dep === dep);
   if (!x) return '(That card is not in your stash here.)';
+  if (x.card.kind === 'effect' && myCopiesOf(x.card) >= EFFECT_COPY_MAX) return `(You hold ${EFFECT_COPY_MAX} of ${parleyCardName(x.card)} already — at most ${EFFECT_COPY_MAX} of an effect in your deck and archive. It stays with the Dragon.)`;
   const b = stashStore(withdrawBeginOn, { dep, v: c.v.id, card: x.card, act: hg.action });
   if (!b.ok) return `(${b.why}.)`;
   if (b.dup) return '(It is on its way to you already.)';
   stashForward(b.rec);
   return `The Dragon gives you back ${parleyCardName(x.card)}. It is in your archive.`;
+}
+// My copies of a skill / effect across deck, discard, hand, holding and archive. At most STASH_KIND_MAX of a kind in each
+// Dragon's stash (any card), and a withdraw never makes a third copy of an EFFECT in my deck + archive (EFFECT_COPY_MAX;
+// user 2026-12-21: "only effects … on each dragon 2 cap limit, since they are not in your deck or archive until you reclaim them").
+const STASH_KIND_MAX = 2;
+const myCopiesOf = (k) => [deck, discard, hand, heldCards, archive].reduce((n, pile) => n + pile.filter(c => c && !c.natural && c.kind === k?.kind && (k.kind === 'effect' ? c.effect_id : c.skill_id) === k.id).length, 0);
+// Every Dragon stash of mine in this dimension (the archive popup's read-only list, user 2026-12-21): by village,
+// [{ v, team, race, q, r, cards: [{ kind, id, name, n, mine }] }] — n copies there, mine = my copies now. 5 s memo.
+var stashAllMemo = { at: 0, list: [] };
+function stashAllForUI() {
+  if (!stashAllMemo || !stashHero() || !GAMEMODELS) return [];
+  if (Date.now() - stashAllMemo.at < 5000) return stashAllMemo.list;
+  let list = [];
+  try {
+    const units = villageLedgerWithMine(), key = stashIdentity().id, vids = new Set();
+    for (const u of units) for (const e of parseJsonArr(u.world_edits_json)) if (typeof e?.id === 'string' && e.id.startsWith(STASH_DEPOSIT) && typeof e.v === 'string' && Array.isArray(e.owners) && e.owners.includes(key)) vids.add(e.v);
+    for (const vid of vids) {
+      const by = new Map();
+      for (const x of stashFor(units, vid, key)) { const k = `${x.card.kind}:${x.card.id}`; const o = by.get(k) || { kind: x.card.kind, id: x.card.id, name: parleyCardName(x.card), n: 0, mine: myCopiesOf(x.card) }; o.n++; by.set(k, o); }
+      if (!by.size) continue;
+      const v = villageById(MAP_SEED, vid);
+      list.push({ v: vid, team: v?.team || vid, race: v?.race_name || '', q: v?.q ?? null, r: v?.r ?? null, cards: [...by.values()].sort((a, b) => a.name.localeCompare(b.name)) });
+    }
+    list.sort((a, b) => a.team.localeCompare(b.team));
+  } catch (e) { console.warn(`[${PEER_LABEL}] dragon stash list: ${e.message}`); list = stashAllMemo.list; }
+  stashAllMemo = { at: Date.now(), list };
+  return list;
 }
 // The WS message { kind: 'stash_move', npc, op: 'deposit' | 'withdraw', card | dep } → the talk card with the answer.
 function stashMove(npc, op, m = {}) {
@@ -15198,7 +15227,8 @@ function questLogBase() {
     // people to slay), then back to the giver. A card ask has no place: no direction until it is met.
     const ready = questMet(q, { archive: items, deeds: questDeeds(v) }), goal = ready ? null : questGoal(q, v);
     const at = ready ? v : goal;
-    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: at?.q ?? null, r: at?.r ?? null, ready, ...(goal ? { goal: goal.name } : {}) };
+    const gdef = GAMEMODELS.npcs?.[q.giver];
+    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: at?.q ?? null, r: at?.r ?? null, ready, ...(goal ? { goal: goal.name } : {}), ...(gdef ? { guild: guildName(agendaGuildOf(gdef)), role: gdef.role || '' } : {}), ...(v ? { vq: v.q, vr: v.r } : {}) };
   }).filter(Boolean);
 }
 // Where a quest's objective lies from here: { q, r, name } | null (UI only).
@@ -15263,6 +15293,11 @@ function completeQuest(q, qid, giver, v, opts = {}) {
 // `vag:<agenda>@<villager>` { v, g: guild, t: tier, turn }, a notice "… helps the <Guild>", the comic of that agenda
 // (user 2026-12-20 PS) and the guild score. UI / ledger only — the resolver reads none of it.
 const AGENDA_MAX = 3, AGENDA_JOIN_MAX = 2, AGENDA_NO_JOIN = new Set(['dragon', 'siege', 'guard']);
+// A promise lasts AGENDA_PROMISE_TURNS rounds (user 2026-12-21: 300); not kept by then it is broken: `vagx:<agenda>@<villager>#<turn>`
+// { v, g, turn }, the villager who came along for it leaves me, and that guild's people like me AGENDA_BROKEN_REL % less
+// (guildRelBonus). AGENDA_PROMISE_TURNS=<n> shortens it in test games / private dims / Swarm-* (the expiry path in minutes).
+const AGENDA_PROMISE_TURNS = ((TEST_GAME || DIM_PRIVATE || /^Swarm-/.test(DIM_NAME)) && Number(ENV.AGENDA_PROMISE_TURNS) > 0) ? Number(ENV.AGENDA_PROMISE_TURNS) : 300;
+const AGENDA_BROKEN_REL = 3;
 // TEST_AGENDA_DONE=1 (test games and Swarm-* only): every promise is kept two turns later — the completion path
 // (vag: edit, notice, the agenda's comic, the guild score, guild_json between heroes) without walking the map
 const TEST_AGENDA_DONE = (TEST_GAME || DIM_PRIVATE || /^Swarm-/.test(DIM_NAME)) && ENV.TEST_AGENDA_DONE === '1';
@@ -15272,7 +15307,13 @@ const agendaOn = () => !!GAMEMODELS?.storylines && IS_HUMAN && !IS_COMPANION && 
 const agendaLabel = (p) => homeLabel(unitLabelOf(p));
 const agendaKey = (id) => { const m = /^vagp?:([^@]+)@(.+)$/.exec(String(id || '')); return m ? { ag: m[1], label: m[2] } : null; };
 const agendaEditsMine = (prefix) => (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith(prefix));
-const agendaPromises = () => agendaEditsMine('vagp:');
+const agendaPromises = () => agendaEditsMine('vagp:').filter(e => !e.gone);
+// a promise kept / broken / unknown: a newer tombstone of it (the ledger fold keeps the newest `at` — a plain removal came
+// back from the peers that remembered it: swarm-1819, one broken promise re-broken every 3 s)
+function agendaDropPromise(pr) {
+  entity.worldEdits = (entity.worldEdits || []).filter(e => e !== pr && e.id !== pr.id);
+  entity.worldEdits.push({ id: pr.id, ...(pr.v ? { v: pr.v } : {}), gone: true, at: Math.max(hg.action, (pr.at ?? 0) + 1) });
+}
 const agendaDoneSet = (label) => new Set(agendaEditsMine('vag:').map(e => agendaKey(e.id)).filter(k => k?.label === label).map(k => k.ag));
 const agendaStory = (label) => npcStory(GAMEMODELS, MAP_SEED, label);
 const agendaNpcOk = (def) => !!def && def.role !== 'siege';
@@ -15494,9 +15535,10 @@ function agendaAnswer(c, topic) {
 const agendaJoinedN = () => (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith('vrec:') && String(e.by_quest || '').startsWith('ag_') && e.ended == null).length;
 function agendaPromise(c, x) {
   const label = agendaLabel(c.p), id = `vagp:${x.a.id}@${label}`, vn = c.v?.name || 'the village';
-  if ((entity.worldEdits || []).some(e => e.id === id)) return { text: `You promised already: ${fillAgenda(x.a.ask, vn)}` };
+  if (agendaPromises().some(e => e.id === id)) return { text: `You promised already: ${fillAgenda(x.a.ask, vn)}` };
   if (agendaPromises().length >= AGENDA_MAX) return { text: `You carry ${AGENDA_MAX} promises already. Keep one, then come back.` };
   const g = agendaGuildOf(c.def);
+  entity.worldEdits = entity.worldEdits.filter(e => e.id !== id);
   entity.worldEdits.push({ id, v: c.v?.id || null, g, npc: c.p.npc_id, name: String(c.p.name || c.def.name || '').slice(0, 40), race: c.v?.race || c.def.race || '', turn: hg.turn, at: hg.action, base: agendaBase(x.a, c.v) });
   let join = '';
   if (!c.follower && !c.hired && c.v && !AGENDA_NO_JOIN.has(c.def.role) && agendaJoinedN() < AGENDA_JOIN_MAX) {
@@ -15542,7 +15584,7 @@ async function agendaGuide8B(c, scored, key) {
 function agendaComplete(pr, a, s) {
   const k = agendaKey(pr.id), home = pr.v ? villageById(MAP_SEED, pr.v) : null;
   if (!k) return;
-  entity.worldEdits = (entity.worldEdits || []).filter(e => e.id !== pr.id);
+  agendaDropPromise(pr);
   const id = `vag:${k.ag}@${k.label}`;
   if (entity.worldEdits.some(e => e.id === id)) return;
   entity.worldEdits.push({ id, v: pr.v, g: pr.g, t: agendaTier(k.ag), turn: hg.turn, at: hg.action, ...(pr.answer != null ? { ans: pr.answer } : {}) });
@@ -15575,11 +15617,38 @@ function agendaTick() {
   }
   for (const pr of prs) {
     const k = agendaKey(pr.id), x = k && agendaById(agendaStory(k.label), k.ag);
-    if (!x) { entity.worldEdits = entity.worldEdits.filter(e => e !== pr); continue; }
+    if (!x) { agendaDropPromise(pr); continue; }
     let met = TEST_AGENDA_DONE && hg.turn > (pr.turn ?? 0) + 1;   // test knob: a promise counts as kept two turns later
     try { met ||= agendaMet(x.a, pr, pr.v ? villageById(MAP_SEED, pr.v) : null); } catch (e) { console.warn(`[${PEER_LABEL}] agenda ${k.ag}: ${e.message}`); }
     if (met) agendaComplete(pr, x.a, x.s);
+    else if (hg.turn >= agendaUntil(pr)) agendaBreak(pr, x.a, x.s);
   }
+}
+const agendaUntil = (pr) => (Number.isInteger(pr?.turn) ? pr.turn : hg.turn) + AGENDA_PROMISE_TURNS;
+// a promise not kept in time (user 2026-12-21): the villager leaves me, its guild −AGENDA_BROKEN_REL %
+function agendaBreak(pr, a, s) {
+  const k = agendaKey(pr.id);
+  if (!k) return;
+  agendaDropPromise(pr);
+  const id = `vagx:${k.ag}@${k.label}#${pr.turn ?? 0}`;
+  if (!entity.worldEdits.some(e => e.id === id)) entity.worldEdits.push({ id, v: pr.v, g: pr.g, turn: hg.turn, at: hg.action });
+  guildState.done[`${DIM_NAME}:${id}`] = { g: pr.g, t: 0, x: 1 };
+  guildSave();
+  // the villager who joined me for this promise goes home (its hire record ends, as a served term does)
+  let left = '';
+  for (const e of [...entity.worldEdits]) {
+    if (typeof e?.id !== 'string' || !e.id.startsWith('vrec:') || e.ended != null || e.by_quest !== `ag_${k.ag}`) continue;
+    const label = e.id.slice(5);
+    if (homeLabel(label) !== k.label && label !== k.label) continue;
+    entity.worldEdits = entity.worldEdits.filter(x => x !== e);
+    entity.worldEdits.push({ id: e.id, v: e.v, turn: hireStartTurn(e, ROUNDS_PER_TURN), ended: hg.turn, at: Math.max(hg.action, (e.at ?? 0) + 1), ...(Number.isInteger(e.turns) ? { turns: e.turns } : {}) });
+    entity.buildOrders = (entity.buildOrders || []).filter(o => o.to !== `peer:${label}_f`);
+    left = peersPublic.get(`peer:${label}_f`)?.name || pr.name || label;
+  }
+  const home = pr.v ? villageById(MAP_SEED, pr.v) : null, vn = home?.name || 'the village';
+  console.log(`[${PEER_LABEL}] agenda broken: ${k.ag} "${s?.name || ''}" for ${pr.name} (${home?.team || '?'}) — promised on turn ${pr.turn}, ${AGENDA_PROMISE_TURNS} turns passed${left ? ` — ${left} leaves me` : ''} — the ${guildName(pr.g)} −${AGENDA_BROKEN_REL}%`);
+  broadcastUI(handMsg({ notice: `💔 You did not keep your promise to ${pr.name || 'a villager'}${home ? ` of ${home.team}` : ''} (${fillAgenda(a?.ask, vn)}) in ${AGENDA_PROMISE_TURNS} rounds${left ? ` — ${left} leaves you` : ''}; the ${guildName(pr.g)} trusts you ${AGENDA_BROKEN_REL}% less everywhere` }));
+  _autosave?.markDirty?.(); publishPublicState().catch(() => {});
 }
 setInterval(() => { try { agendaTick(); } catch (e) { console.warn(`[${PEER_LABEL}] agenda tick: ${e.message}`); } }, 3000).unref?.();
 // the quest pills of my promises: where the goal lies (rules), at most every 5 s
@@ -15594,7 +15663,7 @@ function agendaLogForUI() {
     let r = { d: 0 };
     try { r = agendaRelevance(x.a, home, me); } catch {}
     const at = r.at || (x.a.kind === 'decide' ? home : null);
-    return { id: `ag:${k.ag}@${k.label}`, kind: 'agenda', name: x.s.name, need: fillAgenda(x.a.ask, home?.name || 'the village').slice(0, 80), giver: pr.name || '', team: home?.team || '', race: home?.race_name || '', guild: guildName(pr.g), q: at?.q ?? null, r: at?.r ?? null, ready: false, ...(r.at?.name ? { goal: r.at.name } : {}) };
+    return { id: `ag:${k.ag}@${k.label}`, kind: 'agenda', name: x.s.name, need: fillAgenda(x.a.ask, home?.name || 'the village').slice(0, 80), giver: pr.name || '', team: home?.team || '', race: home?.race_name || '', guild: guildName(pr.g), q: at?.q ?? null, r: at?.r ?? null, ready: false, since: pr.turn ?? null, until: agendaUntil(pr), ...(home ? { vq: home.q, vr: home.r } : {}), ...(r.at?.name ? { goal: r.at.name } : {}) };
   }).filter(Boolean);
   agendaLogMemo = { at: Date.now(), list };
   return list;
@@ -15608,13 +15677,15 @@ try { if (GUILD_FILE && fsSync.existsSync(GUILD_FILE)) guildState = { ...guildSt
 // the device files (this one, knowledge-<char>.json) keep everything in between.
 var profileDim0 = DIM_IN_PROFILE ? profileDimOf(profileChar, DIM_NAME) : {};   // (var: restoreKnownSelf, above, reads it)
 if (DIM_IN_PROFILE) {
-  for (const [id, x] of Object.entries(profileDim0.guilds || {})) if (x?.g) guildState.done[`${DIM_NAME}:${id}`] ||= { g: x.g, t: x.t | 0 };
+  for (const [id, x] of Object.entries(profileDim0.guilds || {})) if (x?.g) guildState.done[`${DIM_NAME}:${id}`] ||= { g: x.g, t: x.t | 0, ...(x.x || id.startsWith('vagx:') ? { x: 1 } : {}) };
   console.log(`[${PEER_LABEL}] profile: ${Object.keys(profileDim0.guilds || {}).length} guild contribution(s), ${(profileDim0.standing || []).length} village edit(s) of ${DIM_NAME}`);
 }
 const guildMyKey = () => String(PROFILE_CHAR_ID || ENV.CHARACTER_ID || PEER_ID_STRING);
 function guildSave() { if (!GUILD_FILE) return; try { fsSync.writeFileSync(GUILD_FILE, JSON.stringify(guildState)); } catch (e) { console.warn(`[${PEER_LABEL}] guilds: not saved (${e.message})`); } }
 function guildNoteDone(id, g, t) { guildState.done[`${DIM_NAME}:${id}`] = { g, t }; guildSave(); }   // (the profile: profileDimTick)
 // a guild is one of this dimension's (user 2026-12-20: "under the proper dimension"): my contributions here only
+// my broken promises of guild g in this dimension (vagx:, user 2026-12-21): the device file's and this game's edits
+const guildBrokenN = (g) => { const ks = new Set(Object.entries(guildState.done || {}).filter(([k, x]) => k.startsWith(`${DIM_NAME}:vagx:`) && x?.g === g).map(([k]) => k)); for (const e of agendaEditsMine('vagx:')) if (e.g === g) ks.add(`${DIM_NAME}:${e.id}`); return ks.size; };
 const guildDoneHere = () => Object.entries(guildState.done || {}).filter(([k]) => k.startsWith(`${DIM_NAME}:vag:`)).map(([, x]) => x);
 // my score: every agenda this character finished (any game), these games' vag: edits too
 function guildMyScores() {
@@ -15626,7 +15697,7 @@ function guildMyScores() {
 function guildRelBonus(def) {
   if (!guildState || !agendaOn() || !def) return 0;
   const g = agendaGuildOf(def), n = guildDoneHere().filter(x => x.g === g).length + agendaEditsMine('vag:').filter(e => e.g === g && !guildState.done[`${DIM_NAME}:${e.id}`]).length;
-  return Math.min(GUILD_REL_MAX, GUILD_REL_STEP * n);
+  return Math.max(-GUILD_REL_MAX, Math.min(GUILD_REL_MAX, GUILD_REL_STEP * n) - AGENDA_BROKEN_REL * guildBrokenN(g));
 }
 function guildSnapJson() {
   if (!guildState || !agendaOn()) return '';   // (var: the snapshot may ask before this line ran)
@@ -15637,7 +15708,7 @@ const guildKnownList = () => [{ key: guildMyKey(), name: ENTITY_NAME, scores: gu
 function guildWords(g, def) {
   const n = guildMyScores()[g] || 0, rank = guildRank(n), m = masterOf(g, guildKnownList());
   const rel = guildRelBonus(def);
-  return `The ${guildName(g)}: you have ${n} point${n === 1 ? '' : 's'}${rank ? ` — ${rank}` : ' — not one of us yet'}${rel ? ` (+${rel}% with us everywhere)` : ''}. ${m ? (m.key === guildMyKey() ? 'You are its Master among the heroes you know.' : `${m.name} is its Master (${m.n}) among the heroes you know.`) : 'No Master yet among the heroes you know.'}`;
+  return `The ${guildName(g)}: you have ${n} point${n === 1 ? '' : 's'}${rank ? ` — ${rank}` : ' — not one of us yet'}${rel > 0 ? ` (+${rel}% with us everywhere)` : rel < 0 ? ` (${rel}% with us everywhere: ${guildBrokenN(g)} broken promise${guildBrokenN(g) === 1 ? '' : 's'})` : ''}. ${m ? (m.key === guildMyKey() ? 'You are its Master among the heroes you know.' : `${m.name} is its Master (${m.n}) among the heroes you know.`) : 'No Master yet among the heroes you know.'}`;
 }
 // the heroes in contact (their snapshots' guild_json): anyone who outranks me in a guild I hold ≥ GUILD_NOTIFY_MIN in
 // is told once per score; so is my becoming the Master among the heroes I know (decision 2026-12-20)

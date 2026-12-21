@@ -12,7 +12,7 @@ import { heroSlotFile } from './comics.js';
 import { wbc3RefRace } from './wbc3.js';
 import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, setPlacedBuildings } from './features.js';
 import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE, setTowerClock, villageTowerStatus, towerOverlay, TOWER_RESPAWN_TURNS } from './villages.js';
-import { denAt, denCardText, setDenClock, denFortress, denState } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
+import { denAt, denCardText, setDenClock, denFortress, denState, densNear } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
 import { ledgerUnits } from './world-ledger.js';
 import { buildingWalls, wallEditsFromUnits } from './building-walls.js';   // building walls: dimension state (2026-12-01)
 // Buildings created during play (Animator copy / Priest Shrine, 2026-11-14): everyone's world_edits_json
@@ -1539,6 +1539,7 @@ function possessPickLine() {
 }
 // The archive popup: every archived card; a click puts it back onto the discard pile.
 function renderArchivePopup() {
+  renderStashSection();   // the read-only Dragon stash list under the archive (2026-12-21)
   const list = document.getElementById('ap-list');
   const sub = document.getElementById('ap-sub');
   if (!list) return;
@@ -1740,7 +1741,7 @@ function showPeek(text, cards = null) {
 }
 let archiveClickTimer = null;
 function wireArchive() {
-  const pile = document.querySelector('#archive-pile .pile');
+  const pile = document.querySelector('#archive-pile .pile.archive');
   if (!pile) return;
   // A double-click also fires two clicks: hold the single-click for a beat.
   pile.addEventListener('click', () => {
@@ -1765,6 +1766,300 @@ function wireArchive() {
     uilog('unarchive-all', { detail: `${state.archive.length} cards` });
     logUI(`archive: ${state.archive.length} card(s) → discard`, 'phase');
   });
+}
+
+// A finger scrolls a box itself (user 2026-12-21: "I should be able to scroll down the NPC description and building
+// description" — in the phone's web view the drag reached the map instead): a vertical drag inside `el` moves its
+// scrollTop; a short touch stays a tap.
+function touchScroll(el) {
+  if (!el || el._touchScroll) return;
+  el._touchScroll = true;
+  let t = null;
+  el.addEventListener('touchstart', (ev) => { if (ev.touches.length === 1) t = { x: ev.touches[0].clientX, y: ev.touches[0].clientY, top: el.scrollTop, left: el.scrollLeft, moved: false }; }, { passive: true });
+  el.addEventListener('touchmove', (ev) => {   // both ways: the compass table of the Quests / Agenda / Guide popup is wider than a phone
+    if (!t || ev.touches.length !== 1 || (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1)) return;
+    const dx = ev.touches[0].clientX - t.x, dy = ev.touches[0].clientY - t.y;
+    if (!t.moved && Math.abs(dy) < 6 && Math.abs(dx) < 6) return;
+    t.moved = true;
+    el.scrollTop = t.top - dy; el.scrollLeft = t.left - dx;
+    ev.preventDefault(); ev.stopPropagation();
+  }, { passive: false });
+  el.addEventListener('touchend', () => { t = null; }, { passive: true });
+}
+// Card text → structured, coloured HTML (user 2026-12-21: "beautify the building text — colourise it and make it better
+// structured"). Blank-line blocks become sections (the first one the lead), a line's "Title: …" / "Title — …" its bold
+// head, bullet lines a list, "a · b · c" lines chips; percentages, turns, hexes, HP and the words of standing get colours.
+// (No \p{} regex: the phone's engine — explicit ranges only.)
+function descHtml(text) {
+  const tint = (s) => escHtml(s)
+    .replace(/(^|[^\w#&])([+−-]?\d+(?:\.\d+)?%)/g, (m, a, n) => `${a}<b class="d-pct${/^[−-]/.test(n) ? ' neg' : /^\+/.test(n) ? ' pos' : ''}">${n}</b>`)
+    .replace(/\b(\d+ (?:turns?|rounds?|actions?)|turn \d+)\b/g, '<b class="d-time">$1</b>')
+    .replace(/\b(\d+ hex(?:es)?)\b/g, '<b class="d-dist">$1</b>')
+    .replace(/\b(\d+(?:\/\d+)? (?:HP|hp))\b/g, '<b class="d-hp">$1</b>')
+    .replace(/\b(WAR|hostile|Broken|broken|Ruins|stranger)\b/g, '<span class="d-bad">$1</span>')
+    .replace(/\b(ally|welcome|Master|joins you|done)\b/g, '<span class="d-good">$1</span>');
+  const EMOJI = /^(?:[←-⯿☀-➿]|[\ud83c-\ud83e][\udc00-\udfff])/;
+  const line = (l, lead) => {
+    const s = l.trim();
+    if (lead) return s ? `<div class="d-line">${tint(s)}</div>` : '';
+    if (!s) return '';
+    if (/^[•✓⚔·-]\s/.test(s)) return `<li class="${s[0] === '✓' ? 'done' : s[0] === '⚔' ? 'war' : ''}">${tint(s.replace(/^[•·-]\s/, ''))}</li>`;
+    if ((s.match(/ · /g) || []).length >= 2) return `<div class="d-chips">${s.split(' · ').map(c => `<span class="d-chip">${tint(c)}</span>`).join('')}</div>`;
+    const m = /^([^.:—\n]{2,44}?)(:|\s—\s)\s*(.*)$/.exec(s);
+    const em = EMOJI.test(s) ? ' em' : '';
+    if (m && !/^\d/.test(m[1])) return `<div class="d-line${em}"><span class="d-head">${tint(m[1])}${m[2] === ':' ? ':' : ''}</span>${m[2] === ':' ? '' : ' —'} ${tint(m[3])}</div>`;
+    return `<div class="d-line${em}">${tint(s)}</div>`;
+  };
+  const wrapLists = (html) => html.replace(/(<li[\s\S]*?<\/li>)(?!\s*<li)/g, '$1</ul>').replace(/(^|<\/div>|<\/ul>)(<li)/g, '$1<ul class="d-list">$2');
+  return String(text || '').split(/\n{2,}/).map(b => b.trim()).filter(Boolean)
+    .map((b, i) => `<section class="d-sec${i === 0 ? ' lead' : ''}">${wrapLists(b.split('\n').map(l => line(l, i === 0)).join(''))}</section>`).join('');
+}
+
+// Quests · Agenda · Guide (user 2026-12-21): three piles by the archive, each with its count and an archive-like popup
+// of boxes — the quests I took (who gives it and the guild, how far), my promises (who, the guild, how far, when they
+// expire), and the guide: villages, outposts and Lairs / Dens / Hives around me with what is known of them.
+// The boxes lie like a map (user 2026-12-21): north up, south down, west left, east right, me in the middle, the
+// farthest on the table's edges (compassGrid). 📌 tracks a box: the tracked ones of each kind are the labels on top
+// (the guide pills); a kind with nothing tracked shows its closest one there. Tapping a box walks there.
+const LOG_GUIDE_VILLAGES = 150, LOG_GUIDE_DENS = 60;
+let logPopupKind = null, logPopupSig = '', guideMemo = { at: 0, key: '', list: [] };
+const meHere = () => { const me = state.entities.find(p => p.peer_id === state.myPeerId); return me && Number.isInteger(me.tile_q) ? { q: me.tile_q, r: me.tile_r } : null; };
+const whereWords = (here, t) => { if (!here || !t || !Number.isInteger(t.q)) return ''; const d = Math.round(hexDistanceQR(here, t)); return d <= 2 ? 'here' : `${d} hexes ${compass(here, t)}`; };
+const logQuests = () => (state.questLog || []).filter(x => x.kind !== 'agenda');
+const logAgendas = () => (state.questLog || []).filter(x => x.kind === 'agenda');
+// tracked boxes, per map seed (localStorage): 'q:<quest log id>' (quests, promises, Vision) · 'g:<place id>' (guide)
+const trackKey = () => `chaosd6.tracked.${state.map?.seed || ''}`;
+let trackedMemo = { key: '', set: new Set() };
+function trackedSet() {
+  const k = trackKey();
+  if (trackedMemo.key !== k) { let a = []; try { a = JSON.parse(localStorage.getItem(k) || '[]'); } catch {} trackedMemo = { key: k, set: new Set(Array.isArray(a) ? a : []) }; }
+  return trackedMemo.set;
+}
+function toggleTracked(key) {
+  const s = trackedSet();
+  if (s.has(key)) s.delete(key); else s.add(key);
+  try { localStorage.setItem(trackKey(), JSON.stringify([...s].slice(-60))); } catch {}
+  guideSig = ''; logPopupSig = '';
+  updateGuidePills();
+  renderLogPopup();
+}
+function guideList(force = false) {
+  const here = meHere(), seed = state.map?.seed;
+  if (!here || !seed || !villageCatalog()) return [];
+  const key = `${seed}|${here.q},${here.r}`;
+  if (!force && (guideMemo.key === key || Date.now() - guideMemo.at < 10_000) && guideMemo.list.length) return guideMemo.list;
+  const edits = allWorldEdits(), out = [];
+  for (const v of villagesNear(seed, here.q, here.r, LOG_GUIDE_VILLAGES).slice(0, 16)) {
+    const outpost = /Outpost$/.test(v.team || '') || villageTemplate(v)?.size === 'outpost';
+    out.push({ kind: outpost ? 'outpost' : 'village', id: v.id, name: v.team, race: v.race_name, q: v.q, r: v.r, dist: v.dist, rep: villageRepOf(v, state.myPeerId), rp: v.reputation || {}, v });
+  }
+  let dens = [];
+  try { dens = densNear(seed, here.q, here.r, LOG_GUIDE_DENS, { budgetMs: 40 }); } catch {}
+  for (const d of dens.slice(0, 16)) {
+    let st = null; try { st = denState(seed, d, edits); } catch {}
+    const kind = /hive/i.test(d.source || '') ? 'hive' : /\bden\b|burrow|warren/i.test(d.source || '') ? 'den' : 'lair';
+    out.push({ kind, id: d.id || `den:${d.q},${d.r}`, name: d.source || 'a den', q: d.q, r: d.r, dist: d.dist, st });
+  }
+  guideMemo = { at: Date.now(), key, list: out };
+  return out;
+}
+// The entries of one kind: { key, to (walk target) | null, at (place) | null, dist, cls, html (popup box), pill (top label) }
+function logEntries(kind) {
+  const here = meHere(), turn = state.turn ?? 0;
+  const placeOf = (x) => (Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : Number.isInteger(x.vq) ? { q: x.vq, r: x.vr } : null);
+  const distOf = (p) => (here && p ? hexDistanceQR(here, p) : Infinity);
+  const short = (t) => String(t || '').replace(/ (Village|Outpost)$/, '');
+  if (kind === 'quests') return logQuests().map(x => {
+    const at = placeOf(x), home = Number.isInteger(x.vq) ? { q: x.vq, r: x.vr } : null, vision = x.kind === 'effect';
+    const to = at && { ...at, team: x.goal || x.where || x.team || x.name, race_name: vision ? 'Vision' : x.race || '' };
+    const pillText = vision ? `🔮 Vision: ${x.name}${here && at ? ` — ${whereWords(here, at)}` : ''}`
+      : `📜 ${x.team ? `${short(x.team)}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}${here && at ? ` — ${x.goal && !x.ready ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}`;
+    return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `quest${x.ready ? ' ready' : ''}${vision ? ' vision' : ''}`,
+      pill: { cls: `quest${x.ready ? ' ready' : ''}`, text: pillText, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${x.guild ? ` (${x.guild})` : ''}${at ? ' — click: walk there' : ''}` },
+      html: `<div class="lb-name">${vision ? '🔮' : x.ready ? '✅' : '📜'} ${escHtml(x.name)}</div>
+        <div class="lb-need">${vision ? `lies in the ${escHtml(x.where || 'building')}` : x.ready ? `bring it: ${escHtml(x.need)} — you carry it` : escHtml(x.need)}</div>
+        <div class="lb-who">${escHtml(x.giver || 'someone')}${x.team ? ` · ${escHtml(x.team)}` : ''}${x.guild ? `<span class="lb-guild">🏛 ${escHtml(x.guild)}</span>` : ''}</div>
+        <div class="lb-meta">${at ? `<span class="lb-dist">🧭 ${escHtml(x.goal && !x.ready ? `${x.goal}: ` : '')}${escHtml(whereWords(here, at))}</span>` : '<span class="lb-dist">no place — find what it asks</span>'}${home && at && (home.q !== at.q || home.r !== at.r) ? `<span class="lb-dist dim">giver ${escHtml(whereWords(here, home))}</span>` : ''}</div>` };
+  });
+  if (kind === 'agenda') return logAgendas().map(x => {
+    const at = placeOf(x), left = Number.isInteger(x.until) ? x.until - turn : null, home = Number.isInteger(x.vq) ? { q: x.vq, r: x.vr } : null;
+    const to = at && { ...at, team: x.goal || x.team || x.name, race_name: x.race || '' };
+    return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `agenda${left != null && left <= 30 ? ' urgent' : left != null && left <= 100 ? ' soon' : ''}`,
+      pill: { cls: 'quest', text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${short(x.team)})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}${left != null && left <= 30 ? ` · ⏳ ${Math.max(0, left)}` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${left != null ? ` — ${Math.max(0, left)} rounds left` : ''}${at ? ' — click: walk there' : ''}` },
+      html: `<div class="lb-name">🤝 ${escHtml(x.name)}</div>
+        <div class="lb-need">${escHtml(x.need)}</div>
+        <div class="lb-who">${escHtml(x.giver || 'a villager')}${x.team ? ` · ${escHtml(x.team)}` : ''}${x.guild ? `<span class="lb-guild">🏛 ${escHtml(x.guild)}</span>` : ''}</div>
+        <div class="lb-meta">${at ? `<span class="lb-dist">🧭 ${escHtml(x.goal ? `${x.goal}: ` : '')}${escHtml(whereWords(here, at))}</span>` : ''}${home && (!at || home.q !== at.q || home.r !== at.r) ? `<span class="lb-dist dim">giver ${escHtml(whereWords(here, home))}</span>` : ''}
+        ${left != null ? `<span class="lb-exp">⏳ ${left > 0 ? `${left} round${left === 1 ? '' : 's'} left` : 'expires now'} · turn ${x.until}</span>` : ''}</div>` };
+  });
+  const icon = { village: '🏘', outpost: '🛖', lair: '🐉', den: '🐺', hive: '🐝' };
+  return guideList().map(x => {
+    let info = '';
+    if (x.v) {
+      const rp = x.rp, standing = x.rep < (rp.hostile ?? 30) ? 'hostile' : x.rep >= (rp.ally_all ?? 90) ? 'ally' : x.rep >= (rp.enter ?? 60) ? 'welcome' : 'stranger';
+      const gs = state.villageGuilds?.[x.id] || [];
+      const stash = (state.dragonStash || []).find(s => s.v === x.id);
+      info = `<div class="lb-who">${escHtml(x.race || '')}${x.dist <= (x.v.clear_radius ?? 9) ? ' · <b class="d-good">you are here</b>' : visitedVillages().has(x.id) ? ' · visited' : ''}</div>
+        <div class="lb-meta"><span class="lb-rep ${standing}">${x.rep}% · ${standing}</span>${gs.length ? `<span class="lb-guild">🏛 ${gs.map(y => escHtml(y.name)).join(', ')}</span>` : ''}${stash ? `<span class="lb-stash">🐉 ${stash.cards.reduce((n, c) => n + c.n, 0)} in your stash</span>` : ''}</div>`;
+    } else {
+      const st = x.st, gn = st?.guardians?.length || 0, fallen = st?.fallen?.size || 0;
+      info = `<div class="lb-who">${st?.broken ? `<span class="d-bad">broken</span>${Number.isInteger(st.broken.turn) ? ` on turn ${st.broken.turn}` : ''} — nothing lairs there now` : st?.cleared ? '<span class="d-good">guardians fallen</span> — stand on it with a raid to break it' : gn ? `${gn - fallen}/${gn} guardian${gn === 1 ? '' : 's'} stand` : 'guarded'}</div>`;
+    }
+    const at = { q: x.q, r: x.r };
+    return { key: `g:${x.id}`, at, dist: x.dist, cls: `guide ${x.kind}`, to: { ...at, team: x.name, race_name: x.race || x.kind, ...(x.v ? { wall: x.v.wall } : {}) },
+      pill: { cls: x.v ? 'village far' : 'quest', text: `${icon[x.kind] || '📍'} ${short(x.name)}${x.race ? ` (${x.race})` : ''} — ${whereWords(here, at)}`, title: `${x.name} — click: walk there` },
+      html: `<div class="lb-name">${icon[x.kind] || '📍'} ${escHtml(x.name)}</div><div class="lb-kind">${x.kind}</div>${info}<div class="lb-meta"><span class="lb-dist">🧭 ${escHtml(whereWords(here, at))}</span></div>` };
+  });
+}
+// The boxes as a compass table: a (2R+1)² grid, me in the middle; each box's ring = its distance rank (the farthest on
+// the edges), its cell the one on that ring in its direction (east +x, south +y — js/villages.js compass), the nearest
+// free cell when taken (the farthest place first). → { size, cells: Map 'col,row' → entry, rest: entries without a place }
+function compassGrid(entries, here) {
+  const placed = here ? entries.filter(e => e.at && Number.isFinite(e.dist)) : [];
+  const rest = entries.filter(e => !placed.includes(e));
+  let R = 1;
+  while ((2 * R + 1) ** 2 - 1 < placed.length * 1.4) R++;   // some slack: fewer boxes pushed off their direction
+  const size = 2 * R + 1, cells = new Map();
+  const byDist = [...placed].sort((a, b) => a.dist - b.dist || (a.key < b.key ? -1 : 1));
+  const ringOf = new Map(byDist.map((e, i) => [e, Math.max(1, Math.ceil(((i + 1) / byDist.length) * R))]));
+  for (const e of [...byDist].reverse()) {
+    const dq = e.at.q - here.q, dr = e.at.r - here.r;
+    const x = Math.sqrt(3) * (dq + dr / 2), y = 1.5 * 0.72 * dr, m = Math.max(Math.abs(x), Math.abs(y)) || 1;
+    const ring = ringOf.get(e), tc = R + Math.round((x / m) * ring), tr = R + Math.round((y / m) * ring);
+    let best = null, bestD = Infinity;
+    for (let c = 0; c < size; c++) for (let r = 0; r < size; r++) {
+      if ((c === R && r === R) || cells.has(`${c},${r}`)) continue;
+      const d = Math.hypot(c - tc, r - tr) + 0.25 * Math.abs(Math.max(Math.abs(c - R), Math.abs(r - R)) - ring);
+      if (d < bestD) { bestD = d; best = `${c},${r}`; }
+    }
+    if (best) cells.set(best, e); else rest.push(e);
+  }
+  return { size, R, cells, rest };
+}
+function updateLogPiles() {
+  const set = (id, n) => { const el = document.getElementById(id); if (!el) return; el.textContent = String(n); el.closest('.pile')?.classList.toggle('empty', !n); };
+  set('quests-count', logQuests().length);
+  set('agenda-count', logAgendas().length);
+  set('guide-count', guideList().length);
+  const ag = logAgendas(), turn = state.turn ?? 0;
+  document.getElementById('agenda-pile')?.classList.toggle('urgent', ag.some(x => Number.isInteger(x.until) && x.until - turn <= 30));
+  if (logPopupKind) renderLogPopup();
+}
+setInterval(updateLogPiles, 1000);
+function openLogPopup(kind) {
+  let el = document.getElementById('log-popup');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'log-popup';
+    el.innerHTML = `<div class="lp-card"><header><span class="lp-title"></span><span class="lp-sub"></span><button type="button" class="lp-close" title="close (Esc)">✕</button></header><div class="lp-list"></div><footer class="lp-foot"></footer></div>`;
+    el.addEventListener('click', (e) => { if (e.target === el) openLogPopup(null); });
+    el.querySelector('.lp-close').addEventListener('click', () => openLogPopup(null));
+    document.body.appendChild(el);
+    touchScroll(el.querySelector('.lp-list'));
+  }
+  logPopupKind = kind === logPopupKind ? null : kind;
+  el.hidden = !logPopupKind;
+  logPopupSig = '';
+  if (logPopupKind) { if (kind === 'guide') guideList(true); renderLogPopup(); }
+}
+function renderLogPopup() {
+  const el = document.getElementById('log-popup');
+  if (!el || !logPopupKind) return;
+  const here = meHere(), es = logEntries(logPopupKind), tracked = trackedSet();
+  const title = { quests: '📜 Quests', agenda: '🤝 Agenda', guide: '🧭 Guide' }[logPopupKind];
+  const nTr = es.filter(e => tracked.has(e.key)).length;
+  const g = logPopupKind === 'guide' ? guideList() : [];
+  const sub = (logPopupKind === 'quests' ? `${es.length} taken` : logPopupKind === 'agenda' ? `${es.length} promise${es.length === 1 ? '' : 's'}`
+    : `${g.filter(x => x.kind === 'village').length} villages · ${g.filter(x => x.kind === 'outpost').length} outposts · ${g.filter(x => !x.v).length} lairs / dens / hives`) + ` · ${nTr ? `${nTr} tracked` : 'none tracked: the closest is on top'}`;
+  const foot = `north ↑ · south ↓ · west ← · east → · the farthest at the edges · 📌 tracks a box (its label stays on top) · tap a box: walk there${logPopupKind === 'agenda' ? ' · a promise lasts 300 rounds — not kept, the villager leaves you and its guild trusts you 3% less' : logPopupKind === 'guide' ? ` · villages / outposts within ${LOG_GUIDE_VILLAGES} hexes, lairs / dens / hives within ${LOG_GUIDE_DENS}` : ''}`;
+  const grid = compassGrid(es, here);
+  const sig = `${logPopupKind}|${sub}|${[...grid.cells].map(([k, e]) => `${k}:${e.key}:${tracked.has(e.key)}:${e.html}`).join('|')}|${grid.rest.map(e => `${e.key}:${tracked.has(e.key)}:${e.html}`).join('|')}`;
+  if (sig === logPopupSig) return;
+  logPopupSig = sig;
+  el.querySelector('.lp-title').textContent = title;
+  el.querySelector('.lp-sub').textContent = sub;
+  el.querySelector('.lp-foot').textContent = foot;
+  const list = el.querySelector('.lp-list'), top = list.scrollTop, left = list.scrollLeft;
+  list.innerHTML = '';
+  const box = (e) => {
+    const d = document.createElement('div');
+    d.className = `lb ${e.cls}${e.to ? ' go' : ''}${tracked.has(e.key) ? ' tracked' : ''}`;
+    d.innerHTML = `<button type="button" class="lb-track" title="${tracked.has(e.key) ? 'tracked — its label stays on top (tap: stop tracking)' : 'track it: its label stays on top'}">${tracked.has(e.key) ? '📌' : '📍'}</button>${e.html}`;
+    d.querySelector('.lb-track').addEventListener('click', (ev) => { ev.stopPropagation(); toggleTracked(e.key); });
+    if (e.to) d.addEventListener('click', (ev) => { ev.stopPropagation(); walkTowardsVillage({ ...e.to }); openLogPopup(null); });
+    return d;
+  };
+  if (!es.length) {
+    list.className = 'lp-list';
+    list.innerHTML = `<div class="empty">${logPopupKind === 'quests' ? 'No quest taken — ask the villagers (their quest giver) what they need.' : logPopupKind === 'agenda' ? 'No promise — talk to a villager and ask "Anything I can do for you?"' : 'Nothing known around you yet.'}</div>`;
+    return;
+  }
+  list.className = 'lp-list compass';
+  if (grid.cells.size) {
+    const t = document.createElement('div');
+    t.className = 'lp-grid';
+    t.style.gridTemplateColumns = `repeat(${grid.size}, minmax(var(--lb-w, 150px), 1fr))`;
+    for (let r = 0; r < grid.size; r++) for (let c = 0; c < grid.size; c++) {
+      const e = grid.cells.get(`${c},${r}`);
+      if (e) { t.appendChild(box(e)); continue; }
+      const blank = document.createElement('div');
+      blank.className = c === grid.R && r === grid.R ? 'lb-me' : 'lb-blank';
+      if (c === grid.R && r === grid.R) blank.innerHTML = `<b>📍 you</b>${here ? `<small>(${here.q}, ${here.r})</small>` : ''}<span class="lb-n">N ↑</span>`;
+      t.appendChild(blank);
+    }
+    list.appendChild(t);
+  }
+  if (grid.rest.length) {
+    const h = document.createElement('div');
+    h.className = 'lp-rest-head'; h.textContent = here ? 'no place on the map' : 'where you are is not known yet';
+    list.appendChild(h);
+    const w = document.createElement('div');
+    w.className = 'lp-rest';
+    for (const e of grid.rest) w.appendChild(box(e));
+    list.appendChild(w);
+  }
+  list.scrollTop = top; list.scrollLeft = left;
+}
+// The labels on top (guide pills): each kind's tracked boxes, else its closest one (the nearest village has its own
+// pill: a guide entry that is that village is not repeated)
+function topLabelItems() {
+  const tracked = trackedSet(), items = [];
+  const me = state.entities.find(p => p.peer_id === state.myPeerId), nearest = nearestVillageOf(me);
+  for (const kind of ['quests', 'agenda', 'guide']) {
+    const es = logEntries(kind), tr = es.filter(e => tracked.has(e.key));
+    const show = tr.length ? tr : es.filter(e => e.to && Number.isFinite(e.dist)).sort((a, b) => a.dist - b.dist).slice(0, 1);
+    for (const e of show) {
+      if (!tr.length && kind === 'guide' && nearest && e.key === `g:${nearest.id}`) continue;
+      items.push({ cls: `${e.pill.cls}${tracked.has(e.key) ? ' tracked' : ''}`, key: e.key, text: `${tracked.has(e.key) ? '📌 ' : ''}${e.pill.text}`, title: e.pill.title, to: e.to });
+    }
+  }
+  return items;
+}
+function wireLogPiles() {
+  for (const [id, kind] of [['quests-pile', 'quests'], ['agenda-pile', 'agenda'], ['guide-pile', 'guide']]) {
+    document.getElementById(id)?.addEventListener('click', (e) => { e.stopPropagation(); openLogPopup(kind); });
+  }
+  touchScroll(document.querySelector('#object-card .oc-body'));
+  touchScroll(document.getElementById('ap-list'));
+}
+// The archive popup's read-only Dragon stash list (user 2026-12-21; peer stashAllForUI): what my profile keeps with each
+// village's Dragon, by village — taken out only at that Dragon, in person; a card I no longer hold is marked.
+function renderStashSection() {
+  const card = document.querySelector('#archive-popup .ap-card');
+  if (!card) return;
+  let el = card.querySelector('#ap-stash');
+  if (!el) { el = document.createElement('div'); el.id = 'ap-stash'; const f = card.querySelector('#ap-foot'); if (f) f.before(el); else card.appendChild(el); touchScroll(el); }
+  const list = state.dragonStash || [], here = meHere();
+  const sig = JSON.stringify([list, here && Math.round(here.q / 3), here && Math.round(here.r / 3)]);
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  if (!list.length) { el.innerHTML = '<div class="as-head">🐉 Dragon stash <small>· read only</small></div><div class="as-empty">nothing with any Dragon — a village Dragon keeps archive cards for every character of your profile (talk to it: "Depose to dragon stash")</div>'; return; }
+  const n = list.reduce((a, s) => a + s.cards.reduce((b, c) => b + c.n, 0), 0);
+  el.innerHTML = `<div class="as-head">🐉 Dragon stash <small>· read only · ${n} card${n === 1 ? '' : 's'} with ${list.length} Dragon${list.length === 1 ? '' : 's'} — take them out only at that village's Dragon, in person (each Dragon keeps at most 2 of a kind; at most 2 of an effect in your deck + archive)</small></div>`
+    + list.map(s => `<div class="as-vil"><div class="as-vname">🏘 ${escHtml(s.team)}${s.race ? ` <small>(${escHtml(s.race)})</small>` : ''}${here && Number.isInteger(s.q) ? `<span class="lb-dist">🧭 ${escHtml(whereWords(here, s))}</span>` : ''}</div><div class="as-cards">${s.cards.map(c => {
+      const full = c.kind === 'effect' && c.mine >= 2, st = full ? 'full' : c.mine === 0 ? 'missing' : '';
+      return `<span class="as-card ${escHtml(c.kind)} ${st}" title="${escHtml(c.name)}: ${c.n} with this Dragon · you hold ${c.mine}${c.mine === 0 ? ' — you lost it: get it back here' : full ? ' — you hold 2 of this effect already: it cannot come out' : ''}">${c.kind === 'effect' ? '✺' : '✦'} ${escHtml(c.name)}${c.n > 1 ? ` <b>×${c.n}</b>` : ''}<small>${c.mine === 0 ? 'you have none' : `you hold ${c.mine}`}</small></span>`;
+    }).join('')}</div></div>`).join('');
 }
 
 // World-generated features (user spec general_ux_token_generated, 2026-10-30): terrain regions, Shrines, Schools,
@@ -1946,7 +2241,24 @@ function updateGuidePills() {
   const me = state.entities.find(p => p.peer_id === state.myPeerId);
   const here = me && Number.isInteger(me.tile_q) ? { q: me.tile_q, r: me.tile_r } : null;
   const where = (t) => { const d = Math.round(hexDistanceQR(here, t)); return d <= 2 ? 'here' : `${compass(here, t)}, ${d} hexes`; };
-  const items = [];
+  // 2026-12-21: the labels are the tracked boxes of the Quests / Agenda / Guide popups, else each kind's closest one
+  // (topLabelItems); the old list below (other villages near, every quest) stays only as the fallback for an error there
+  let items = [];
+  if (here) guideVillages(me);   // (it marks the villages I stand in as visited)
+  try { items = topLabelItems(); } catch (e) { console.warn('[guide] labels:', e.message); items = null; }
+  if (items) {
+    const sig = items.map(i => `${i.key}|${i.text}|${i.cls}`).join('\n');
+    if (sig === guideSig) return;
+    guideSig = sig;
+    box.replaceChildren(...items.map(i => {
+      const el = document.createElement('span');
+      el.className = `pill ${i.cls}`; el.textContent = i.text; el.title = i.title; el.setAttribute('role', 'button'); el.tabIndex = 0;
+      if (i.to) el.addEventListener('click', (e) => { e.stopPropagation(); walkTowardsVillage({ ...i.to }); });
+      return el;
+    }));
+    return;
+  }
+  items = [];
   if (here) for (const v of guideVillages(me).slice(1)) items.push({ cls: 'village far', key: `v:${v.id}`, text: `🏘 ${v.team} (${v.race_name}) — ${v.dist <= (v.clear_radius ?? 9) ? 'here' : where(v)}`, title: `${v.team} — click: walk towards it`, to: v });
   for (const x of (state.questLog || []).slice(0, 6)) {
     const at = Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : null;
@@ -3028,7 +3340,7 @@ setInterval(() => {
   if (!oc || !card || card.hidden) return;
   if (oc.talk) { send({ kind: 'talk', npc: oc.talk }); return; }
   const obj = Number.isInteger(oc.q) ? objectAt(oc.q, oc.r) : null;
-  if (obj && (obj.desc !== card.querySelector('.oc-desc')?.textContent || obj.fortress)) showObjectCard(obj, NaN, NaN, true);
+  if (obj && (obj.desc !== card.querySelector('.oc-desc')?._text || obj.fortress)) showObjectCard(obj, NaN, NaN, true);
 }, 2000);
 
 function showObjectCard(obj, clientX, clientY, keepPos = false) {
@@ -3129,7 +3441,8 @@ function showObjectCard(obj, clientX, clientY, keepPos = false) {
       statsEl.innerHTML = '';
     }
   }
-  card.querySelector('.oc-desc').textContent = obj.desc;
+  const descEl = card.querySelector('.oc-desc');
+  if (descEl._text !== obj.desc) { descEl._text = obj.desc; descEl.innerHTML = descHtml(obj.desc); }   // structured + coloured (2026-12-21)
   card.querySelector('.oc-coords').textContent = `hex (${obj.q}, ${obj.r})${obj.id && obj.id !== obj.label ? ` · ${obj.id}` : ''}`;
   const wasOpen = !card.hidden;
   card.hidden = false;
@@ -3908,7 +4221,8 @@ function connect() {
         if (m.phylactery_target !== undefined) state.phylacteryTarget = m.phylactery_target || null;
         if (Array.isArray(m.channels)) state.channels = m.channels;
         if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
-        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 7).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
+        if (Array.isArray(m.dragon_stash)) { state.dragonStash = m.dragon_stash.slice(0, 40); if (!document.getElementById('archive-popup')?.hidden) renderStashSection(); }   // 2026-12-21
+        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 12).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
         if (m.village_guilds && typeof m.village_guilds === 'object') state.villageGuilds = m.village_guilds;   // 2026-12-20: the guilds of the villages near me (peer villageGuildsNear)
         if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;
         if (m.banned && typeof m.banned === 'object') state.banned = m.banned;   // 2026-11-30: codes my charged items forbid this action   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
@@ -5032,10 +5346,12 @@ function wireInput() {
     hideObjectCard();
   });
   wireArchive();
+  wireLogPiles();
   window.addEventListener('keydown', (ev) => {
     uilog('keydown', { key: ev.key || ev.code });
     if (ev.key === 'Escape') {
       hideObjectCard();
+      if (logPopupKind) { openLogPopup(null); return; }
       const peek = document.getElementById('peek-popup');
       if (peek && !peek.hidden) { peek.hidden = true; return; }
       if (state.blessMode || state.phylacteryMode || state.retrapMode) { state.blessMode = false; state.phylacteryMode = false; state.retrapMode = false; renderPerms(); renderRoster(); return; }
