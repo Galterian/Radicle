@@ -157,10 +157,18 @@ done
 
 # ------------------------------------------------------------------ 7. npm
 say "npm install (game/)"
-# --replace-registry-host=always: every package from the public registry, whatever host the lock file names (a
-# developer's company mirror made the install hang, 2026-12-21); a fetch that stalls fails after 60 s instead of waiting
-(cd "$DIR/game" && npm install --userconfig /dev/null --registry https://registry.npmjs.org/ --replace-registry-host=always \
-  --fetch-timeout=60000 --fetch-retries=2 --no-audit --no-fund) || { echo "npm install failed — re-run this script (it resumes)"; exit 1; }
+# every package from the public registry (2026-12-21: a developer's company mirror in the lock file made the install
+# hang; npm's --replace-registry-host keeps the mirror's path → 404): tools/npm-public-lock.mjs rewrites such addresses
+# for this install, the checkout's lock is put back afterwards (so the next run still pulls); a stalled fetch fails
+# after 60 s instead of waiting
+LOCK_REWRITTEN=0
+if [ -f "$DIR/tools/npm-public-lock.mjs" ] && ! node "$DIR/tools/npm-public-lock.mjs" "$DIR/game/package-lock.json" --check >/dev/null; then
+  node "$DIR/tools/npm-public-lock.mjs" "$DIR/game/package-lock.json" && LOCK_REWRITTEN=1
+fi
+(cd "$DIR/game" && npm install --userconfig /dev/null --registry https://registry.npmjs.org/ \
+  --fetch-timeout=60000 --fetch-retries=2 --no-audit --no-fund); NPM_RC=$?
+[ "$LOCK_REWRITTEN" = 1 ] && git -C "$DIR" checkout -q -- game/package-lock.json
+[ "$NPM_RC" = 0 ] || { echo "npm install failed — re-run this script (it resumes)"; exit 1; }
 node --check "$DIR/game/peer.mjs" && echo "peer.mjs parses"
 
 # ------------------------------------------------------------------ 8. optional
