@@ -171,6 +171,39 @@ function spawnChild(name, args, env) {
   children.push(child);
   return child;
 }
+// Team hosts for the launcher's own units (user 2026-12-21: "all managed by my peer units should run in one process"):
+// the roster's allies / builders, monsters and rivals join their team's host (team-hosts.mjs — the same hosts peer.mjs
+// gives my summons and villages, and the phone gives its allies), at most UNITS_PER_HOST per host, instead of one
+// peer.mjs process each (~230 MB each). Every unit stays a full peer on the wire. Players (player-1, human joiners)
+// keep a process of their own. TEAM_HOSTS=0: one process per unit as before; a host that cannot host → the same.
+const LAUNCHER_TEAM_HOSTS = process.env.TEAM_HOSTS !== '0' && process.env.UNIT_HOST !== '1';
+let _teamHosts = null;
+// (keys of their own: player-1's hosts live in another process, and a shared key gave both the same host log file)
+const rosterTeam = (p) => (p.creature ? { key: 'roster-monsters', name: 'monsters' }
+  : p.alliance === 'npc_a' ? { key: 'roster-my-team', name: 'my team' }
+  : { key: `roster-side-${p.alliance}`, name: p.aiRole === 'rival' ? 'rival team' : `${p.alliance} team` });
+async function spawnUnit(name, env, team) {
+  if (LAUNCHER_TEAM_HOSTS) {
+    _teamHosts ||= await import('./team-hosts.mjs');
+    const baseEnv = { ...process.env, ...commonPeerEnv() }; delete baseEnv.PEER_LABEL;
+    const logFile = logStreamFor(name, env).path;
+    const u = await _teamHosts.hostUnit({ ...process.env, ...env, UNIT_LOG_FILE: logFile }, team, {
+      mode: 'process', cap: Math.max(1, Number(process.env.UNITS_PER_HOST || _teamHosts.UNITS_PER_HOST_DEFAULT)), baseEnv, spawn,
+      logDir: path.dirname(logFile), log: (line) => console.log(`[launcher] ${line}`) });
+    if (u) {
+      // the child-process surface the rest of the launcher reads (children[], aliveHere, localPeerProcs, Dimension Out)
+      Object.assign(u, { _name: name, _http: Number(env.PEER_PORT_HTTP) || null, _dim: env.DIM_NAME || null, _profileCharId: env.PROFILE_CHAR_ID || null,
+        _private: env.DIM_PRIVATE === '1', exitCode: null, signalCode: null, killed: false });
+      const kill = u.kill.bind(u);
+      u.kill = () => { u.killed = true; return kill(); };
+      u.on('exit', (code) => { u.exitCode = code ?? 0; console.log(`[launcher] ${name} exited (code=${code}, in ${u.host.id})`); });
+      console.log(`[launcher] ${name} runs in the team host of ${team.name} (${u.host.id}, ${u.host.units.size} unit(s))`);
+      children.push(u);
+      return u;
+    }
+  }
+  return spawnChild(name, [path.join(__dirname, 'peer.mjs')], env);
+}
 
 // A port is free only if nothing answers on loopback AND we can bind it on the
 // wildcard. Binding alone is not enough: Node listen sockets set SO_REUSEADDR,
@@ -528,7 +561,8 @@ async function startDimension({ dimensionName, publicIp, mode, ai: aiFlag, propo
       ...(ai && p.aiRole ? { LLM_REMOTE_FILE: path.join(path.dirname(file), 'llm.json') } : {}),
     };
     if (process.env.UNIT_HOST === '1' && p !== peers[0]) { hosted.push({ p, env: unitEnv }); continue; }
-    spawnChild(`peer:${p.label}`, [path.join(__dirname, 'peer.mjs')], unitEnv);
+    if (p === peers[0]) spawnChild(`peer:${p.label}`, [path.join(__dirname, 'peer.mjs')], unitEnv);   // the player: its own process
+    else await spawnUnit(`peer:${p.label}`, unitEnv, rosterTeam(p));
     if (!(await waitForPort(p.http))) throw new Error(`peer-${p.label} did not come up on :${p.http}`);
     try {
       const st = await fetch(`http://127.0.0.1:${p.http}/status`, { signal: AbortSignal.timeout(2000) }).then(r => r.json());
@@ -750,7 +784,7 @@ async function refuseAliveHere(dim, chars, { except = null } = {}) {
 // DIM_NAME + PEER_LABEL - e.g. one started by an earlier launcher run.
 function localPeerProcs(dimName, label) {
   const out = children.filter(c => c._dim === dimName && !c._private && c._name === `peer:${label}` && c.exitCode === null && !c.killed)
-    .map(c => ({ pid: c.pid, http: c._http }));
+    .map(c => (c.hosted ? { hosted: c, http: c._http } : { pid: c.pid, http: c._http }));   // hosted: its host's pid is shared
   if (process.platform === 'linux') {
     let pids = [];
     try { pids = fsSync.readdirSync('/proc').filter(d => /^\d+$/.test(d)); } catch {}
@@ -769,6 +803,10 @@ function localPeerProcs(dimName, label) {
 // Stop them (SIGTERM, then SIGKILL after 5 s) and wait until they are gone, so
 // the replacement can take the same peer id without two of "me" in the mesh.
 async function stopPeerProcs(procs) {
+  // a hosted unit is stopped inside its team host (never by the host's pid — that would stop the whole team)
+  const hosted = procs.filter(p => p.hosted); procs = procs.filter(p => !p.hosted);
+  for (const p of hosted) p.hosted.kill();
+  for (let i = 0; i < 100 && hosted.some(p => !p.hosted.exited); i++) await new Promise(r => setTimeout(r, 100));
   const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
   for (const p of procs) { try { process.kill(p.pid, 'SIGTERM'); } catch {} }
   for (let i = 0; i < 50 && procs.some(p => alive(p.pid)); i++) await new Promise(r => setTimeout(r, 100));
@@ -909,7 +947,7 @@ async function restoreDimension({ tmjPath, label }) {
   const bootstrap = [];
   for (const p of peers) {
     const others = allGunUrls.filter(u => !u.includes(`:${p.gun}/`));
-    spawnChild(`peer:${p.label}`, [path.join(__dirname, 'peer.mjs')], {
+    await (p === peers[0] ? (name, env) => spawnChild(name, [path.join(__dirname, 'peer.mjs')], env) : (name, env) => spawnUnit(name, env, rosterTeam(p)))(`peer:${p.label}`, {
       BOOTSTRAP:         bootstrap.join(','),
       PEER_LABEL:        p.label,
       ALLIANCE:          p.alliance,
@@ -1371,4 +1409,8 @@ if (process.env.PROFILE_SYNC !== '0') {
     .catch(e => console.error(`[profile-sync] not started: ${e.message}`));
 }
 
-process.on('SIGINT', () => { for (const c of children) try { c.kill('SIGINT'); } catch {}; process.exit(0); });
+process.on('SIGINT', () => {
+  for (const c of children) try { c.kill('SIGINT'); } catch {};
+  for (const h of globalThis.__chaosTeamHosts?.hosts || []) try { h.kill(); } catch {};   // my team hosts (else they close 30 s after I am gone)
+  process.exit(0);
+});

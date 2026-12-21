@@ -46,14 +46,20 @@ if (!REPO) { console.error('PROFILES_REPO is required'); process.exit(2); }
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
-function run(cmd, args, { input, cwd = REPO } = {}) {
+// Every command has a time limit (2026-12-21: pushes are serial, so ONE `git push rad` that never returned left every later
+// push waiting — the desktops saw "Request timed out" on each sync while /health and the reads still answered at once).
+const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MS || 120_000);
+function run(cmd, args, { input, cwd = REPO, timeoutMs = RUN_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     const out = [], err = [];
+    let timedOut = false;
+    const t = setTimeout(() => { timedOut = true; p.kill('SIGTERM'); setTimeout(() => p.kill('SIGKILL'), 5000).unref(); }, timeoutMs);
     p.stdout.on('data', (d) => out.push(d));
     p.stderr.on('data', (d) => err.push(d));
-    p.on('close', (code) => resolve({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString() }));
-    p.on('error', (e) => resolve({ code: -1, stdout: Buffer.alloc(0), stderr: e.message }));
+    p.on('close', (code) => { clearTimeout(t); resolve({ code: timedOut ? -1 : code, stdout: Buffer.concat(out),
+      stderr: (timedOut ? `${cmd} ${args[0] || ''} timed out after ${Math.round(timeoutMs / 1000)} s. ` : '') + Buffer.concat(err).toString() }); });
+    p.on('error', (e) => { clearTimeout(t); resolve({ code: -1, stdout: Buffer.alloc(0), stderr: e.message }); });
     if (input) p.stdin.end(input); else p.stdin.end();
   });
 }
@@ -160,7 +166,8 @@ async function contentProblem(ref, newOid, owners, id) {
 /** `git push rad <ref>`; returns the error text, or null. */
 async function mirror(ref) {
   if (MIRROR === 'none') return null;
-  const m = await git(['push', MIRROR, `${ref}:${ref}`]);
+  const m = await git(['push', MIRROR, `${ref}:${ref}`], { timeoutMs: Number(process.env.MIRROR_TIMEOUT_MS || 60_000) });
+  if (m.code !== 0) log(`mirror ${ref}: ${String(m.stderr).trim().split('\n')[0]}`);
   return m.code === 0 ? null : (m.stderr || 'failed');
 }
 
@@ -189,6 +196,7 @@ async function receive(req, res) {
     return fail(res, 403, e.message);
   }
 
+  log(`${id.slice(0, 12)} ${oldOid.slice(0, 8)}..${newOid.slice(0, 8)} ${ref.slice('refs/heads/'.length)} receiving`);   // a push that never logs "ok" stuck after this
   const r = await git(['receive-pack', '--stateless-rpc', '.'], { input: body });
   if (r.code !== 0) return fail(res, 500, r.stderr || 'receive-pack failed');
   if ((await refOid(ref)) !== newOid) {
