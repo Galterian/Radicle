@@ -1303,11 +1303,13 @@ export function createRenderer(canvas, state) {
     // Siege ammunition in flight (2026-11-25, js/siege.js): the engine's snapshot shots, `action` = the engine's next
     // action; the flight of the action after launch eases in over SHOT_MS from the moment that counter was seen.
     for (const e of state.entities) {
-      if (!e.siegeShots?.length) continue;
+      // + the tower stones flying at the unit (incomingShots, 2026-12-22) — the same flight, 1 hex an action
+      const flying = [...(e.siegeShots || []), ...(e.incomingShots || [])];
+      if (!flying.length) continue;
       const seenKey = `${e.peerId}@${e.siegeAction}`;
       if (!shotSeen.has(seenKey)) { if (shotSeen.size > 200) shotSeen.clear(); shotSeen.set(seenKey, now); }
       const ease = Math.min(1, (now - shotSeen.get(seenKey)) / SHOT_MS);
-      for (const s of e.siegeShots) {
+      for (const s of flying) {
         const p = shotPosAt(s, Math.max(0, e.siegeAction - s.at - 1 + ease));
         if (!p) continue;
         const c = tilePx(p.q, p.r), lift = 26 * p.arc;

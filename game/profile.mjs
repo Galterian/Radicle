@@ -20,7 +20,7 @@
 //     cards            [{ uid, kind: 'skill'|'effect', id, where: 'deck'|'archive', from?, ref?, source? }]
 //                      ref: a FOREIGN (player-branch) card's handshake ref {id, sha256, libs, repo?, branch?, commit?,
 //                      name?, verdict?} (FXG) — the peer rebuilds it from the content cache / a fetch; source = ref (UI badge)
-//     deaths, kills }
+//     deaths, kills, quests_abandoned }   (quests_abandoned: user 2026-12-22, countQuestAbandoned)
 // Created: 4 random skills + 10 random effects; the player edits stats, class and resources
 // once, then `locked` — afterwards only the deck (actions, deck vs archive) can change.
 // Deck = Σ actions + cards in the deck, at least DECK_MIN.
@@ -247,7 +247,7 @@ export function createCharacter(p, draft, cat, { file = '' } = {}) {
   c.id = c.id && !characterOf(p, c.id) ? c.id : `pc_${randomBytes(4).toString('hex')}`;
   c.name = String(c.name || '').trim().slice(0, 40);
   c.created_at ||= new Date().toISOString();
-  c.deaths ??= 0; c.kills ??= 0;
+  c.deaths ??= 0; c.kills ??= 0; c.quests_abandoned ??= 0;
   for (const x of c.cards || []) x.uid ||= uid();
   // a custom class: only one the team published (profile.custom_classes), with ITS ref (not the client's)
   if (!cat.classes[c.class_id]) {
@@ -347,6 +347,15 @@ export function dropRandomDeckCard(file, charId, rnd = Math.random) {
     const lost = pick(inDeck, rnd);
     c.cards = c.cards.filter(x => x !== lost);
     return cardRefOut(lost);   // FXG: + ref for a foreign card
+  }, file);
+}
+// A quest the character abandoned (user 2026-12-22: "a profile rating counter of quest abandoned") → the new count.
+export function countQuestAbandoned(file, charId) {
+  return updateProfile(p => {
+    const c = characterOf(p, charId);
+    if (!c) return null;
+    c.quests_abandoned = (c.quests_abandoned | 0) + 1;
+    return c.quests_abandoned;
   }, file);
 }
 // A card taken from a unit I killed lands in my archive.

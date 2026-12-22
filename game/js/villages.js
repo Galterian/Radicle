@@ -693,6 +693,7 @@ export function villageRep(seed, v, heroId, ledger, heroRace = '') {
   for (const e of Array.isArray(edits) ? edits : []) {
     if (!e || typeof e.id !== 'string') continue;
     if (e.id.startsWith('vq:') && e.v === v.id) rep += Number(e.d) || 0;
+    else if (e.id.startsWith('vqab:') && e.v === v.id) rep += Number(e.d) || -10;   // I abandoned one of its quests (2026-12-22)
     else if (e.id.startsWith('vhit:') && e.v === v.id) rep += rp.villager_attacked ?? -5;
     else if (e.id.startsWith('ventry:') && e.v === v.id) rep += rp.trespass ?? -5;
     else if (e.id.startsWith('vwall:') && e.v === v.id) rep += rp.building_broken ?? -5;   // my siege ram broke a wall hex (2026-11-25)

@@ -92,7 +92,7 @@ import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageR
 import { denAt, denGuardians, denState, denCardText, densNear, DEN_SCAN_BUDGET_MS, denFortress, setDenClock, setDenRespawnTurns, DEN_RESPAWN_TURNS } from './js/dens.js';   // dens / lairs / hives (R5, 2026-11-29)
 import { raidCfg, raidsOf, openRaid, raidOfUnit, raidSlotFree, villageFull, pickRaidTarget, raidParty, allyVillage, raidPhase, nextRaidNo } from './village-raid.mjs';   // the GateKeeper's raids (R6 / R7)
 import { npcCreatureEntries } from './gamemodels.mjs';
-import { makeShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
+import { makeShot, lineShot, shotStrikes, shotEnds, flyerHop } from './js/siege.js';   // siege engines + flyers (user 2026-11-25)
 import { agendaGoal, questMet, voiceShade } from './agenda.mjs';
 import { villageUnits, activeUnits, wanderersOf, npcLine, loreFact, intelLine, archiveItems, rewardWords, villageNeutral, isWildMonsterSnap, isRivalSnap, respawnDelay, homeLabel, walkWords, villageAttack, siegeWanted, ROAR_RADIUS, isVillagerSnap, rescuedUnits } from './village-life.mjs';
 import { comicFor, comicRace, heroPortraitFor } from './js/comics.js';   // comic meetings (2026-12-17); the hero's comic portrait (2026-12-18)
@@ -156,7 +156,7 @@ import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/auto
 import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef, archiveCardsOf, profileDir, tradeStateOf, pendingTradesOf, tradeBegin, tradeApply, tradeRevert, tradeVoid, tradeSettle, tradeBeginOn, tradeApplyOn, tradeRevertOn, tradeVoidOn, tradeSettleOn, setFollowOrder } from './profile.mjs';
 import { PARLEY_PROTO, FOLLOW_CMDS, PATROL_RADIUS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
 import { stashCard, sameStashCard, newNonce, depFor, makeDeposit, makeWithdraw, stashState, stashFor, stashNext, stashPendingOf, stashDoneOf, depositBeginOn, depositApplyOn, depositCancelOn, withdrawBeginOn, withdrawApplyOn, withdrawSettleOn, withdrawLoseOn, STASH_DEPOSIT, STASH_WITHDRAW } from './dragon-stash.mjs';   // the village Dragon's stash (2026-11-30)
-import { updateProfile as updateProfileFile, profileDimOf, saveProfileDims } from './profile.mjs';
+import { updateProfile as updateProfileFile, profileDimOf, saveProfileDims, countQuestAbandoned } from './profile.mjs';
 import { lookRaceOf, raceRecordFields, payloadRaceFields, recordRaceOf } from './wbc3-catalog.mjs';   // WBC3 look picker (user 2026-12-01): a picked look gives the race
 import { generateIdentity as newStashIdentity, ownerIds as profileOwnerIds } from './profile-auth.mjs';
 import { loadIdentity as loadDeviceIdentity } from './profile-sync.mjs';
@@ -1916,7 +1916,7 @@ function siegePlan() {
   const t = foes[0].p;
   siegeSay(`${SIEGE.class}: shooting at ${t.name || t.peer_id.slice(0, 14)} (${t.tile_q},${t.tile_r}), ${foes[0].d} hexes`);
   applyNpcPlan({ code: 'EP' });
-  queuedSiege = { q: t.tile_q, r: t.tile_r };
+  queuedSiege = { q: t.tile_q, r: t.tile_r, target: t.peer_id };
 }
 function syncPlacedBuildings(view) {
   const units = [...view.entries()].map(([id, v]) => ({ peer_id: id, world_edits_json: id === PEER_ID_STRING ? JSON.stringify(entity.worldEdits || []) : v?.world_edits_json, world_ledger_json: v?.world_ledger_json }));
@@ -2192,6 +2192,8 @@ entity.repair = null;   // { q, r, n, at } — actions of work in a row on that 
 const GM_PROPOSALS = (() => { try { const a = JSON.parse(ENV.GAMEMODELS_PROPOSALS || '[]'); return Array.isArray(a) ? a.filter(x => x && typeof x.id === 'string' && typeof x.branch === 'string') : []; } catch { return []; } })();
 const GM_PROPOSAL_SELF = GM_PROPOSALS.find(x => x.id === NPC_ID || x.id === CREATURE_ID) || null;
 entity.siegeShots = [];   // my shots in flight (js/siege.js makeShot records) — snapshot siege_shots_json
+entity.incomingShots = []; // tower stones flying at me (js/siege.js lineShot, 2026-12-22) — snapshot incoming_json
+entity.incomingSeen = false;   // once true, incoming_json always rides (mergePeerState merges: an absent field would keep a stale list)
 entity.siegeTurn = -1;    // the turn my class was last used (ready again at the start of the next)
 entity.ram = null;        // Battering Ram: { q, r, n, at } — the wall hex I strike, n actions in a row up to action `at`
 const AGENDA = (NPC_DEF && !IS_FOLLOWER ? NPC_DEF.agenda : null) || (IS_MONSTER && !NPC_DEF ? GAMEMODELS?.monsters?.[CREATURE_ID]?.agenda : null) || null;
@@ -2233,6 +2235,19 @@ if (NATURAL) {
   // A destroyed copy goes to the archive (dropPermanent), so the card never circulates and npcCastChoice never sees it.
   console.log(`[${PEER_LABEL}] natural permanents: ${data.effects[NATURAL.id]?.name || NATURAL.id} ×${NATURAL.copies} (power ${NATURAL.power} each) stand from the start`);
 }
+// Siege engines hold Ranged Weapon (user 2026-12-22: "they are using always a Range weapon permanent on their permanent
+// holder active with power 6. each 10 round they should cast a range weapon 6 if it is not set up already"): a catapult /
+// ballista starts with it (fixed power 6 — Rule 24 can destroy it like any permanent) and puts it up again on every
+// SIEGE_RW_EVERY-th turn while it is down. With it, a Block met by its ammunition costs the engine nothing (ammoMeets).
+const SIEGE_RW = SIEGE && SIEGE.kind !== 'ram' && data.skills?.skill_ranged_weapon ? 'skill_ranged_weapon' : null;
+const SIEGE_RW_EVERY = 10, SIEGE_RW_POWER = 6;
+function siegeRangedWeapon(why) {
+  if (!SIEGE_RW || entity.permanents.has(SIEGE_RW)) return;
+  entity.permanents.add(SIEGE_RW); entity.permPower[SIEGE_RW] = SIEGE_RW_POWER;
+  if (!heldCards.some(c => c.skill_id === SIEGE_RW)) heldCards.push({ ...makeSkillCard(SIEGE_RW), is_permanent: true, natural: true });
+  console.log(`[${PEER_LABEL}] siege: Ranged Weapon up (power ${SIEGE_RW_POWER}) — ${why}`);
+}
+siegeRangedWeapon('built with it');
 // An effect card of the given effect (dealt at start; generated when a library trap is dealt with —
 // Space Bending / Alchemist traps put their card into the discard pile of whoever sprang them).
 function makeEffectCard(id) {
@@ -2932,7 +2947,8 @@ function currentStateSnapshot(slim = false) {
     ai_role: AI_ROLE,   // AI skirmish: 'builder' lets every resolver raise my Barricades (reveal `build`)
     ...(entity.kind === 'character' && !IS_COMPANION ? { follow_cmd: followCmd, ...(teamLed?.size ? { team_led_csv: [...teamLed].sort().join(',') } : {}), ruler_of: myRulerTitles(), watcher: hasWatcher() ? '1' : '', trade_mark_json: tradeMark ? JSON.stringify(tradeMark) : '' } : {}),   // Phase C: my followers' command; a player watches my screen (bot talks near me get phrased) — planning / cosmetic only, not hashed
     ...(entity.kind === 'character' && !IS_COMPANION && !NPC_DEF && !SHADOW_OF && myComicPortrait() ? { comic_portrait: myComicPortrait() } : {}),   // 2026-12-18: my comic portrait (roster / hero card); not hashed
-    ...(guildSnapJson() ? { guild_json: guildSnapJson() } : {}),   // 2026-12-20: my guild scores (heroes compare: the Master; not read by the resolver)
+    ...(guildSnapJson() ? { guild_json: guildSnapJson() } : {}),
+    ...(entity.kind === 'character' && !IS_COMPANION ? { qab: questsAbandonedN | 0, guild_rel_csv: guildRelCsv() } : {}),   // 2026-12-22: what another hero learns of me (heroRecordOf)   // 2026-12-20: my guild scores (heroes compare: the Master; not read by the resolver)
     ...(myMind ? { mind_n: String(myMind.ver) } : {}),   // 2026-12-07: my mind's version — heroes ask for it when it changed (evt_mind_request); not hashed
     ...(DIPLOMAT_TO ? { diplomat_to: DIPLOMAT_TO,...(DIPLOMAT_SPY ? { diplomat_spy: 1 } : {}) } : {}),
     ...(HOMEWARD_TO ? { homeward_to: HOMEWARD_TO } : {}),
@@ -2959,6 +2975,7 @@ function currentStateSnapshot(slim = false) {
     ...(() => { try { return ttSnapFields(); } catch { return {}; } })(),   // team dialogues (2026-12-07, team-talk.mjs; planning / UI only)
     ...(ambushOrders.size ? { ambush_csv: [...ambushOrders].map(([f, t]) => `${f}>${t}`).sort().join(',') } : {}),   // 2026-12-06 (planning only)
     ...(SIEGE ? { siege_class: SIEGE.class, siege_shots_json: JSON.stringify(entity.siegeShots), siege_turn: entity.siegeTurn, ram_json: JSON.stringify(entity.ram) } : {}),
+    ...(entity.incomingSeen ? { incoming_json: JSON.stringify(entity.incomingShots) } : {}),   // tower stones flying at me (2026-12-22)
     world_edits_json: JSON.stringify(entity.worldEdits || []),
     world_ledger_json: JSON.stringify(entity.worldLedger || []),
     awake_lend_json: JSON.stringify(entity.awakeLend || null),
@@ -5391,7 +5408,7 @@ function buildPlan(dry) {
   queuedBuild = null;
   // Siege engines (2026-11-25): the class use (a shot / a ram blow) rides on an Empty Posture, committed in the hash.
   const siege = SIEGE && queuedSiege && !skipping && !proxy && !phylactery && !effectCard && !trance && code === 'EP' && Number.isInteger(queuedSiege.q) && Number.isInteger(queuedSiege.r)
-    ? { q: queuedSiege.q, r: queuedSiege.r } : null;
+    ? { q: queuedSiege.q, r: queuedSiege.r, ...(typeof queuedSiege.target === 'string' ? { target: queuedSiege.target } : {}) } : null;
   queuedSiege = null;
   // A forced pass (user 2026-12-01): my own node found every option banned (chargeLegalize / the UI's Empty in a dead end)
   // → an Empty Move IN PLACE, declared (`pass: 1`, no target); the hand is never on the wire.
@@ -6794,7 +6811,7 @@ async function doResolution() {
   const isCounter = (r) => { const k = EFFECT_RULES[r.effect?.effect_id] || {}; return !!(k.shieldElem || k.disableElem || k.voidThisAction || k.zone); };
   // ---- class abilities, part 1 (user ruling 2026-10-30): what must be known before casts and damage ----
   // `r.classAbility = { id, target, attach, stat }` is the clicked class card; statics need no click.
-  const classAbilityOut = { used: [], heals: [], discards: [], peeks: [], traps: [], tokens: [], armor: [], illusion: [], revives: [], moves: [], stealth: [], rogueTrap: [], lures: [], builds: [], siegeShots: [], siegeRams: [], repairs: [], towerBuilds: [], towerHits: [] };   // siege*: the siege engines' class, repairs: the village mason (2026-11-25)
+  const classAbilityOut = { used: [], heals: [], discards: [], peeks: [], traps: [], tokens: [], armor: [], illusion: [], revives: [], moves: [], stealth: [], rogueTrap: [], lures: [], builds: [], siegeShots: [], siegeRams: [], repairs: [], towerBuilds: [], towerHits: [], towerStones: [], shotsMet: [] };   // siege*: the siege engines' class, repairs: the village mason (2026-11-25)
   const elementalistPending = [];       // { actor, value, stat } — counted as used once the damage cast lands
   const abilityOf = (r) => (r.classAbility && typeof r.classAbility.id === 'string' && classReady(r.actor, r.classAbility.id) && lifeOf(r.actor) > 0) ? r.classAbility : null;
   const abilityTile = (ab) => ab?.target?.kind === 'tile' ? ab.target.ref : null;
@@ -7749,10 +7766,11 @@ async function doResolution() {
       continue;
     }
     if (vme.siege_turn === hg.turn) { log(`[${PEER_LABEL}] siege ${who} (${sg.class}): already used this turn — ready again next turn`); continue; }
-    const shot = makeShot(sg, from, to, hg.action, `${me.slice(-6)}:${hg.action}`);
+    const aim = typeof r.siege.target === 'string' && view.has(r.siege.target) ? r.siege.target : null;
+    const shot = makeShot(sg, from, to, hg.action, `${me.slice(-6)}:${hg.action}`, aim);
     if (!shot) { log(`[${PEER_LABEL}] siege ${who} (${sg.class}): (${to.q},${to.r}) is ${hexD(from, to)} hexes off — out of its reach ${sg.min}..${sg.max}`); continue; }
     classAbilityOut.siegeShots.push({ by: me, shot });
-    log(`[${PEER_LABEL}] siege ${who} (${sg.class}): ${sg.kind === 'catapult' ? 'a stone' : 'a bolt'} flies at (${to.q},${to.r}), ${hexD(from, to)} hexes — it strikes on action ${shot.at + 1}${shotEnds(shot) > shot.at + 1 ? `..${shotEnds(shot)}` : ''}`);
+    log(`[${PEER_LABEL}] siege ${who} (${sg.class}): ${sg.kind === 'catapult' ? 'a stone' : 'a bolt'} flies at ${aim ? `${view.get(aim)?.name || aim.slice(0, 14)} ` : ''}(${to.q},${to.r}), ${hexD(from, to)} hexes, 1 hex an action — ${sg.kind === 'catapult' ? `it lands on action ${shotEnds(shot)}` : `on actions ${shot.at + 1}..${shotEnds(shot)}`}`);
   }
   for (const e of elementalistPending) {
     if (!effectOutcomes.some(x => x.actor === e.actor && !x.bonus && !x.channel && x.oc.status === 'done' && (x.oc.hits || []).length)) continue;
@@ -8075,6 +8093,33 @@ async function doResolution() {
     if (!t || !va || !Number.isInteger(va.tile_q) || hexD({ q: va.tile_q, r: va.tile_r }, t) !== 1 || !view.has(t.owner) || !enemyOf(t.owner, r.actor)) continue;
     hitPTower(r.actor, t, 'Attack');
   }
+  // Ammunition meets its target (user 2026-12-22: "if the ammo and the target unit are squeezed at one tile then the
+  // Attack is opposed to the target action. If the Target unit uses Block no damage is done to the tower, catapult or
+  // balista because they are using always a Range weapon permanent"): a stone / bolt flies 1 hex an action (js/siege.js);
+  // on the hex due this action it meets the unit it was shot at when that unit stands there after this action's moves —
+  // an Attack against that unit's action, the damage matrix edgeDmg('A', code) (a Move, Attack or Block takes nothing),
+  // then the Void / no-damage zone / invisibility, a defence token, defence cut as before. A Block costs the shooter
+  // nothing while it holds Ranged Weapon (a tower always counts as ranged); an engine whose Ranged Weapon fell takes the
+  // Block's 1. Met (any outcome) = spent: shotsMet tells its holder to drop it. A shot of an older build (no target) meets
+  // every enemy of its engine on the hex, opposed the same way.
+  const ammoMeets = (s, h, shooter, holder, why) => {
+    const there = (o) => { const t = postTile(o); return !!t && t.tile_q === h.q && t.tile_r === h.r; };
+    const tgts = (s.target ? [s.target] : [...view.keys()].filter(o => o !== shooter && enemyOf(shooter, o)).sort()).filter(o => view.has(o) && lifeOf(o) > 0 && there(o));
+    const out = [];
+    for (const o of tgts) {
+      const code = codeVs(o, shooter);
+      let d = edgeDmg('A', code);
+      if (d > 0 && untouchable(o, shooter === 'world' ? o : shooter, true)) d = 0;
+      if (d > 0 && absorbedByShieldToken(o)) d = 0; d = defenceCut(o, d);
+      if (d > 0) addDmg(o, shooter, d, 'effect', why);
+      const back = code === 'B' && shooter !== 'world' && lifeOf(shooter) > 0 && !hasPerm(shooter, 'skill_ranged_weapon');
+      if (back) addDmg(shooter, o, 1, 'action', 'Block');
+      if (!quiet) towerShotUI(h, h, d);
+      out.push(`${view.get(o)?.name || o.slice(0, 8)} plays ${code} — ${d ? `${d} dmg` : 'no harm'}${code === 'B' ? (back ? ', the Block hits back 1 (no Ranged Weapon)' : ', blocked — no harm to the shooter (Ranged Weapon)') : ''}`);
+    }
+    if (tgts.length) classAbilityOut.shotsMet.push({ holder, id: s.id });
+    return out;
+  };
   if (!bonusRound) for (const id of [...view.keys()].sort()) {
     const sv = view.get(id);
     if (!sv?.siege_shots_json) continue;
@@ -8085,13 +8130,19 @@ async function doResolution() {
       if (tw && tw.hp > 0 && sv.village_id !== tw.v.id) hitTower(id, tw, why.toLowerCase());
       const ptw = pTowers.length ? pTowerAt(h.q, h.r) : null;
       if (ptw && view.has(ptw.owner) && enemyOf(ptw.owner, id)) hitPTower(id, ptw, why.toLowerCase());
-      const hit = [...view.keys()].filter(o => o !== id && lifeOf(o) > 0 && enemyOf(id, o) && (() => { const t = postTile(o); return t && t.tile_q === h.q && t.tile_r === h.r; })()).sort();
-      for (const o of hit) {
-        let d = untouchable(o, id, true) ? 0 : 1;
-        if (d > 0 && absorbedByShieldToken(o)) d = 0; d = defenceCut(o, d);
-        if (d > 0) addDmg(o, id, d, 'effect', why);
-      }
-      log(`[${PEER_LABEL}] siege: ${sv.name || id.slice(0, 14)}'s ${why.toLowerCase()} ${s.kind === 'catapult' ? 'lands' : 'passes'} at (${h.q},${h.r}) — ${hit.length ? hit.map(o => view.get(o)?.name || o.slice(0, 8)).join(', ') + ' hit' : 'nobody there'}`);
+      const met = ammoMeets(s, h, id, id, why);
+      const last = shotEnds(s) === hg.action, tn = s.target ? view.get(s.target)?.name || s.target.slice(0, 14) : '';
+      if (met.length || last || s.kind === 'catapult') log(`[${PEER_LABEL}] siege: ${sv.name || id.slice(0, 14)}'s ${why.toLowerCase()} ${s.kind === 'catapult' ? 'lands' : last ? 'ends' : 'meets its target'} at (${h.q},${h.r}) — ${met.length ? met.join('; ') : tn ? `${tn} is not there (at (${postTile(s.target)?.tile_q},${postTile(s.target)?.tile_r}))` : 'nobody there'}`);
+    }
+  }
+  // Tower stones in flight (2026-12-22): each rides in its TARGET's snapshot (incoming_json), met the same way.
+  if (!bonusRound) for (const id of [...view.keys()].sort()) {
+    const sv = view.get(id);
+    if (!sv?.incoming_json) continue;
+    let shots = []; try { shots = JSON.parse(sv.incoming_json); } catch { shots = []; }
+    for (const s of Array.isArray(shots) ? shots : []) for (const h of shotStrikes({ ...s, target: id }, hg.action)) {
+      const met = ammoMeets({ ...s, target: id }, h, 'world', id, s.why || 'tower stone');
+      if (met.length || shotEnds(s) === hg.action) log(`[${PEER_LABEL}] tower: ${s.why || 'a tower stone'} ${met.length ? 'meets' : 'misses'} ${sv.name || id.slice(0, 14)} at (${h.q},${h.r}) — ${met.length ? met.join('; ') : `it stands at (${postTile(id)?.tile_q},${postTile(id)?.tile_r})`}`);
     }
   }
   // The towers shoot (R8): once a turn — at the turn's last action, like the natural Earthquake's tick — each standing
@@ -8137,11 +8188,11 @@ async function doResolution() {
         if (!ti || ti.hp - (towerHitsNow.get(`${tw.q},${tw.r}`) || 0) <= 0) continue;
         const tg = towerTarget(tw, cands);
         if (!tg) continue;
-        let d = untouchable(tg.id, tg.id) ? 0 : 1;
-        if (d > 0 && absorbedByShieldToken(tg.id)) d = 0; d = defenceCut(tg.id, d);
-        if (d > 0) addDmg(tg.id, 'world', d, 'effect', `${v.name} tower stone`);
-        if (!quiet) towerShotUI(tw, tg, d);
-        log(`[${PEER_LABEL}] tower: the ${v.name} tower at (${tw.q},${tw.r}) (${ti.hp}/${TOWER_HP} HP) shoots a stone at ${view.get(tg.id)?.name || tg.id.slice(0, 14)} (${hexD(tw, tg)} hexes) — ${d ? `${d} dmg` : 'no harm'}`);
+        // 2026-12-22: the stone flies 1 hex an action toward the hex the target stands on now (lineShot) and meets it
+        // where they share a hex (ammoMeets, the target's snapshot carries it: towerStones → incoming_json)
+        const shot = lineShot('stone', tw, tg, hg.action, `t${tw.q},${tw.r}:${hg.action}`, tg.id);
+        if (shot) classAbilityOut.towerStones.push({ to: tg.id, shot: { ...shot, why: `${v.name} tower stone` } });
+        log(`[${PEER_LABEL}] tower: the ${v.name} tower at (${tw.q},${tw.r}) (${ti.hp}/${TOWER_HP} HP) shoots a stone at ${view.get(tg.id)?.name || tg.id.slice(0, 14)} (${hexD(tw, tg)} hexes) — ${shot ? `1 hex an action, there on action ${shotEnds(shot)}` : 'it stands on the tower: no shot'}`);
       }
     }
   }
@@ -8154,11 +8205,9 @@ async function doResolution() {
       .filter(x => x.s && x.t && Number.isInteger(x.t.tile_q) && !x.s.out).map(x => ({ id: x.o, q: x.t.tile_q, r: x.t.tile_r, life: lifeOf(x.o) }));
     const tg = ptowerTarget(tw, cands);
     if (!tg) continue;
-    let d = untouchable(tg.id, tg.id) ? 0 : 1;
-    if (d > 0 && absorbedByShieldToken(tg.id)) d = 0; d = defenceCut(tg.id, d);
-    if (d > 0) addDmg(tg.id, 'world', d, 'effect', `${tw.owner_name || 'a hero'}'s tower stone`);
-    if (!quiet) towerShotUI(tw, tg, d);
-    log(`[${PEER_LABEL}] tower: ${tw.owner_name || tw.owner.slice(0, 14)}'s ${tw.label} at (${tw.q},${tw.r}) (${tw.hp}/${tw.hp_max} HP) shoots a stone at ${view.get(tg.id)?.name || tg.id.slice(0, 14)} (${hexD(tw, tg)} hexes) — ${d ? `${d} dmg` : 'no harm'}`);
+    const shot = lineShot('stone', tw, tg, hg.action, `p${tw.q},${tw.r}:${hg.action}`, tg.id);   // flies like a village tower's (2026-12-22)
+    if (shot) classAbilityOut.towerStones.push({ to: tg.id, shot: { ...shot, why: `${tw.owner_name || 'a hero'}'s tower stone` } });
+    log(`[${PEER_LABEL}] tower: ${tw.owner_name || tw.owner.slice(0, 14)}'s ${tw.label} at (${tw.q},${tw.r}) (${tw.hp}/${tw.hp_max} HP) shoots a stone at ${view.get(tg.id)?.name || tg.id.slice(0, 14)} (${hexD(tw, tg)} hexes) — ${shot ? `1 hex an action, there on action ${shotEnds(shot)}` : 'it stands on the tower: no shot'}`);
   }
   // Metaphysics squeeze (user 2026-12-06): the damage a squeezed target takes this action is done to every unit squeezed
   // with it as well — the bonds of the casters' squeezes_json (this turn) and of this action's casts (links kind squeeze).
@@ -8693,7 +8742,11 @@ async function doResolution() {
       broadcastUI(handMsg({ notice: `🧱 Your ram broke the wall of ${v?.team || 'a village'} — relationship ${now}%` }));
     }
   }
-  if (SIEGE) entity.siegeShots = entity.siegeShots.filter(s => shotEnds(s) > hg.action);
+  // Ammunition (2026-12-22): a tower stone flying at me rides in my snapshot; what met its target this action is spent.
+  for (const x of classAbilityOut.towerStones) if (x.to === PEER_ID_STRING) { entity.incomingShots.push(x.shot); entity.incomingSeen = true; }
+  const shotsMetNow = new Set(classAbilityOut.shotsMet.filter(x => x.holder === PEER_ID_STRING).map(x => x.id));
+  if (SIEGE) entity.siegeShots = entity.siegeShots.filter(s => shotEnds(s) > hg.action && !shotsMetNow.has(s.id));
+  if (entity.incomingShots.length) entity.incomingShots = entity.incomingShots.filter(s => shotEnds(s) > hg.action && !shotsMetNow.has(s.id)).slice(-12);
   // Village towers (R8): my hits on a tower (`vtwr:q,r#<action>:<me>` { v, d: 1 } — the first of a hero's on a tower
   // carries `first`: -5 % with its village, js/villages.js villageRep); the hit that takes its last HP lays it vacated
   // (`moved:q,r`, as a ram breaks it — the village builder mends it, a rebuilt tower starts at full HP; untouched, it
@@ -9591,6 +9644,7 @@ function reshuffleIfEmpty() {
 // resolver judged useless (`returnedCardIds`) stay in hand (Rule 8 pc override).
 async function endRound() {
   mark('endRound');
+  if (SIEGE_RW && hg.turn % SIEGE_RW_EVERY === 0) siegeRangedWeapon(`turn ${hg.turn}: it was down`);   // 2026-12-22, every 10th turn
   if (vanishAt >= 0 && hg.action >= vanishAt) vanishNow();   // the action I vanished in has resolved (vanish)
   // Autosave: an action has resolved — regardless of whether traps / tokens /
   // obstacles changed in this one, mark the state dirty so a quiet turn still
@@ -14320,7 +14374,7 @@ function heroTopics(u) {
 }
 function unitTalkMenu(u, extra = {}) {
   const name = heroNameOf(u.p);
-  const base = { kind: 'talk', npc: u.p.peer_id, name, who: u.kind, dist: Number.isFinite(u.dist) ? Math.round(u.dist) : null, range: TALK_RANGE };
+  const base = { kind: 'talk', npc: u.p.peer_id, name, who: u.kind, dist: Number.isFinite(u.dist) ? Math.round(u.dist) : null, range: TALK_RANGE, ...(u.kind === 'hero' && heroRecordOf(u.p) ? { record: heroRecordOf(u.p) } : {}) };
   if (u.kind === 'rival') {
     const why = u.dist > TALK_RANGE ? `come within ${TALK_RANGE} hexes to talk` : '', rel = rivalRelation(villageLedgerWithMine(), PEER_ID_STRING);
     return { ...base, title: `${u.p.rival_band || 'a rival band'} · your standing with the rival bands ${rel}%${rel < RIVAL.hostile ? ' (hostile)' : ''}`, rep: rel,
@@ -15116,7 +15170,9 @@ if (entity.kind === 'character' && !IS_COMPANION && !SHADOW_OF) {
 // → the name of the card handed over (a barter, `consume`), '' otherwise.
 // Quest log (user 2026-12-05): the quests a giver asked of me ("Bring me …"), at most QUEST_LOG_MAX — the top bar
 // guides me back to the giver's village. Handed in → gone. UI only (nothing the resolver reads); not saved.
-const QUEST_LOG_MAX = 4;
+// User 2026-12-22: "You cannot take more than 10 quests. Also they do not have a due date. There is an option to abandon
+// the quest" — 10 at most, no expiry; abandoning one costs −10 with its village (questAbandon).
+const QUEST_LOG_MAX = 10;
 // ---- epic quests (user 2026-12-06): my deeds this game — `slay` one of another village's people (I dealt the most
 // damage in the action it fell, my summons count as me), `clean` a whole Hive / Lair / Den (every guardian fallen, one
 // of them by me). Own node only (no ledger, the resolver reads none); a quest's need reads player.deeds.
@@ -15170,12 +15226,31 @@ function grantEpic(qid, v) {
   return `${chargeLabel(it)} — ${epicText(it, def)}`;
 }
 var questLog = [];   // [{ id, v: village id, giver: name }] — var: handMsg may run before this line (no TDZ)
+var questsAbandonedN = profileChar?.quests_abandoned | 0;   // my character's abandoned quests (profile + this game; snapshot qab)
 function questLogAdd(qid, c) {
   if (questLog.some(e => e.id === qid)) return 'logged';
   if (questLog.length >= QUEST_LOG_MAX) return 'full';
   questLog.push({ id: qid, v: c.v?.id || null, giver: String(c.p?.name || c.def?.name || '').slice(0, 60) });
   console.log(`[${PEER_LABEL}] quest log: + ${questOf(qid)?.name || qid} (${c.v?.team || 'no village'}) — ${questLog.length}/${QUEST_LOG_MAX}`);
   return 'added';
+}
+// Abandon a quest (user 2026-12-22: "Once you abandoned a quest you get -10 relation with that village and have a profile
+// rating counter of quest abandoned"): out of my log, a `vqab:<quest>#<action>` edit { v, d: −10 } (js/villages.js
+// villageRep; kept in the profile's standing like every v* edit) and my character's quests_abandoned + 1 (profile.mjs
+// countQuestAbandoned — not in a test game: those keep nothing). The giver may ask it again.
+const QUEST_ABANDON_REL = -10;
+function questAbandon(qid) {
+  const e = questLog.find(x => x.id === qid);
+  if (!e) return null;
+  questLog = questLog.filter(x => x !== e);
+  const q = questOf(qid), v = e.v ? villageById(MAP_SEED, e.v) : null;
+  if (v) { entity.worldEdits.push({ id: `vqab:${qid}#${hg.action}`, v: v.id, d: QUEST_ABANDON_REL, turn: hg.turn, at: hg.action }); _autosave?.markDirty(); }
+  let n = null;
+  if (PROFILE_KEEPS) { try { n = countQuestAbandoned(PROFILE_FILE, PROFILE_CHAR_ID); } catch (err) { console.warn(`[${PEER_LABEL}] quest abandon: profile — ${err.message}`); } }
+  questsAbandonedN = n ?? questsAbandonedN + 1;
+  const now = v ? villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedgerWithMine(), MY_RACE) : null;
+  console.log(`[${PEER_LABEL}] quest log: − ${q?.name || qid} (abandoned)${v ? ` — ${v.team || v.id} ${QUEST_ABANDON_REL}%, relationship → ${now}%` : ''}${n != null ? ` · quests abandoned: ${n}` : ''} — ${questLog.length}/${QUEST_LOG_MAX}`);
+  return `✖ You abandoned ${q?.name || 'the quest'}${v ? ` — ${v.team || 'the village'} thinks less of you (${QUEST_ABANDON_REL}%, now ${now}%)` : ''}${n != null ? ` · quests abandoned: ${n}` : ''}`;
 }
 // Vision (user 2026-12-06): with no enemy in reach my Vision shows where an effect card lies — a dungeon / building trap
 // 20–30 hexes away (∀: one holding an effect I have in hand, 20–50), sha-picked from my id and the clock. A 🔮 pill in the
@@ -15694,10 +15769,29 @@ function guildMyScores() {
   return guildScores(Object.values(all));
 }
 // +2 % with that NPC type per contribution (user 2026-12-19) — in my talks with any villager of that guild
+function guildRelOf(g) {
+  const n = guildDoneHere().filter(x => x.g === g).length + agendaEditsMine('vag:').filter(e => e.g === g && !guildState.done[`${DIM_NAME}:${e.id}`]).length;
+  return Math.max(-GUILD_REL_MAX, Math.min(GUILD_REL_MAX, GUILD_REL_STEP * n) - AGENDA_BROKEN_REL * guildBrokenN(g));
+}
 function guildRelBonus(def) {
   if (!guildState || !agendaOn() || !def) return 0;
-  const g = agendaGuildOf(def), n = guildDoneHere().filter(x => x.g === g).length + agendaEditsMine('vag:').filter(e => e.g === g && !guildState.done[`${DIM_NAME}:${e.id}`]).length;
-  return Math.max(-GUILD_REL_MAX, Math.min(GUILD_REL_MAX, GUILD_REL_STEP * n) - AGENDA_BROKEN_REL * guildBrokenN(g));
+  return guildRelOf(agendaGuildOf(def));
+}
+// What another hero learns of my guilds when we meet (user 2026-12-22: "his state in the Guilds if it is over 30% as a
+// threshold"): `g:pct` of every guild I stand over 30 % with (snapshot guild_rel_csv; 5 s memo — the snapshot asks often)
+let guildRelMemo = { at: 0, csv: '' };
+function guildRelCsv() {
+  if (!guildState || !agendaOn()) return '';   // (var: the snapshot may ask before this line ran)
+  if (Date.now() - guildRelMemo.at < 5000) return guildRelMemo.csv;
+  const csv = Object.keys(guildMyScores()).sort().map(g => [g, guildRelOf(g)]).filter(([, p]) => p > 30).map(([g, p]) => `${g}:${p}`).join(',');
+  guildRelMemo = { at: Date.now(), csv };
+  return csv;
+}
+// …and what I learn of another hero (its snapshot's qab / guild_rel_csv; both absent = an older build: nothing known)
+function heroRecordOf(p) {
+  if (!p || (p.qab === undefined && p.guild_rel_csv === undefined)) return null;
+  const guilds = String(p.guild_rel_csv || '').split(',').filter(Boolean).map(x => { const i = x.lastIndexOf(':'); return { name: guildName(x.slice(0, i)), pct: Number(x.slice(i + 1)) || 0 }; });
+  return { qab: Number(p.qab) | 0, guilds };
 }
 function guildSnapJson() {
   if (!guildState || !agendaOn()) return '';   // (var: the snapshot may ask before this line ran)
@@ -17426,6 +17520,7 @@ wss.on('connection', (ws) => {
       if (m.kind === 'bot_driver') { ws.isBot = true; publishPublicState().catch(() => {}); }
       if (m.kind === 'parley_reply' && typeof m.id === 'string') parleyResolve(m.id, m.yes === true, 'player');   // Phase C popup answer
       if (m.kind === 'talk' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(typeof m.topic === 'string' ? talkTo(m.npc, m.topic, { bot: m.bot === true }) : talkMenuMsg(m.npc, m.bot === true ? {} : comicExtra(m.npc)))); } catch (e) { console.warn(`[${PEER_LABEL}] talk: ${e.message}`); } }
+      if (m.kind === 'quest_abandon' && typeof m.id === 'string') { const t = questAbandon(m.id); if (t) broadcastUI(handMsg({ notice: t })); }
       if (m.kind === 'stash_move' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(stashMove(m.npc, m.op === 'withdraw' ? 'withdraw' : 'deposit', m))); } catch (e) { console.warn(`[${PEER_LABEL}] dragon stash: ${e.message}`); } }
       if (m.kind === 'dim_out' && m.now === true) dimOutNow();
       else if (m.kind === 'dim_out') {

@@ -1866,24 +1866,13 @@ html.mobile #log-popup .lp-list { grid-template-columns: repeat(auto-fill, minma
 #object-card .oc-desc .d-bad { color: #ff8a8a; font-weight: 600; }
 #object-card .oc-desc .d-good { color: #7dffb0; font-weight: 600; }
 
-/* the compass table of the Quests / Agenda / Guide popup (main.js compassGrid, user 2026-12-21): north up, east right,
-   me in the middle, the farthest on the edges; 📌 tracked boxes; the read-only Dragon stash under the archive */
-#log-popup .lp-list.compass { display: block; overflow: auto; }
-#log-popup .lp-grid { display: grid; gap: 6px; min-width: min-content; }
-#log-popup .lb-blank { min-height: 40px; border-radius: 6px; background: repeating-linear-gradient(45deg, #0c1018, #0c1018 6px, #0e131c 6px, #0e131c 12px); opacity: .5; }
-#log-popup .lb-me { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 60px; border-radius: 50%;
-  border: 1px dashed #ffe66e88; color: #ffe66e; font-size: 11px; }
-#log-popup .lb-me small { color: #8aa0bf; font-size: 9px; }
-#log-popup .lb-me .lb-n { color: #6a7a92; font-size: 9px; }
+/* the Quests / Agenda / Map popup boxes (2026-12-21; a map since 2026-12-22, its CSS further down) and the read-only
+   Dragon stash under the archive */
 #log-popup .lb { position: relative; }
-#log-popup .lb-track { position: absolute; top: 3px; right: 3px; padding: 0 3px; border: 0; background: transparent; cursor: pointer; font-size: 13px; opacity: .45; line-height: 1.2; }
-#log-popup .lb-track:hover, #log-popup .lb.tracked .lb-track { opacity: 1; }
-#log-popup .lb .lb-name { padding-right: 18px; }
 #log-popup .lb.tracked { box-shadow: 0 0 0 1px #ffe66e, 0 0 8px #ffe66e44; }
 #log-popup .lb-stash { color: #ffcf8a; border-color: #6a4a1f; }
 #log-popup .lp-rest-head { margin: 12px 0 6px; color: #8aa0bf; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
 #log-popup .lp-rest { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; }
-html.mobile #log-popup { --lb-w: 124px; }
 html.mobile #log-popup .lb { font-size: 10px; padding: 6px 7px; }
 html.mobile #log-popup .lb-name { font-size: 11px; }
 #guide-pills .pill.tracked { box-shadow: 0 0 0 1px #ffe66e88; }
@@ -1904,3 +1893,115 @@ html.mobile #log-popup .lb-name { font-size: 11px; }
 #archive-popup #ap-stash .as-card.missing { border-color: #e3a04a; box-shadow: 0 0 6px #e3a04a44; }
 #archive-popup #ap-stash .as-card.missing small { color: #ffcf8a; }
 #archive-popup #ap-stash .as-card.full small { color: #6a7a92; }
+
+/* 2026-12-22 (user: "Style the boxes of the Archives (like an open book) the Map like a Map pergament, the Quests like a
+   scroll with a feather, the Agenda like a handshake" — inside the same corner, no bigger than before) */
+#archive-pile .pile.archive {
+  background: linear-gradient(90deg, #d9c597 0%, #efe3c2 10%, #e8d9b2 44%, #9c8556 49%, #6e5a36 50%, #9c8556 51%, #e8d9b2 56%, #efe3c2 90%, #d9c597 100%);
+  border: 1px solid #5b4524; border-radius: 3px 3px 9px 9px / 3px 3px 5px 5px; color: #3b2a14;
+  box-shadow: 0 2px 0 -1px #cdb98c, 0 3px 0 -1px #5b4524, 0 5px 0 -2px #bda877, 0 6px 0 -2px #5b4524, 0 6px 8px -4px #000c;
+}
+#archive-pile .pile.archive::before { content: ''; position: absolute; inset: 7px 6px 9px; pointer-events: none;
+  background: repeating-linear-gradient(180deg, transparent 0 5px, #8a734a33 5px 6px);
+  -webkit-mask: linear-gradient(90deg, #000 0 43%, transparent 43% 57%, #000 57%); mask: linear-gradient(90deg, #000 0 43%, transparent 43% 57%, #000 57%); }
+#archive-pile .pile.archive .pile-count { position: relative; color: #3b2a14; text-shadow: 0 0 4px #f3e9cc; }
+#archive-pile .pile.archive .pile-label { position: relative; color: #6b5432; }
+#archive-pile .pile.archive.empty .pile-count { color: #9c8a66; }
+#archive-pile .pile.archive.armed { background: #ffe66e; }
+.pile.mini.guide { border: 1px solid #7a5f32; border-radius: 2px 5px 3px 6px; color: #3e2c12;
+  background: radial-gradient(ellipse at 30% 40%, #f1e2b4 0%, #e3cd96 55%, #c3a467 85%, #9d7d44 100%);
+  box-shadow: inset 0 0 4px #7a5f3288, 0 1px 3px #000a; }
+.pile.mini.guide::before { content: '\1F5FA'; font-size: 10px; filter: sepia(.6); }
+.pile.mini.guide .pile-count, .pile.mini.guide .pile-label { color: #3e2c12; }
+.pile.mini.guide.empty .pile-count { color: #9d7d44; }
+.pile.mini.quests { border: 0; border-radius: 3px; color: #3b2a14;
+  background: radial-gradient(ellipse 5px 50% at 3px 50%, #a07c45 0 60%, #6e5129 100%) left / 7px 100% no-repeat,
+    radial-gradient(ellipse 5px 50% at 4px 50%, #a07c45 0 60%, #6e5129 100%) right / 7px 100% no-repeat,
+    linear-gradient(180deg, #e9d8aa 0%, #f4e8c8 45%, #dcc48e 100%) center / calc(100% - 12px) 86% no-repeat;
+  box-shadow: none; filter: drop-shadow(0 1px 2px #000b); }
+.pile.mini.quests::after { content: '\2712'; position: absolute; right: 4px; top: -5px; font-size: 13px; color: #2a1d0c; transform: rotate(-20deg); text-shadow: 0 0 2px #f4e8c8; }
+.pile.mini.quests .pile-count, .pile.mini.quests .pile-label { color: #3b2a14; }
+.pile.mini.quests.empty .pile-count { color: #a68d5c; }
+.pile.mini.agenda { border: 1px solid #3f6a4e; border-radius: 7px; color: #e8f2e2; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 30%, #4a7a55 0%, #2b4c35 70%, #1d3424 100%); box-shadow: inset 0 0 0 2px #1d342466, 0 1px 3px #000a; }
+.pile.mini.agenda::before { content: '\1F91D'; position: absolute; font-size: 24px; opacity: .3; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.pile.mini.agenda .pile-count, .pile.mini.agenda .pile-label { position: relative; color: #f1f7ea; text-shadow: 0 1px 2px #0008; }
+.pile.mini.agenda.empty .pile-count { color: #8fb39a; }
+.pile.mini.agenda.urgent { border-color: #e05d5d; box-shadow: 0 0 6px #e05d5d88; }
+html.mobile .pile.mini.quests, html.mobile .pile.mini.guide, html.mobile .pile.mini.agenda { text-shadow: none; opacity: .92; }
+html.mobile .pile.mini.guide::before { content: '\1F5FA'; }
+
+/* the popups as maps: parchment (Map), a scroll (Quests), a handshake's green (Agenda) */
+#log-popup .lp-list { display: flex; flex-direction: column; align-items: center; gap: 10px; touch-action: pan-y; }
+#log-popup .lp-card.lp-guide { background: #2a2116; border-color: #7a5f32; }
+#log-popup .lp-card.lp-quests { background: #251d12; border-color: #8a6a3a; }
+#log-popup .lp-card.lp-agenda { background: #14231a; border-color: #3f6a4e; }
+#log-popup .lp-card.lp-guide header, #log-popup .lp-card.lp-quests header { color: #f1e2b4; border-color: #4a3a22; }
+#log-popup .lp-map { position: relative; flex: none; border-radius: 6px; overflow: hidden; color: #3b2a14; }
+#log-popup .lp-map.guide { background: radial-gradient(ellipse at 50% 50%, #f3e6bd 0%, #e6d19b 55%, #c9a96a 85%, #9d7d44 100%);
+  box-shadow: inset 0 0 18px #6b4f2299, inset 0 0 2px #3b2a14, 0 6px 16px -6px #000; }
+#log-popup .lp-map.quests { background: linear-gradient(180deg, #8a6a3a 0, #c9ab72 6px, #f2e4bd 14px, #efe0b4 50%, #f2e4bd calc(100% - 14px), #c9ab72 calc(100% - 6px), #8a6a3a 100%);
+  box-shadow: inset 0 0 10px #6b4f2266, 0 6px 16px -6px #000; }
+#log-popup .lp-map.agenda { background: radial-gradient(ellipse at 50% 50%, #e7efd9 0%, #cddcb9 60%, #9fb88d 100%); color: #1d3424;
+  box-shadow: inset 0 0 16px #2b4c3588, 0 6px 16px -6px #000; }
+#log-popup .lp-map.agenda::after { content: '\1F91D'; position: absolute; right: 10px; bottom: 6px; font-size: 40px; opacity: .14; pointer-events: none; }
+#log-popup .lp-map.quests::after { content: '\2712'; position: absolute; right: 12px; bottom: 12px; font-size: 34px; opacity: .2; transform: rotate(-20deg); pointer-events: none; }
+#log-popup .lp-route { position: absolute; inset: 0; pointer-events: none; }
+#log-popup .lp-route .ring { fill: none; stroke: #6b4f2233; stroke-width: 1; stroke-dasharray: 2 5; }
+#log-popup .lp-map.agenda .lp-route .ring { stroke: #2b4c3533; }
+#log-popup .lp-route polyline { fill: none; stroke: #a3281c; stroke-width: 2.2; stroke-dasharray: 7 5; stroke-linejoin: round; opacity: .8; }
+#log-popup .lp-cardinal { position: absolute; font: 700 11px/1 Georgia, "Times New Roman", serif; color: #6b4f22aa; pointer-events: none; }
+#log-popup .lp-cardinal.n { top: 4px; left: 50%; transform: translateX(-50%); }
+#log-popup .lp-cardinal.s { bottom: 4px; left: 50%; transform: translateX(-50%); }
+#log-popup .lp-cardinal.w { left: 6px; top: 50%; transform: translateY(-50%); }
+#log-popup .lp-cardinal.e { right: 6px; top: 50%; transform: translateY(-50%); }
+#log-popup .lp-me { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; font-size: 20px; line-height: 1; color: #a3281c; text-shadow: 0 0 4px #fff8; pointer-events: none; }
+#log-popup .lp-me small { font: 600 9px/1.2 Georgia, serif; color: #6b4f22; }
+#log-popup .mk { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 3px; padding: 2px 6px 2px 3px; border-radius: 12px;
+  cursor: pointer; white-space: nowrap; font-family: Georgia, "Times New Roman", serif; background: #fff6dc99; border: 1px solid #6b4f2255; box-shadow: 0 1px 2px #3b2a1444; }
+#log-popup .mk:hover, #log-popup .mk.sel { background: #fff6dc; border-color: #3b2a14; z-index: 3; }
+#log-popup .mk.sel { box-shadow: 0 0 0 2px #a3281c88; }
+#log-popup .mk-ic { line-height: 1; }
+#log-popup .mk-tx { display: flex; flex-direction: column; line-height: 1.05; }
+#log-popup .mk-lb { font-weight: 700; color: #2e2110; }
+#log-popup .mk-d { font-size: 9px; color: #6b5432; font-family: ui-monospace, Menlo, Consolas, monospace; }
+#log-popup .mk.near { z-index: 2; background: #fff6dccc; border-color: #6b4f22; box-shadow: 0 0 0 2px #fff4, 0 2px 4px #3b2a1466; }
+#log-popup .mk.near .mk-ic { font-size: 20px; }
+#log-popup .mk.near .mk-lb { font-size: 12px; }
+#log-popup .mk.mid .mk-ic { font-size: 15px; }
+#log-popup .mk.mid .mk-lb { font-size: 10.5px; }
+#log-popup .mk.far { opacity: .78; background: #fff6dc66; }
+#log-popup .mk.far .mk-ic { font-size: 12px; }
+#log-popup .mk.far .mk-lb { font-size: 9px; font-weight: 600; }
+#log-popup .mk.lair .mk-lb, #log-popup .mk.den .mk-lb { color: #7a1f14; }
+#log-popup .mk.hive .mk-lb { color: #7a4a08; }
+#log-popup .mk.outpost .mk-lb { color: #5a3e1c; }
+#log-popup .mk.known .mk-lb::after { content: " \2713"; color: #3f6a2e; }
+#log-popup .mk.ready { border-color: #3f8a3a; }
+#log-popup .mk.ready .mk-lb { color: #1e5a1a; }
+#log-popup .mk.vision { border-style: dashed; }
+#log-popup .mk.urgent { border-color: #c0392b; box-shadow: 0 0 6px #e05d5daa; }
+#log-popup .mk.soon .mk-d { color: #9a5a08; }
+#log-popup .lp-map.agenda .mk { background: #f4faeccc; border-color: #2b4c3566; }
+#log-popup .lp-map.agenda .mk-lb { color: #1d3424; }
+#log-popup .pin-no { display: inline-flex; align-items: center; justify-content: center; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #a3281c; color: #fff; font: 700 10px/1 ui-monospace, Menlo, Consolas, monospace; box-shadow: 0 0 0 1px #fff8; }
+#log-popup .mk .pin-no { position: absolute; top: -7px; right: -6px; }
+#log-popup .mk.tracked { border-color: #a3281c; }
+#log-popup .lp-detail { width: min(100%, 520px); position: relative; }
+#log-popup .lp-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+#log-popup .lp-acts button { border: 1px solid #2f3f55; background: #162030; color: #e8ecf1; border-radius: 4px; padding: 3px 9px; cursor: pointer; font-size: 11px; min-height: 26px; }
+#log-popup .lp-acts .lb-abandon { position: static; opacity: 1; color: #f0b0a8; border-color: #6a2222; }
+#log-popup .lp-acts .lb-abandon.arm { background: #6a2222; color: #fff; }
+#log-popup .lp-rest { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+#log-popup .mk-chip { border: 1px solid #2f3f55; background: #162030; color: #e8ecf1; border-radius: 12px; padding: 2px 9px; cursor: pointer; font-size: 11px; }
+#log-popup .mk-chip.sel { border-color: #ffe66e; }
+html.mobile #log-popup .mk { padding: 1px 4px 1px 2px; }
+html.mobile #log-popup .mk.near .mk-ic { font-size: 16px; }
+html.mobile #log-popup .mk.near .mk-lb { font-size: 10px; }
+html.mobile #log-popup .mk.mid .mk-ic { font-size: 12px; }
+html.mobile #log-popup .mk.mid .mk-lb { font-size: 9px; }
+html.mobile #log-popup .mk.far .mk-ic { font-size: 10px; }
+html.mobile #log-popup .mk.far .mk-lb { font-size: 8px; }
+#log-popup .mk.compact { padding: 2px; }
+#log-popup .mk.compact .mk-tx { display: none; }

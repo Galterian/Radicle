@@ -308,6 +308,13 @@ function startAgent(peerId, port, attempt = 0) {
         if (vil) { a.gateWith = vil.peer_id; a.parleyAt = a.rounds; send({ kind: 'talk', npc: vil.peer_id }); }
       }
     }
+    // Quest abandon (2026-12-22): SWARM_QUEST_ABANDON_P (default 0) — every 10 rounds or more a bot may drop the first
+    // quest of its log (not a promise, not a Vision): −10 with that village, the profile counter.
+    const qlog = (a.questLog || []).filter(x => !x.kind);
+    if (qlog.length && a.rounds - (a.abandonAt ?? -99) >= 10 && Math.random() < Number(process.env.SWARM_QUEST_ABANDON_P ?? 0)) {
+      a.abandonAt = a.rounds; a.abandons = (a.abandons || 0) + 1;
+      send({ kind: 'quest_abandon', id: qlog[0].id }); console.log(`[swarm] ${peerId.slice(0, 14)} abandons quest ${qlog[0].id}`);
+    }
     // SWARM_VISIT_NPC=<npc id> (tools/gm-gen-test.mjs, the GameModels editor's test): walk to that villager and ask
     // each of its questions once (one per planning phase, within the talk range; never "hire" or a build order).
     const visit = VISIT_NPC ? [...a.peers.values()].find(p => p.npc_id === VISIT_NPC && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)) : null;
@@ -321,6 +328,12 @@ function startAgent(peerId, port, attempt = 0) {
     {
       const vil = a.rounds - (a.agendaAt ?? -99) >= 8 ? [...a.peers.values()].find(p => p.npc_id && p.village_id && !p.owner_peer_id && !/siege/.test(p.npc_id) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3) : null;
       if (vil && Math.random() < Number(process.env.SWARM_AGENDA_P ?? 0.3)) { a.agendaAt = a.rounds; a.agendaNpc = vil.peer_id; a.agendaStep = 0; send({ kind: 'talk', npc: vil.peer_id, topic: 'agenda' }); }
+    }
+    // Quests for the abandon test (2026-12-22, SWARM_QUEST_ABANDON_P > 0): a villager within 3, every 6 rounds — open
+    // its talk; the talk handler asks the first quest it offers (→ my quest log)
+    if (Number(process.env.SWARM_QUEST_ABANDON_P ?? 0) > 0 && a.rounds - (a.questAskAt ?? -99) >= 6) {
+      const qv = [...a.peers.values()].filter(p => p.npc_id && p.village_id && !p.owner_peer_id && !/siege/.test(p.npc_id) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3).sort((x, y) => (x.peer_id < y.peer_id ? -1 : 1))[Math.floor(Math.random() * 4)];
+      if (qv) { a.questAskAt = a.rounds; a.questNpc = qv.peer_id; send({ kind: 'talk', npc: qv.peer_id }); }
     }
     // Phase E (2026-11-29): a Smith within 2 — now and then ask for its charges (SWARM_CHARGES_P), at most every 10 rounds
     {
@@ -651,7 +664,13 @@ function startAgent(peerId, port, attempt = 0) {
     const m = JSON.parse(e.data);
     if (m.kind === 'hello') { a.me = m.peer_id; a.hand = m.hand || []; if (m.map) { a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); } for (const p of m.peers || []) a.peers.set(p.peer_id, p); log(`  ${peerId} hello: map ${a.map.size()} hexes / ${a.map.blockCount()} blocks`); }
     if (m.kind === 'map') { if (m.map.seed !== a.map.seed) a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); }
+    if (m.kind === 'hand' && Array.isArray(m.quest_log)) a.questLog = m.quest_log;   // quest abandon (2026-12-22)
     if (m.kind === 'hand') { if (m.perm_cast !== undefined) a.permCast = m.perm_cast || null; if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.banned && typeof m.banned === 'object') a.banned = m.banned; a.risky = m.risky && typeof m.risky === 'object' ? m.risky : null; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
+    if (m.kind === 'talk' && m.npc && m.npc === a.questNpc) {   // the abandon test: take the first quest offered
+      a.questNpc = null;
+      const qt = (m.topics || []).find(t => !t.disabled && /^quest:/.test(t.id || ''));
+      if (qt) { a.questsAsked = (a.questsAsked || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: qt.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} asks quest ${qt.id}`); }
+    }
     if (m.kind === 'talk' && m.who === 'hero' && m.npc === a.parleyWith) {   // Phase C: one parley topic, then done
       // the first menu comes before their node told us its archive (p_trade "asking…"): ask again, up to 3 times
       const waiting = (m.topics || []).some(t => t.id === 'p_trade' && /^asking/.test(t.disabled || ''));

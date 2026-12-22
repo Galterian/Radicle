@@ -1819,12 +1819,15 @@ function descHtml(text) {
 // of boxes — the quests I took (who gives it and the guild, how far), my promises (who, the guild, how far, when they
 // expire), and the guide: villages, outposts and Lairs / Dens / Hives around me with what is known of them.
 // The boxes lie like a map (user 2026-12-21): north up, south down, west left, east right, me in the middle, the
-// farthest on the table's edges (compassGrid). 📌 tracks a box: the tracked ones of each kind are the labels on top
-// (the guide pills); a kind with nothing tracked shows its closest one there. Tapping a box walks there.
+// farthest on the table's edges. 2026-12-22: Guide → "Map"; all three draw as a map (mapLayout: marks by direction and
+// distance, styled by how near they are), a mark's box opens under it; 📌 pins are numbered — a route (pinOrder), the
+// labels on top (the guide pills) follow it; a kind with nothing pinned shows its closest one there.
 const LOG_GUIDE_VILLAGES = 150, LOG_GUIDE_DENS = 60;
 let logPopupKind = null, logPopupSig = '', guideMemo = { at: 0, key: '', list: [] };
 const meHere = () => { const me = state.entities.find(p => p.peer_id === state.myPeerId); return me && Number.isInteger(me.tile_q) ? { q: me.tile_q, r: me.tile_r } : null; };
 const whereWords = (here, t) => { if (!here || !t || !Number.isInteger(t.q)) return ''; const d = Math.round(hexDistanceQR(here, t)); return d <= 2 ? 'here' : `${d} hexes ${compass(here, t)}`; };
+// the same, short, for a map mark: "38 NE"
+const whereShort = (here, t) => { if (!here || !t || !Number.isInteger(t.q)) return ''; const d = Math.round(hexDistanceQR(here, t)); return d <= 2 ? 'here' : `${d} ${compass(here, t).split('-').map(w => w[0].toUpperCase()).join('')}`; };
 const logQuests = () => (state.questLog || []).filter(x => x.kind !== 'agenda');
 const logAgendas = () => (state.questLog || []).filter(x => x.kind === 'agenda');
 // tracked boxes, per map seed (localStorage): 'q:<quest log id>' (quests, promises, Vision) · 'g:<place id>' (guide)
@@ -1839,7 +1842,7 @@ function toggleTracked(key) {
   const s = trackedSet();
   if (s.has(key)) s.delete(key); else s.add(key);
   try { localStorage.setItem(trackKey(), JSON.stringify([...s].slice(-60))); } catch {}
-  guideSig = ''; logPopupSig = '';
+  guideSig = ''; logPopupSig = ''; pinMemo.at = 0;
   updateGuidePills();
   renderLogPopup();
 }
@@ -1874,7 +1877,8 @@ function logEntries(kind) {
     const to = at && { ...at, team: x.goal || x.where || x.team || x.name, race_name: vision ? 'Vision' : x.race || '' };
     const pillText = vision ? `🔮 Vision: ${x.name}${here && at ? ` — ${whereWords(here, at)}` : ''}`
       : `📜 ${x.team ? `${short(x.team)}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}${here && at ? ` — ${x.goal && !x.ready ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}`;
-    return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `quest${x.ready ? ' ready' : ''}${vision ? ' vision' : ''}`,
+    return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `quest${x.ready ? ' ready' : ''}${vision ? ' vision' : ''}`, abandon: vision ? null : x.id,
+      mk: { icon: vision ? '🔮' : x.ready ? '✅' : '📜', label: short(x.goal && !x.ready ? x.goal : x.team || x.name), d: whereShort(here, at), title: `${x.name}${x.giver ? ` — ${x.giver}` : ''}` },
       pill: { cls: `quest${x.ready ? ' ready' : ''}`, text: pillText, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${x.guild ? ` (${x.guild})` : ''}${at ? ' — click: walk there' : ''}` },
       html: `<div class="lb-name">${vision ? '🔮' : x.ready ? '✅' : '📜'} ${escHtml(x.name)}</div>
         <div class="lb-need">${vision ? `lies in the ${escHtml(x.where || 'building')}` : x.ready ? `bring it: ${escHtml(x.need)} — you carry it` : escHtml(x.need)}</div>
@@ -1885,6 +1889,7 @@ function logEntries(kind) {
     const at = placeOf(x), left = Number.isInteger(x.until) ? x.until - turn : null, home = Number.isInteger(x.vq) ? { q: x.vq, r: x.vr } : null;
     const to = at && { ...at, team: x.goal || x.team || x.name, race_name: x.race || '' };
     return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `agenda${left != null && left <= 30 ? ' urgent' : left != null && left <= 100 ? ' soon' : ''}`,
+      mk: { icon: '🤝', label: String(x.giver || short(x.team) || x.name).split(',')[0], d: `${whereShort(here, at)}${left != null && left <= 100 ? ` · ⏳${Math.max(0, left)}` : ''}`, title: `${x.name} — ${x.giver || 'a villager'}` },
       pill: { cls: 'quest', text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${short(x.team)})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}${left != null && left <= 30 ? ` · ⏳ ${Math.max(0, left)}` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${left != null ? ` — ${Math.max(0, left)} rounds left` : ''}${at ? ' — click: walk there' : ''}` },
       html: `<div class="lb-name">🤝 ${escHtml(x.name)}</div>
         <div class="lb-need">${escHtml(x.need)}</div>
@@ -1906,36 +1911,63 @@ function logEntries(kind) {
       info = `<div class="lb-who">${st?.broken ? `<span class="d-bad">broken</span>${Number.isInteger(st.broken.turn) ? ` on turn ${st.broken.turn}` : ''} — nothing lairs there now` : st?.cleared ? '<span class="d-good">guardians fallen</span> — stand on it with a raid to break it' : gn ? `${gn - fallen}/${gn} guardian${gn === 1 ? '' : 's'} stand` : 'guarded'}</div>`;
     }
     const at = { q: x.q, r: x.r };
-    return { key: `g:${x.id}`, at, dist: x.dist, cls: `guide ${x.kind}`, to: { ...at, team: x.name, race_name: x.race || x.kind, ...(x.v ? { wall: x.v.wall } : {}) },
+    return { key: `g:${x.id}`, at, dist: x.dist, cls: `guide ${x.kind}${x.v && visitedVillages().has(x.id) ? ' known' : ''}`, to: { ...at, team: x.name, race_name: x.race || x.kind, ...(x.v ? { wall: x.v.wall } : {}) },
+      mk: { icon: icon[x.kind] || '📍', label: short(x.name), d: whereShort(here, at), title: `${x.name}${x.race ? ` (${x.race})` : ''}` },
       pill: { cls: x.v ? 'village far' : 'quest', text: `${icon[x.kind] || '📍'} ${short(x.name)}${x.race ? ` (${x.race})` : ''} — ${whereWords(here, at)}`, title: `${x.name} — click: walk there` },
       html: `<div class="lb-name">${icon[x.kind] || '📍'} ${escHtml(x.name)}</div><div class="lb-kind">${x.kind}</div>${info}<div class="lb-meta"><span class="lb-dist">🧭 ${escHtml(whereWords(here, at))}</span></div>` };
   });
 }
-// The boxes as a compass table: a (2R+1)² grid, me in the middle; each box's ring = its distance rank (the farthest on
-// the edges), its cell the one on that ring in its direction (east +x, south +y — js/villages.js compass), the nearest
-// free cell when taken (the farthest place first). → { size, cells: Map 'col,row' → entry, rest: entries without a place }
-function compassGrid(entries, here) {
+// The boxes as a map (user 2026-12-22: "make the close known villages, outposts, dens/lair/hives to be marked in a
+// stylish way depending on the distance to be put on a proper place on that map. Style the quests and agendas the same
+// way"): me in the middle, each place a marker in its direction (east right, north up — the screen map's squash) at a
+// radius from its distance (half its distance rank, half √distance: the farthest on the rim, the near ones apart); a
+// marker that would cover another slides round / in / out until it is free, else shrinks to its icon (compact: the
+// name in its card). k = the marks' scale (mobile CSS draws them smaller). → { W, H, cx, cy, marks [{ e, x, y, band, compact }], rest }
+function mapLayout(entries, here, W, H, k = 1) {
   const placed = here ? entries.filter(e => e.at && Number.isFinite(e.dist)) : [];
   const rest = entries.filter(e => !placed.includes(e));
-  let R = 1;
-  while ((2 * R + 1) ** 2 - 1 < placed.length * 1.4) R++;   // some slack: fewer boxes pushed off their direction
-  const size = 2 * R + 1, cells = new Map();
   const byDist = [...placed].sort((a, b) => a.dist - b.dist || (a.key < b.key ? -1 : 1));
-  const ringOf = new Map(byDist.map((e, i) => [e, Math.max(1, Math.ceil(((i + 1) / byDist.length) * R))]));
-  for (const e of [...byDist].reverse()) {
+  const far = Math.max(1, ...byDist.map(e => e.dist)), n = byDist.length;
+  const cx = W / 2, cy = H / 2, rx = W / 2 - 40, ry = H / 2 - 22;
+  const boxes = [{ x: cx, y: cy, w: 54, h: 34 }], marks = [];
+  byDist.forEach((e, i) => {
     const dq = e.at.q - here.q, dr = e.at.r - here.r;
-    const x = Math.sqrt(3) * (dq + dr / 2), y = 1.5 * 0.72 * dr, m = Math.max(Math.abs(x), Math.abs(y)) || 1;
-    const ring = ringOf.get(e), tc = R + Math.round((x / m) * ring), tr = R + Math.round((y / m) * ring);
-    let best = null, bestD = Infinity;
-    for (let c = 0; c < size; c++) for (let r = 0; r < size; r++) {
-      if ((c === R && r === R) || cells.has(`${c},${r}`)) continue;
-      const d = Math.hypot(c - tc, r - tr) + 0.25 * Math.abs(Math.max(Math.abs(c - R), Math.abs(r - R)) - ring);
-      if (d < bestD) { bestD = d; best = `${c},${r}`; }
+    const a0 = Math.atan2(1.5 * 0.72 * dr, Math.sqrt(3) * (dq + dr / 2));
+    const t = 0.24 + 0.72 * (0.5 * (n > 1 ? i / (n - 1) : 1) + 0.5 * Math.sqrt(e.dist / far));
+    const band = e.dist <= 15 ? 'near' : e.dist <= 50 ? 'mid' : 'far';
+    const full = [k * Math.min(band === 'near' ? 150 : 120, (band === 'near' ? 34 : 26) + (band === 'far' ? 5 : 6) * String(e.mk?.label || '').length), k * (band === 'near' ? 34 : 28)];
+    let pos = null, compact = false;
+    for (const [w, h] of [full, [k * 26, k * 24]]) {
+      for (const dt of [0, 0.08, -0.08, 0.16, -0.16, 0.24]) {
+        for (let s = 0; s < 13 && !pos; s++) {
+          const a = a0 + (s % 2 ? 1 : -1) * Math.ceil(s / 2) * 0.12, tt = Math.min(1, Math.max(0.2, t + dt));
+          const b = { x: cx + Math.cos(a) * rx * tt, y: cy + Math.sin(a) * ry * tt, w, h };
+          if (b.x - w / 2 < 2 || b.x + w / 2 > W - 2 || b.y - h / 2 < 2 || b.y + h / 2 > H - 2) continue;
+          if (boxes.some(o => Math.abs(o.x - b.x) < (o.w + b.w) / 2 + 3 && Math.abs(o.y - b.y) < (o.h + b.h) / 2 + 3)) continue;
+          pos = b;
+        }
+        if (pos) break;
+      }
+      if (pos) break;
+      compact = true;
     }
-    if (best) cells.set(best, e); else rest.push(e);
-  }
-  return { size, R, cells, rest };
+    if (!pos) { const [w, h] = [k * 26, k * 24]; pos = { x: Math.min(W - w / 2 - 2, Math.max(w / 2 + 2, cx + Math.cos(a0) * rx * t)), y: Math.min(H - h / 2 - 2, Math.max(h / 2 + 2, cy + Math.sin(a0) * ry * t)), w, h }; }
+    boxes.push(pos);
+    marks.push({ e, x: Math.round(pos.x), y: Math.round(pos.y), band, compact });
+  });
+  return { W, H, cx, cy, marks, rest };
 }
+// Pins are a route (user 2026-12-22: "I want the pins to have a number. So I may write a route on pins"): the pin order
+// (trackedSet keeps the order they were pinned in) numbers them 1, 2, 3 … across Quests, Agenda and Map — only the
+// pins whose box still exists count; unpinning one renumbers the rest.
+let pinMemo = { at: 0, order: [] };
+function pinOrder() {
+  if (Date.now() - pinMemo.at < 400) return pinMemo.order;
+  const live = new Set([...logEntries('quests'), ...logEntries('agenda'), ...logEntries('guide')].map(e => e.key));
+  pinMemo = { at: Date.now(), order: [...trackedSet()].filter(k => live.has(k)) };
+  return pinMemo.order;
+}
+const pinNo = (key) => pinOrder().indexOf(key) + 1;
 function updateLogPiles() {
   const set = (id, n) => { const el = document.getElementById(id); if (!el) return; el.textContent = String(n); el.closest('.pile')?.classList.toggle('empty', !n); };
   set('quests-count', logQuests().length);
@@ -1962,63 +1994,90 @@ function openLogPopup(kind) {
   logPopupSig = '';
   if (logPopupKind) { if (kind === 'guide') guideList(true); renderLogPopup(); }
 }
+let logSel = null;   // the marker whose box shows under the map (its key)
 function renderLogPopup() {
   const el = document.getElementById('log-popup');
   if (!el || !logPopupKind) return;
-  const here = meHere(), es = logEntries(logPopupKind), tracked = trackedSet();
-  const title = { quests: '📜 Quests', agenda: '🤝 Agenda', guide: '🧭 Guide' }[logPopupKind];
-  const nTr = es.filter(e => tracked.has(e.key)).length;
+  const here = meHere(), es = logEntries(logPopupKind), tracked = trackedSet(), order = pinOrder();
+  const title = { quests: '📜 Quests', agenda: '🤝 Agenda', guide: '🗺 Map' }[logPopupKind];
+  const mine = order.filter(k => es.some(e => e.key === k));
   const g = logPopupKind === 'guide' ? guideList() : [];
-  const sub = (logPopupKind === 'quests' ? `${es.length} taken` : logPopupKind === 'agenda' ? `${es.length} promise${es.length === 1 ? '' : 's'}`
-    : `${g.filter(x => x.kind === 'village').length} villages · ${g.filter(x => x.kind === 'outpost').length} outposts · ${g.filter(x => !x.v).length} lairs / dens / hives`) + ` · ${nTr ? `${nTr} tracked` : 'none tracked: the closest is on top'}`;
-  const foot = `north ↑ · south ↓ · west ← · east → · the farthest at the edges · 📌 tracks a box (its label stays on top) · tap a box: walk there${logPopupKind === 'agenda' ? ' · a promise lasts 300 rounds — not kept, the villager leaves you and its guild trusts you 3% less' : logPopupKind === 'guide' ? ` · villages / outposts within ${LOG_GUIDE_VILLAGES} hexes, lairs / dens / hives within ${LOG_GUIDE_DENS}` : ''}`;
-  const grid = compassGrid(es, here);
-  const sig = `${logPopupKind}|${sub}|${[...grid.cells].map(([k, e]) => `${k}:${e.key}:${tracked.has(e.key)}:${e.html}`).join('|')}|${grid.rest.map(e => `${e.key}:${tracked.has(e.key)}:${e.html}`).join('|')}`;
+  const sub = (logPopupKind === 'quests' ? `${es.filter(e => e.abandon).length}/10 taken` : logPopupKind === 'agenda' ? `${es.length} promise${es.length === 1 ? '' : 's'}`
+    : `${g.filter(x => x.kind === 'village').length} villages · ${g.filter(x => x.kind === 'outpost').length} outposts · ${g.filter(x => !x.v).length} lairs / dens / hives`) + ` · ${mine.length ? `route: ${mine.map(k => pinNo(k)).join(' → ')}` : 'no pin: the closest is on top'}`;
+  const foot = `north ↑ · east → · the farthest on the rim · tap a mark: its card · double-tap: walk there · 📌 pins it — the pins are numbered in the order you pin them: your route (the labels on top follow it)${logPopupKind === 'quests' ? ' · quests have no due date · ✖ abandons one: its village thinks 10% less of you, your profile counts it' : ''}${logPopupKind === 'agenda' ? ' · a promise lasts 300 rounds — not kept, the villager leaves you and its guild trusts you 3% less' : logPopupKind === 'guide' ? ` · villages / outposts within ${LOG_GUIDE_VILLAGES} hexes, lairs / dens / hives within ${LOG_GUIDE_DENS}` : ''}`;
+  const list = el.querySelector('.lp-list');
+  const W = Math.max(280, Math.min(900, (list.clientWidth || 640) - 24)), H = Math.round(Math.max(220, Math.min(W * 0.72, window.innerHeight * 0.58)));
+  const lay = mapLayout(es, here, W, H, document.documentElement.classList.contains('mobile') ? 0.75 : 1);
+  if (logSel && !es.some(e => e.key === logSel)) logSel = null;
+  const sig = `${logPopupKind}|${sub}|${W}x${H}|${logSel}|${order.join(',')}|${lay.marks.map(m => `${m.e.key}@${m.x},${m.y}${m.compact ? 'c' : ''}:${m.e.cls}:${m.e.mk?.label}:${m.e.mk?.d}`).join('|')}|${lay.rest.map(e => e.key).join('|')}|${logSel ? es.find(e => e.key === logSel)?.html : ''}`;
   if (sig === logPopupSig) return;
   logPopupSig = sig;
+  el.querySelector('.lp-card').className = `lp-card lp-${logPopupKind}`;
   el.querySelector('.lp-title').textContent = title;
   el.querySelector('.lp-sub').textContent = sub;
   el.querySelector('.lp-foot').textContent = foot;
-  const list = el.querySelector('.lp-list'), top = list.scrollTop, left = list.scrollLeft;
+  const top = list.scrollTop;
   list.innerHTML = '';
-  const box = (e) => {
-    const d = document.createElement('div');
-    d.className = `lb ${e.cls}${e.to ? ' go' : ''}${tracked.has(e.key) ? ' tracked' : ''}`;
-    d.innerHTML = `<button type="button" class="lb-track" title="${tracked.has(e.key) ? 'tracked — its label stays on top (tap: stop tracking)' : 'track it: its label stays on top'}">${tracked.has(e.key) ? '📌' : '📍'}</button>${e.html}`;
-    d.querySelector('.lb-track').addEventListener('click', (ev) => { ev.stopPropagation(); toggleTracked(e.key); });
-    if (e.to) d.addEventListener('click', (ev) => { ev.stopPropagation(); walkTowardsVillage({ ...e.to }); openLogPopup(null); });
-    return d;
-  };
+  list.className = 'lp-list';
   if (!es.length) {
-    list.className = 'lp-list';
     list.innerHTML = `<div class="empty">${logPopupKind === 'quests' ? 'No quest taken — ask the villagers (their quest giver) what they need.' : logPopupKind === 'agenda' ? 'No promise — talk to a villager and ask "Anything I can do for you?"' : 'Nothing known around you yet.'}</div>`;
     return;
   }
-  list.className = 'lp-list compass';
-  if (grid.cells.size) {
-    const t = document.createElement('div');
-    t.className = 'lp-grid';
-    t.style.gridTemplateColumns = `repeat(${grid.size}, minmax(var(--lb-w, 150px), 1fr))`;
-    for (let r = 0; r < grid.size; r++) for (let c = 0; c < grid.size; c++) {
-      const e = grid.cells.get(`${c},${r}`);
-      if (e) { t.appendChild(box(e)); continue; }
-      const blank = document.createElement('div');
-      blank.className = c === grid.R && r === grid.R ? 'lb-me' : 'lb-blank';
-      if (c === grid.R && r === grid.R) blank.innerHTML = `<b>📍 you</b>${here ? `<small>(${here.q}, ${here.r})</small>` : ''}<span class="lb-n">N ↑</span>`;
-      t.appendChild(blank);
-    }
-    list.appendChild(t);
+  const walk = (e) => { if (e.to) { walkTowardsVillage({ ...e.to }); openLogPopup(null); } };
+  const select = (key) => { logSel = logSel === key ? null : key; logPopupSig = ''; renderLogPopup(); };
+  const map = document.createElement('div');
+  map.className = `lp-map ${logPopupKind}`;
+  map.style.width = `${W}px`; map.style.height = `${H}px`;
+  // the route: me → pin 1 → pin 2 … (the pins on this map, in their numbers' order)
+  const pinned = lay.marks.filter(m => tracked.has(m.e.key)).sort((a, b) => pinNo(a.e.key) - pinNo(b.e.key));
+  map.innerHTML = `<svg class="lp-route" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${[0.33, 0.66, 1].map(f => `<ellipse class="ring" cx="${lay.cx}" cy="${lay.cy}" rx="${((W / 2 - 40) * f).toFixed(0)}" ry="${((H / 2 - 22) * f).toFixed(0)}"/>`).join('')}${pinned.length ? `<polyline points="${[[lay.cx, lay.cy], ...pinned.map(m => [m.x, m.y])].map(p => p.join(',')).join(' ')}"/>` : ''}</svg>`
+    + '<span class="lp-cardinal n">N</span><span class="lp-cardinal s">S</span><span class="lp-cardinal w">W</span><span class="lp-cardinal e">E</span>'
+    + `<div class="lp-me" style="left:${lay.cx}px;top:${lay.cy}px" title="you${here ? ` (${here.q}, ${here.r})` : ''}">✦<small>you</small></div>`;
+  for (const m of lay.marks) {
+    const e = m.e, n = pinNo(e.key), d = document.createElement('div');
+    d.className = `mk ${m.band}${m.compact ? ' compact' : ''} ${e.cls}${n ? ' tracked' : ''}${logSel === e.key ? ' sel' : ''}`;
+    d.style.left = `${m.x}px`; d.style.top = `${m.y}px`;
+    d.title = `${e.mk?.title || e.mk?.label || ''} — tap: its card · double-tap: walk there`;
+    d.innerHTML = `<span class="mk-ic">${e.mk?.icon || '📍'}</span><span class="mk-tx"><span class="mk-lb">${escHtml(e.mk?.label || '')}</span><span class="mk-d">${escHtml(e.mk?.d || '')}</span></span>${n ? `<span class="pin-no">${n}</span>` : ''}`;
+    d.addEventListener('click', (ev) => { ev.stopPropagation(); select(e.key); });
+    d.addEventListener('dblclick', (ev) => { ev.stopPropagation(); walk(e); });
+    map.appendChild(d);
   }
-  if (grid.rest.length) {
+  list.appendChild(map);
+  // the selected mark's card (the box it was before), with its buttons
+  const sel = es.find(e => e.key === logSel);
+  if (sel) {
+    const n = pinNo(sel.key), c = document.createElement('div');
+    c.className = `lp-detail lb ${sel.cls}${n ? ' tracked' : ''}`;
+    c.innerHTML = `${sel.html}<div class="lp-acts"><button type="button" class="pin">${n ? `📌 ${n} — unpin` : `📍 pin as ${order.length + 1}`}</button>${sel.to ? '<button type="button" class="go">🚶 walk there</button>' : ''}${sel.abandon ? '<button type="button" class="lb-abandon">✖ abandon</button>' : ''}</div>`;
+    c.querySelector('.pin').addEventListener('click', (ev) => { ev.stopPropagation(); toggleTracked(sel.key); });
+    c.querySelector('.go')?.addEventListener('click', (ev) => { ev.stopPropagation(); walk(sel); });
+    // abandon a quest (2026-12-22): tap ✖, then "abandon?" within 4 s — −10 % with its village, counted on the profile
+    const b = c.querySelector('.lb-abandon');
+    b?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!b.classList.contains('arm')) { b.classList.add('arm'); b.textContent = '✖ abandon? tap again'; setTimeout(() => { b.classList.remove('arm'); b.textContent = '✖ abandon'; }, 4000); return; }
+      send({ kind: 'quest_abandon', id: sel.abandon });
+      b.disabled = true; logSel = null;
+    });
+    list.appendChild(c);
+  }
+  if (lay.rest.length) {
     const h = document.createElement('div');
     h.className = 'lp-rest-head'; h.textContent = here ? 'no place on the map' : 'where you are is not known yet';
     list.appendChild(h);
     const w = document.createElement('div');
     w.className = 'lp-rest';
-    for (const e of grid.rest) w.appendChild(box(e));
+    for (const e of lay.rest) {
+      const n = pinNo(e.key), d = document.createElement('button');
+      d.type = 'button'; d.className = `mk-chip ${e.cls}${n ? ' tracked' : ''}${logSel === e.key ? ' sel' : ''}`;
+      d.innerHTML = `${e.mk?.icon || '📍'} ${escHtml(e.mk?.label || '')}${n ? ` <span class="pin-no">${n}</span>` : ''}`;
+      d.addEventListener('click', (ev) => { ev.stopPropagation(); select(e.key); });
+      w.appendChild(d);
+    }
     list.appendChild(w);
   }
-  list.scrollTop = top; list.scrollLeft = left;
+  list.scrollTop = top;
 }
 // The labels on top (guide pills): each kind's tracked boxes, else its closest one (the nearest village has its own
 // pill: a guide entry that is that village is not repeated)
@@ -2030,10 +2089,12 @@ function topLabelItems() {
     const show = tr.length ? tr : es.filter(e => e.to && Number.isFinite(e.dist)).sort((a, b) => a.dist - b.dist).slice(0, 1);
     for (const e of show) {
       if (!tr.length && kind === 'guide' && nearest && e.key === `g:${nearest.id}`) continue;
-      items.push({ cls: `${e.pill.cls}${tracked.has(e.key) ? ' tracked' : ''}`, key: e.key, text: `${tracked.has(e.key) ? '📌 ' : ''}${e.pill.text}`, title: e.pill.title, to: e.to });
+      const n = pinNo(e.key);
+      items.push({ cls: `${e.pill.cls}${n ? ' tracked' : ''}`, key: e.key, n, text: `${n ? `📌${n} ` : ''}${e.pill.text}`, title: e.pill.title, to: e.to });
     }
   }
-  return items;
+  // the route first, in its numbers' order (2026-12-22), then each kind's closest
+  return items.sort((a, b) => (a.n || 1e9) - (b.n || 1e9));
 }
 function wireLogPiles() {
   for (const [id, kind] of [['quests-pile', 'quests'], ['agenda-pile', 'agenda'], ['guide-pile', 'guide']]) {
@@ -2220,7 +2281,7 @@ function updateVillagePill() {
 setInterval(updateVillagePill, 1000);
 // Guidance (user 2026-12-05): up to 4 villages / outposts — the nearest always (the pill above), others within
 // GUIDE_NEAR hexes, and a village I visited when it is the nearest one in its compass direction — and one 📜 pill per
-// quest in my log (peer quest_log, ≤ 4): "📜 Goldbridge (Empire) quest: Bring me Turn Life — south-west, 38 hexes".
+// quest in my log (peer quest_log, ≤ 10): "📜 Goldbridge (Empire) quest: Bring me Turn Life — south-west, 38 hexes".
 const GUIDE_NEAR = 30, GUIDE_VILLAGES = 4;
 const visitedKey = () => `chaosd6.visitedVillages.${state.map?.seed || ''}`;
 function visitedVillages() { try { return new Set(JSON.parse(localStorage.getItem(visitedKey()) || '[]')); } catch { return new Set(); } }
@@ -3237,6 +3298,8 @@ function talkCardOf(t) {
     const lines = [t.who === 'follower'
       ? `One command for every unit you lead (${t.followers ?? '?'} now) — it holds until you change it. Hold the line: they stay put. Full back: when enemies come near they get behind you. Follow my lead: they attack the enemy near them, else follow you.`
       : 'A friendly hero. Ask what they know, invite them to your raid, or offer a trade of archive cards — they answer on their own screen.'];
+    // 2026-12-22: what I know of them — abandoned quests, the guilds they stand over 30 % with (peer heroRecordOf)
+    if (t.who === 'hero' && t.record) lines.push(`Their record:\n📜 Quests abandoned: ${t.record.qab || 'none'}\n🏛 Guilds over 30%: ${t.record.guilds?.length ? t.record.guilds.map(g => `${g.name} +${g.pct}%`).join(', ') : 'none'}`);
     if (t.answer?.text) lines.push(`You: “${t.answer.ask}”\n${t.name || 'They'}: “${t.answer.text}”`);
     return { label: t.name || e?.name || 'Unit', kind: t.title || t.who, path: '', q: e?.tile_q, r: e?.tile_r, id: '', desc: lines.join('\n\n'), talk: t };
   }
@@ -4222,7 +4285,7 @@ function connect() {
         if (Array.isArray(m.channels)) state.channels = m.channels;
         if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
         if (Array.isArray(m.dragon_stash)) { state.dragonStash = m.dragon_stash.slice(0, 40); if (!document.getElementById('archive-popup')?.hidden) renderStashSection(); }   // 2026-12-21
-        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 12).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
+        if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 16).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
         if (m.village_guilds && typeof m.village_guilds === 'object') state.villageGuilds = m.village_guilds;   // 2026-12-20: the guilds of the villages near me (peer villageGuildsNear)
         if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;
         if (m.banned && typeof m.banned === 'object') state.banned = m.banned;   // 2026-11-30: codes my charged items forbid this action   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
@@ -4254,7 +4317,8 @@ function connect() {
       if (m.kind === 'tower_shot' && m.from && m.to) {
         const a = (state.ui.towerShots ||= []);
         const path = [m.from, ...hexLine(m.from, m.to)];
-        if (!a.some(x => x.id === m.id) && path.length > 1) a.push({ id: m.id, from: m.from, to: m.to, hit: !!m.hit, path, n: path.length - 1, startAt: performance.now() });
+        // 2026-12-22: the stone itself flies in the snapshots (siegeShots / incomingShots); from = to = a burst where it met
+        if (!a.some(x => x.id === m.id) && path.length >= 1) a.push({ id: m.id, from: m.from, to: m.to, hit: !!m.hit, path, n: path.length - 1, startAt: performance.now() });
         if (a.length > 40) a.splice(0, a.length - 40);
       }
       if (m.kind === 'peek' && m.what === 'forced') floatOverMe(m.short || m.text, !!m.ok, '🎭', m.text);
@@ -5419,7 +5483,8 @@ function wireInput() {
           shadow: !!p.shadow_of,   // unattended (rule_unattended_character): drawn dimmed, "follow <leader>" / "unattended" tag
           leader: Number(p.leader) || 0,   // ⚑ flag: a master of unattended characters
           aiRole: p.ai_role || '',   // AI skirmish: a builder gets a 🔨 before its name
-          siegeShots: p.siege_shots_json ? (() => { try { return JSON.parse(p.siege_shots_json); } catch { return []; } })() : null, siegeAction: Number(p.action) || 0,   // a siege engine's ammunition in flight
+          siegeShots: p.siege_shots_json ? (() => { try { return JSON.parse(p.siege_shots_json); } catch { return []; } })() : null, siegeAction: Number(p.action) || 0,
+          incomingShots: p.incoming_json ? (() => { try { return JSON.parse(p.incoming_json); } catch { return []; } })() : null,   // tower stones flying at this unit (2026-12-22)   // a siege engine's ammunition in flight
           followName: p.shadow_of ? followLeaderName(p) : '',
           // Dimension Out countdown (rule_dimension_out): rounds left before it leaves, null = not channelling.
           dimOutLeft: Number(p.dim_out_until_turn) >= 0 && typeof state.turn === 'number' ? Math.max(0, Number(p.dim_out_until_turn) - state.turn) : null,

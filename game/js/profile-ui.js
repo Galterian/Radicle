@@ -658,7 +658,7 @@ export function refreshJoinTeamButtons() {
 
 // Cards taken from kills that the player hasn't looked at yet (profile.mjs addArchivedCard → new:true).
 export const newCards = (c) => (c?.cards || []).filter(x => x.new).length;
-const charOptionText = (c) => `${c.name} — ${prettyId(c.class_id)}${c.deaths ? ` · ☠${c.deaths}` : ''}${c.kills ? ` · 🏆${c.kills}` : ''}${newCards(c) ? ` · ✨${newCards(c)} new` : ''}`;
+const charOptionText = (c) => `${c.name} — ${prettyId(c.class_id)}${c.deaths ? ` · ☠${c.deaths}` : ''}${c.kills ? ` · 🏆${c.kills}` : ''}${c.quests_abandoned ? ` · ✖${c.quests_abandoned} quest${c.quests_abandoned === 1 ? '' : 's'} abandoned` : ''}${newCards(c) ? ` · ✨${newCards(c)} new` : ''}`;
 // The same chips the in-game hand shows (main.js renderHand) plus the skill's action type.
 const ACTION_TYPE_LABEL = { A: '⚔ with Attack', B: '🛡 with Block', M: '👣 with Move', P: '🤺 with Posture', '*': '✦ any action' };
 export function cardFlags(kind, info) {
