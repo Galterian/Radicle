@@ -25,7 +25,7 @@ export const RAID = {
   den_radius: 50, cooldown_turns: 50, wait_turns: 25,   // cooldown 50 (user 2026-12-05: a raid once per 50 turns; was 30)
   max_turns: 150, respawn_turns: 50, max_party: 6, reward: 10,
   ally_price: 10, ally_units: 3, ally_radius: 150,
-  party_roles: ['quest_giver', 'storyteller', 'smith', 'wizard', 'engineer', 'wanderer', 'fighter', 'mercenary', 'healer', 'trap_seeker', 'diplomat'],   // the leader first (2026-12-23: + the guild roles the ~v7 villages fill, so a raid finds its 6)
+  party_roles: ['quest_giver', 'storyteller', 'smith', 'wizard', 'builder', 'engineer', 'wanderer', 'fighter', 'mercenary', 'healer', 'trap_seeker', 'diplomat'],   // the leader first (2026-12-23: + the builder — towers by the target, peer raidTowerPlan — and the guild roles the ~v7 villages fill, so a raid finds its 6)
 };
 export function raidCfg(v, over = {}) {
   const t = villageTemplate(v);

@@ -1842,6 +1842,45 @@ function myTowersStanding() {
   const live = new Set(playerTowers(liveWorldEdits()).map(t => `made:${t.q},${t.r}`));
   return (entity.worldEdits || []).filter(e => typeof e.id === 'string' && e.id.startsWith('made:') && !e.gone && e.made?.bonus?.tower && live.has(e.id)).length;
 }
+// A raid's builder (user 2026-12-23: "at 70%+ a hired builder (or a raid builder) builds a real 4 HP tower … 10 turns
+// to build, at most 2 per builder"): a village builder marching in its village's raid, when a hero who joined the raid
+// stands at REP_FAVOUR or more with the village, stops within RAID_TOWER_NEAR hexes of the target (outside its village)
+// and builds a tower for that hero — TOWER_BUILD_TURNS turns of Postures on the site, then the build (the reveal names the
+// hero: build.for); at most BUILDER_TOWER_MAX of mine stand, and the hero's PTOWER_MAX.
+const RAID_TOWER_NEAR = 6;
+let raidTower = null, raidTowerWhy = '';
+function raidTowerSay(why) { if (why !== raidTowerWhy) { raidTowerWhy = why; if (why) console.log(`[${PEER_LABEL}] raid builder: ${why}`); } }
+function raidTowerPlan() {
+  if (!NPC_DEF || IS_FOLLOWER || !VILLAGE_ID || entity.life <= 0 || !npcHasRole(NPC_DEF, 'builder')) return false;
+  const R = myRaidNow();
+  if (!R || R.phase !== 'march' || !R.v) { raidTower = null; raidTowerSay(''); return false; }
+  const tb = (NPC_DEF.builds || []).find(isTowerBuild);
+  if (!tb) return false;
+  if (myTowersStanding() >= BUILDER_TOWER_MAX) { raidTowerSay(`${BUILDER_TOWER_MAX} towers of mine stand — I march on`); return false; }
+  const hero = [...R.joiners.keys()].sort().find(h => {
+    const p = peersPublic.get(h);
+    if (!p || (p.life ?? 0) <= 0) return false;
+    const rep = Math.min(100, villageRep(MAP_SEED, R.v, h, villageLedger(), heroRaceOf(p)));
+    return Math.max(rep, TEST_FAVOUR_REP) >= REP_FAVOUR && towersOf(playerTowers(liveWorldEdits()), h).length < PTOWER_MAX;
+  });
+  if (!hero) { raidTowerSay(''); return false; }
+  const me = { q: entity.tile.q, r: entity.tile.r }, t = R.rec.target;
+  const reach = (t.kind === 'village' ? (villageById(MAP_SEED, t.id)?.clear_radius ?? 9) : 0) + RAID_TOWER_NEAR;
+  if (_hd(me, t) > reach) return false;   // still on the way: the march walks me
+  const here = { tile_q: me.q, tile_r: me.r };
+  if (npcEnemies().some(p => hexDistance(here, p) <= 1)) { raidTowerSay('a foe in contact — the tower waits'); return false; }
+  if (!raidTower || raidTower.hero !== hero || _hd(me, raidTower) !== 1 || buildingFeatureAt(MAP_SEED, raidTower.q, raidTower.r)) {
+    const site = buildHexNextToMe(null);
+    raidTower = site ? { q: site.q, r: site.r, hero, since: hg.turn } : null;
+  }
+  if (!raidTower) { raidTowerSay(`no free hex next to me at (${me.q},${me.r}) for a tower`); return false; }
+  const has = (code) => hand.some(c => c.kind === 'action' && c.code === code), pc = has('P') ? 'P' : 'EP';
+  const nm = peersPublic.get(hero)?.name || hero.slice(0, 14), left = raidTower.since + TOWER_BUILD_TURNS - hg.turn;
+  if (left > 0) { raidTowerSay(`building a tower for ${nm} at (${raidTower.q},${raidTower.r}) by ${t.name} — ${left} turn${left === 1 ? '' : 's'} to go`); return applyNpcPlan({ code: pc }); }
+  if (builderBuiltTurn === hg.turn) return applyNpcPlan({ code: pc });
+  raidTowerSay(`raising the tower for ${nm} at (${raidTower.q},${raidTower.r}) by ${t.name}`);
+  return applyNpcPlan({ code: pc, build: { q: raidTower.q, r: raidTower.r, b: tb.id, for: hero } });
+}
 // What keeps me from my order — logged once each time it changes (the agenda lines' habit).
 let hiredWhy = '';
 function hiredWait(why) { if (why !== hiredWhy) { hiredWhy = why; if (why) console.log(`[${PEER_LABEL}] hired builder: ${why}`); } }
@@ -5427,8 +5466,9 @@ function buildPlan(dry) {
   }
   // NPC builders (AI skirmish 2026-11-22): a Barricade intent rides on a plain Posture / Empty Posture (no cast,
   // no trance, not a lost action) — committed in the hash like the rest of the plan.
-  const build = (AI_ROLE === 'builder' || HIRED_BUILDER || (MASON && queuedBuild?.b === 'repair')) && queuedBuild && !skipping && !proxy && !phylactery && !effectCard && !trance && (code === 'P' || code === 'EP')
-    ? { q: Number.isInteger(queuedBuild.q) ? queuedBuild.q : null, r: Number.isInteger(queuedBuild.r) ? queuedBuild.r : null, ...((HIRED_BUILDER || MASON) && typeof queuedBuild.b === 'string' ? { b: queuedBuild.b } : {}) } : null;
+  const raidB = !IS_FOLLOWER && npcHasRole(NPC_DEF, 'builder') && typeof queuedBuild?.for === 'string' && !!queuedBuild.for;   // 2026-12-23: a raid builder's tower
+  const build = (AI_ROLE === 'builder' || HIRED_BUILDER || raidB || (MASON && queuedBuild?.b === 'repair')) && queuedBuild && !skipping && !proxy && !phylactery && !effectCard && !trance && (code === 'P' || code === 'EP')
+    ? { q: Number.isInteger(queuedBuild.q) ? queuedBuild.q : null, r: Number.isInteger(queuedBuild.r) ? queuedBuild.r : null, ...((HIRED_BUILDER || MASON || raidB) && typeof queuedBuild.b === 'string' ? { b: queuedBuild.b } : {}), ...(raidB ? { for: queuedBuild.for } : {}) } : null;
   if (queuedBuild && !build) console.log(`[${PEER_LABEL}] npc builder: no Barricade this action — ${skipping ? 'a lost action' : proxy ? 'a proxy action' : phylactery ? 'phylactery' : effectCard ? `casting ${effectCard.effect_id}` : trance ? 'Battle Trance' : `played ${code}, not a Posture`}`);
   queuedBuild = null;
   // Siege engines (2026-11-25): the class use (a shot / a ram blow) rides on an Empty Posture, committed in the hash.
@@ -7738,7 +7778,9 @@ async function doResolution() {
     const me = r.actor;
     const vme = view.get(me);
     // a hired builder (a follower whose npc has builds): only the hex it named, next to it, and only when it is free
-    const hired = !!vme?.follower && GAMEMODELS?.npcs?.[vme.npc_id]?.role === 'builder' && typeof r.build.b === 'string';
+    // a raid builder's tower (2026-12-23): a village builder (no follower) building a tower FOR the hero its build names
+    const raidFor = !vme?.follower && typeof r.build.for === 'string' && !!r.build.for && GAMEMODELS?.npcs?.[vme?.npc_id]?.role === 'builder' && isTowerBuild(GAMEMODELS.npcs[vme.npc_id]?.builds?.find(x => x.id === r.build.b)) ? r.build.for : '';
+    const hired = (!!vme?.follower || !!raidFor) && GAMEMODELS?.npcs?.[vme.npc_id]?.role === 'builder' && typeof r.build.b === 'string';
     if ((vme?.ai_role !== 'builder' && !hired) || lifeOf(me) <= 0) continue;
     const picked = Number.isInteger(r.build.q) && Number.isInteger(r.build.r) ? { q: r.build.q, r: r.build.r } : null;
     if (hired) {
@@ -7746,7 +7788,7 @@ async function doResolution() {
       // while its hero has fewer than PTOWER_MAX standing (this action's included), never on a hex where one fell;
       // walls: HIRE_WALLS a hire (the builder's snapshot hire_walls)
       const bdef = GAMEMODELS.npcs[vme.npc_id]?.builds?.find(x => x.id === r.build.b), tower = isTowerBuild(bdef);
-      const ownerId = vme.owner_peer_id || '', ownerName = view.get(ownerId)?.name || '';
+      const ownerId = vme.owner_peer_id || raidFor || '', ownerName = view.get(ownerId)?.name || '';
       const towersNow = tower ? towersOf(playerTowers(worldEditsNow), ownerId).length + classAbilityOut.builds.filter(b => b.made?.bonus?.tower?.owner === ownerId).length : 0;
       const wallsN = Number(vme.hire_walls) || 0;
       const capWhy = Number.isFinite(Number(vme.hire_until)) && hg.turn >= Number(vme.hire_until) ? 'the hire is over'
@@ -16619,6 +16661,7 @@ async function npcPlanPick() {
   if (RIVAL_PARTY && rivalMarchPlan()) return;     // 2026-12-06: a rival band marches on its target
   if (NPC_DEF?.role === 'wanderer' && wandererCloakPlan()) return;   // 2026-12-06: a hostile wanderer cloaks itself once a hero finds it
   if (AMBUSHER && ambushPlan()) return;     // 2026-12-06: my hired ambusher keeps its veil up and stalks the foe I named
+  if (raidTowerPlan()) return;                     // 2026-12-23: a raid's builder raises towers by the target
   if (TRAP_SEEKER && thiefPlan()) return;          // 2026-12-23: my hired thief (70 %) steals from the unit I tapped
   if (TRAP_SEEKER && trapSeekerPlan()) return;     // phase D: keep a Super Sense up; hired + told: search ahead of my hero
   const used = AI_ROLE && !teamLedNow ? llmApply() : false;   // a led team ally keeps its leader's plan
