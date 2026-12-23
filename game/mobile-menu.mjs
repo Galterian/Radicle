@@ -235,7 +235,11 @@ export async function planOf(body, file, deps = {}) {
   const privateOf = async () => {
     const jp = await import('./join-plan.mjs');
     const dimName = String(body?.dimensionName || '').trim().slice(0, 40) || 'Ashfall-Micro';
-    return { private: true, dimName, dimId: jp.privateDimId(dimName), env: { ...jp.PRIVATE_TEST_ENV, TEST_MODE: mode } };
+    // test_rep (2026-12-23, API only — no menu control): a standing floor for the 70 % / 90 % favours in this test game
+    const rep = /^\d{1,3}$/.test(String(body?.test_rep ?? '')) ? { TEST_FAVOUR_REP: String(Math.min(100, Number(body.test_rep))) } : {};
+    // test_near 'inside' (same day, API only): the hero starts by the centre of the spawn village (mobile-entry)
+    if (body?.test_near === 'inside') rep.TEST_START_VILLAGE = 'inside';
+    return { private: true, dimName, dimId: jp.privateDimId(dimName), env: { ...jp.PRIVATE_TEST_ENV, TEST_MODE: mode, ...rep } };
   };
   // proposals: "with other teams' proposals" (profile-ui.js; mobile-entry compiles them into the game's catalog)
   if (mode === 'test-random') return { mode, ...(await privateOf()), proposals: body?.proposals === true };

@@ -240,6 +240,18 @@ if (isMainThread && (!process.env.CHARACTER_ID || process.env.CHARACTER_ID === '
       if (plan.mode === 'host' || String(plan.mode || '').startsWith('test')) {
         const { seedForNewDimension } = await import('./js/map.js');
         process.env.MAP_SEED ||= seedForNewDimension(process.env.DIM_ID || 'dim-ashfall-micro');
+        // TEST_START_VILLAGE=inside (a private test's launch test_near, 2026-12-23, API only): the hero (and so its team
+        // and the test monsters around it) starts by the centre of the spawn cell's village, as the desktop TEST_NEAR_VILLAGE
+        if (process.env.DIM_PRIVATE === '1' && process.env.TEST_START_VILLAGE === 'inside') {
+          try {
+            const vj = await import('./js/villages.js'), fsx = await import('node:fs'), px = await import('node:path'), { fileURLToPath: f2p } = await import('node:url');
+            const here = px.dirname(f2p(import.meta.url));
+            const f = [px.join(here, 'assets', 'gamemodels', 'catalog.json'), px.join(here, '..', 'assets', 'gamemodels', 'catalog.json')].find(x => fsx.existsSync(x));
+            if (f && !vj.villageCatalogReady()) vj.setVillageCatalog(JSON.parse(fsx.readFileSync(f, 'utf8')));
+            const v = vj.villageCatalogReady() ? vj.villageOfCell(process.env.MAP_SEED, 0, 0) : null;
+            if (v) { process.env.START_TILE = JSON.stringify({ q: v.q + 1, r: v.r + 1 }); console.log(`[test] the hero starts in ${v.team} at (${v.q + 1},${v.r + 1})`); }
+          } catch (e) { console.warn(`[test] TEST_START_VILLAGE: ${e.message}`); }
+        }
       }
       // Load old Dimension: peer.mjs hydrates map / obstacles / tokens / traps from the TMJ (RESTORE_FROM_TMJ).
       if (plan.mode === 'restore') {

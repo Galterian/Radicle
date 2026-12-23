@@ -11374,8 +11374,9 @@ function ambushAnswer(c, topic) {
 //   3 raid targets to choose from and the next raid in WARDEN_HURRY turns, each once per WARDEN_TURNS.
 const REP_FAVOUR = 70, AMBUSH_HIRE_TURNS = 200, HEAL_REVIVE_TURNS = 20, THIEF_ESCAPE_TURNS = 10, WARDEN_TURNS = 50, WARDEN_HURRY = 5, TRADER_PICK_TURNS = 20, TRADER_PICK_N = 10;
 const favour = (c) => Number.isFinite(c?.rep) && c.rep >= REP_FAVOUR;
-// test knob (Swarm dimensions only): my standing with every village at least TEST_FAVOUR_REP — the bots reach the favours
-const TEST_FAVOUR_REP = /^Swarm-/.test(ENV.DIM_NAME || '') ? Math.min(100, Number(ENV.TEST_FAVOUR_REP) || 0) : 0;
+// test knob (Swarm dimensions and, 2026-12-23, private test games — the phone's launch test_rep): my standing with every
+// village at least TEST_FAVOUR_REP — the bots (or a tester) reach the favours
+const TEST_FAVOUR_REP = (DIM_PRIVATE || /^Swarm-/.test(ENV.DIM_NAME || '')) ? Math.min(100, Number(ENV.TEST_FAVOUR_REP) || 0) : 0;
 const myCompanion = (pid, pred = () => true) => companions.find(x => x.peer_id === pid && pred(x)) || null;
 const isAmbushMine = (c) => !!c?.mine && (c.def.role === 'ambusher' || !!myCompanion(c.p.peer_id, x => x.ambush));
 const isThiefMine = (c) => !!c?.mine && npcHasRole(c.def, 'trap_seeker') && favour(c);
@@ -12485,8 +12486,8 @@ function villageTick() {
 // any hero that sees it writes `dden:` (the den broken: its guardians fallen and a raider on it for one action). The
 // villagers read it from the ledger and march on their own peers (goal 'raid'). Nothing of it is in the state hash.
 const RAID_INT = (k) => /^\d+$/.test(ENV[k] || '') ? Number(ENV[k]) : undefined;
-// Test games only (private dimensions): quicker raids, any den counts as known.
-const RAID_OVER = DIM_PRIVATE ? { wait_turns: RAID_INT('RAID_WAIT_TURNS'), den_radius: RAID_INT('RAID_DEN_RADIUS'), cooldown_turns: RAID_INT('RAID_COOLDOWN_TURNS') } : {};
+// Test games only (private dimensions and, 2026-12-23, Swarm-* ones): quicker raids, any den counts as known.
+const RAID_OVER = (DIM_PRIVATE || /^Swarm-/.test(ENV.DIM_NAME || '')) ? { wait_turns: RAID_INT('RAID_WAIT_TURNS'), den_radius: RAID_INT('RAID_DEN_RADIUS'), cooldown_turns: RAID_INT('RAID_COOLDOWN_TURNS') } : {};
 // (RAID_KNOWN_ANY is gone 2026-12-05: every den within den_radius counts, known or not)
 const raidLogged = new Map(), raidAsked = new Set(), raidOnDen = new Map(), raidWhyLogged = new Map();
 const raidAlive = (id) => { const pid = String(id).startsWith('peer:') ? String(id) : `peer:${id}`; if (pid === PEER_ID_STRING) return entity.life > 0; const p = peersPublic.get(pid); return !!p && (p.life ?? 0) > 0; };
