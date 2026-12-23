@@ -612,9 +612,22 @@ function resumeJourney() {
   state.ui.pathPlan = path;
   const step = path[0];
   state.queued = ['EMPTY'];
+  state.target = { q: step.q, r: step.r };
+  // In a foe's threat area (user 2026-12-23: "will auto pick Attack if it is possible, and Move action as a second
+  // option and the EM/EP as third"): a foe next to me → Attack it; else the step as an Attack-step (an Attack aimed
+  // at the empty hex walks there), a Move, else the Empty Move. Never out of a Sanctuary.
+  let armed = '';
+  if (threatNear() && !inSanctuary()) {
+    const usable = code => state.hand.findIndex(c => c && c.code === code && !state.willDiscard.has(c.card_id));
+    const adj = state.entities.find(e => e.peer_id !== me.peer_id && (e.life ?? 0) > 0 && Number.isInteger(e.tile_q) && !hiddenFromMe(e)
+      && (e.npc_id ? String(e.hostile_to_csv || '').split(',').includes(state.myPeerId) : !sameSide(e)) && hexDistance(me, e) <= 1);
+    const a = usable('A'), m = usable('M');
+    if (adj && a >= 0) { state.queued = [a]; state.target = adj.peer_id; armed = `Attack → ${adj.name} (in its threat area)`; }
+    else if (a >= 0) { state.queued = [a]; armed = 'Attack-step (a foe near)'; }
+    else if (m >= 0) { state.queued = [m]; armed = 'Move (a foe near, no Attack in hand)'; }
+  }
   state.queuedIsAuto = true;
   sendQueue();
-  state.target = { q: step.q, r: step.r };
   state.ui.selectedTarget = step;
   send({ kind: 'target', target: state.target });
   // S7 standing order, played as an Empty Move if a reveal of mine misses the deadline: from this step, the farthest
@@ -622,7 +635,7 @@ function resumeJourney() {
   let far = 0;
   for (let i = 1; i < path.length; i++) if (hexDistance({ tile_q: step.q, tile_r: step.r }, { tile_q: path[i].q, tile_r: path[i].r }) === i) far = i; else break;
   send({ kind: 'standing', target: far ? { q: path[far].q, r: path[far].r } : null });
-  logUI(`journey → (${step.q},${step.r}) toward (${dest.q},${dest.r}) [EM, auto]`, 'phase');
+  logUI(`journey → (${step.q},${step.r}) toward (${dest.q},${dest.r}) [${armed || 'EM'}, auto]`, 'phase');
   return true;
 }
 
@@ -794,9 +807,15 @@ function comicPreload(V) {
 // as big as the screen lets it (user 2026-12-17 phone: "make it bigger. The bottom to be touching my archives … even if it
 // overlaps my action cards a little"): from under the top bar down to the archive pile's top edge; the width follows the
 // page (800 × 1080)
+// 2026-12-23 (user: "Make the Comic rendered just below the 'dimension …' name. Also at the bottom it should be touching
+// your deck cards"): top = under the dimension pill, bottom = the top of my hand's cards (else the archive pile)
 function comicFit(V) {
-  const top = V.el.getBoundingClientRect().top || 40, pile = document.getElementById('archive-pile')?.getBoundingClientRect();
-  const bottom = pile && pile.height > 0 && pile.top > top + 150 ? pile.top - 2 : innerHeight - 86;
+  const dim = document.getElementById('dim-name')?.getBoundingClientRect();
+  const top = dim && dim.height > 0 ? Math.round(dim.bottom + 2) : (V.el.getBoundingClientRect().top || 40);
+  V.el.style.top = `${top}px`;
+  const hand = document.getElementById('slots')?.getBoundingClientRect(), pile = document.getElementById('archive-pile')?.getBoundingClientRect();
+  const edge = [hand, pile].find(r => r && r.height > 0 && r.top > top + 150);
+  const bottom = edge ? edge.top : innerHeight - 86;
   V.el.style.height = `${Math.max(200, Math.round(bottom - top))}px`;
 }
 function comicOpen(c) {
@@ -1846,6 +1865,19 @@ function toggleTracked(key) {
   updateGuidePills();
   renderLogPopup();
 }
+// The Bard's places (user 2026-12-23: "if you pick one it is pinned on the Map — the map remembers to show this place if
+// unpinned"): localStorage chaosd6.hints.<seed> [{ kind, id, name, where, q, r, by }], a Map mark each ('g:hint:…').
+const hintKey = () => `chaosd6.hints.${state.map?.seed || ''}`;
+function hintsList() { try { const a = JSON.parse(localStorage.getItem(hintKey()) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } }
+function addHint(h) {
+  const id = `hint:${h.kind}:${h.id}`, list = hintsList().filter(x => `hint:${x.kind}:${x.id}` !== id);
+  list.push({ kind: h.kind, id: h.id, name: h.name, where: h.where, q: h.q, r: h.r, by: h.by || '' });
+  try { localStorage.setItem(hintKey(), JSON.stringify(list.slice(-40))); } catch {}
+  guideMemo.at = 0; guideMemo.key = '';
+  guideList(true);
+  if (!trackedSet().has(`g:${id}`)) toggleTracked(`g:${id}`);
+  logUI(`📚 on your Map: ${h.name} — ${h.where}`, 'phase');
+}
 function guideList(force = false) {
   const here = meHere(), seed = state.map?.seed;
   if (!here || !seed || !villageCatalog()) return [];
@@ -1863,6 +1895,7 @@ function guideList(force = false) {
     const kind = /hive/i.test(d.source || '') ? 'hive' : /\bden\b|burrow|warren/i.test(d.source || '') ? 'den' : 'lair';
     out.push({ kind, id: d.id || `den:${d.q},${d.r}`, name: d.source || 'a den', q: d.q, r: d.r, dist: d.dist, st });
   }
+  for (const h of hintsList()) if (Number.isInteger(h.q)) out.push({ kind: 'hint', id: `hint:${h.kind}:${h.id}`, name: h.name, q: h.q, r: h.r, dist: hexDistanceQR(here, h), hint: h });
   guideMemo = { at: Date.now(), key, list: out };
   return out;
 }
@@ -1876,12 +1909,12 @@ function logEntries(kind) {
     const at = placeOf(x), home = Number.isInteger(x.vq) ? { q: x.vq, r: x.vr } : null, vision = x.kind === 'effect';
     const to = at && { ...at, team: x.goal || x.where || x.team || x.name, race_name: vision ? 'Vision' : x.race || '' };
     const pillText = vision ? `🔮 Vision: ${x.name}${here && at ? ` — ${whereWords(here, at)}` : ''}`
-      : `📜 ${x.team ? `${short(x.team)}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}${here && at ? ` — ${x.goal && !x.ready ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}`;
+      : `📜 ${x.team ? `${short(x.team)}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `done — walk into the giver's village: handed in by itself` : `Bring me ${x.need}`}${here && at ? ` — ${x.goal && !x.ready ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}`;
     return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `quest${x.ready ? ' ready' : ''}${vision ? ' vision' : ''}`, abandon: vision ? null : x.id,
       mk: { icon: vision ? '🔮' : x.ready ? '✅' : '📜', label: short(x.goal && !x.ready ? x.goal : x.team || x.name), d: whereShort(here, at), title: `${x.name}${x.giver ? ` — ${x.giver}` : ''}` },
       pill: { cls: `quest${x.ready ? ' ready' : ''}`, text: pillText, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${x.guild ? ` (${x.guild})` : ''}${at ? ' — click: walk there' : ''}` },
       html: `<div class="lb-name">${vision ? '🔮' : x.ready ? '✅' : '📜'} ${escHtml(x.name)}</div>
-        <div class="lb-need">${vision ? `lies in the ${escHtml(x.where || 'building')}` : x.ready ? `bring it: ${escHtml(x.need)} — you carry it` : escHtml(x.need)}</div>
+        <div class="lb-need">${vision ? `lies in the ${escHtml(x.where || 'building')}` : x.ready ? `✅ done (${escHtml(x.need)}) — walk into ${escHtml(x.team || 'the giver\'s village')}: it is handed in by itself, no talk needed` : escHtml(x.need)}</div>
         <div class="lb-who">${escHtml(x.giver || 'someone')}${x.team ? ` · ${escHtml(x.team)}` : ''}${x.guild ? `<span class="lb-guild">🏛 ${escHtml(x.guild)}</span>` : ''}</div>
         <div class="lb-meta">${at ? `<span class="lb-dist">🧭 ${escHtml(x.goal && !x.ready ? `${x.goal}: ` : '')}${escHtml(whereWords(here, at))}</span>` : '<span class="lb-dist">no place — find what it asks</span>'}${home && at && (home.q !== at.q || home.r !== at.r) ? `<span class="lb-dist dim">giver ${escHtml(whereWords(here, home))}</span>` : ''}</div>` };
   });
@@ -1892,15 +1925,16 @@ function logEntries(kind) {
       mk: { icon: '🤝', label: String(x.giver || short(x.team) || x.name).split(',')[0], d: `${whereShort(here, at)}${left != null && left <= 100 ? ` · ⏳${Math.max(0, left)}` : ''}`, title: `${x.name} — ${x.giver || 'a villager'}` },
       pill: { cls: 'quest', text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${short(x.team)})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}${left != null && left <= 30 ? ` · ⏳ ${Math.max(0, left)}` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${left != null ? ` — ${Math.max(0, left)} rounds left` : ''}${at ? ' — click: walk there' : ''}` },
       html: `<div class="lb-name">🤝 ${escHtml(x.name)}</div>
-        <div class="lb-need">${escHtml(x.need)}</div>
+        <div class="lb-need">${escHtml(x.need)} <span class="dim">— kept by itself the moment it is done, wherever you are</span></div>
         <div class="lb-who">${escHtml(x.giver || 'a villager')}${x.team ? ` · ${escHtml(x.team)}` : ''}${x.guild ? `<span class="lb-guild">🏛 ${escHtml(x.guild)}</span>` : ''}</div>
         <div class="lb-meta">${at ? `<span class="lb-dist">🧭 ${escHtml(x.goal ? `${x.goal}: ` : '')}${escHtml(whereWords(here, at))}</span>` : ''}${home && (!at || home.q !== at.q || home.r !== at.r) ? `<span class="lb-dist dim">giver ${escHtml(whereWords(here, home))}</span>` : ''}
         ${left != null ? `<span class="lb-exp">⏳ ${left > 0 ? `${left} round${left === 1 ? '' : 's'} left` : 'expires now'} · turn ${x.until}</span>` : ''}</div>` };
   });
-  const icon = { village: '🏘', outpost: '🛖', lair: '🐉', den: '🐺', hive: '🐝' };
+  const icon = { village: '🏘', outpost: '🛖', lair: '🐉', den: '🐺', hive: '🐝', hint: '📚' };
   return guideList().map(x => {
     let info = '';
-    if (x.v) {
+    if (x.hint) info = `<div class="lb-who">${escHtml(x.hint.where || '')}</div>${x.hint.by ? `<div class="lb-meta dim">told by ${escHtml(x.hint.by)}</div>` : ''}`;
+    else if (x.v) {
       const rp = x.rp, standing = x.rep < (rp.hostile ?? 30) ? 'hostile' : x.rep >= (rp.ally_all ?? 90) ? 'ally' : x.rep >= (rp.enter ?? 60) ? 'welcome' : 'stranger';
       const gs = state.villageGuilds?.[x.id] || [];
       const stash = (state.dragonStash || []).find(s => s.v === x.id);
@@ -1911,7 +1945,8 @@ function logEntries(kind) {
       info = `<div class="lb-who">${st?.broken ? `<span class="d-bad">broken</span>${Number.isInteger(st.broken.turn) ? ` on turn ${st.broken.turn}` : ''} — nothing lairs there now` : st?.cleared ? '<span class="d-good">guardians fallen</span> — stand on it with a raid to break it' : gn ? `${gn - fallen}/${gn} guardian${gn === 1 ? '' : 's'} stand` : 'guarded'}</div>`;
     }
     const at = { q: x.q, r: x.r };
-    return { key: `g:${x.id}`, at, dist: x.dist, cls: `guide ${x.kind}${x.v && visitedVillages().has(x.id) ? ' known' : ''}`, to: { ...at, team: x.name, race_name: x.race || x.kind, ...(x.v ? { wall: x.v.wall } : {}) },
+    const call = x.hint ? null : x.v ? { v: x.id, q: x.q, r: x.r, kind: x.kind, name: x.name, pen: x.kind === 'outpost' ? 5 : 20 } : x.st?.broken ? null : { q: x.q, r: x.r, kind: x.kind, name: x.name, pen: 5 };
+    return { key: `g:${x.id}`, at, dist: x.dist, call, cls: `guide ${x.kind}${x.v && visitedVillages().has(x.id) ? ' known' : ''}`, to: { ...at, team: x.name, race_name: x.race || x.kind, ...(x.v ? { wall: x.v.wall } : {}) },
       mk: { icon: icon[x.kind] || '📍', label: short(x.name), d: whereShort(here, at), title: `${x.name}${x.race ? ` (${x.race})` : ''}` },
       pill: { cls: x.v ? 'village far' : 'quest', text: `${icon[x.kind] || '📍'} ${short(x.name)}${x.race ? ` (${x.race})` : ''} — ${whereWords(here, at)}`, title: `${x.name} — click: walk there` },
       html: `<div class="lb-name">${icon[x.kind] || '📍'} ${escHtml(x.name)}</div><div class="lb-kind">${x.kind}</div>${info}<div class="lb-meta"><span class="lb-dist">🧭 ${escHtml(whereWords(here, at))}</span></div>` };
@@ -1994,7 +2029,36 @@ function openLogPopup(kind) {
   logPopupSig = '';
   if (logPopupKind) { if (kind === 'guide') guideList(true); renderLogPopup(); }
 }
-let logSel = null;   // the marker whose box shows under the map (its key)
+let logSel = null, logTap = { key: '', at: 0 };   // the marker whose box shows under the map (its key); the last tap
+// A box's card under the map: its text and buttons — pin / unpin, walk there, abandon (a quest), and the raid call of a
+// guild Master or a village ruler (user 2026-12-23: "the button sits next to 'walk there' on the pinned place": −20 % a
+// village, −5 % an outpost / Lair / Den / Hive, with the guild I lead or the village I rule; tap twice).
+function logCardEl(e, walk) {
+  const order = pinOrder(), n = pinNo(e.key), c = document.createElement('div'), calls = state.guildCall || [];
+  c.className = `lp-detail lb ${e.cls}${n ? ' tracked' : ''}`;
+  const call = e.call && calls.length ? `<button type="button" class="lb-call" title="${escHtml(calls.map(a => a.name).join(' / '))} — for ${GUILD_CALL_TURNS_UI} turns">⚔ raid it (${escHtml(calls[0].name)}, −${e.call.pen}%)</button>` : '';
+  c.innerHTML = `${e.html}<div class="lp-acts"><button type="button" class="pin">${n ? `📌 ${n} — unpin` : `📍 pin as ${order.length + 1}`}</button>${e.to ? '<button type="button" class="go">🚶 walk there</button>' : ''}${call}${e.abandon ? '<button type="button" class="lb-abandon">✖ abandon</button>' : ''}</div>`;
+  c.querySelector('.pin').addEventListener('click', (ev) => { ev.stopPropagation(); toggleTracked(e.key); });
+  c.querySelector('.go')?.addEventListener('click', (ev) => { ev.stopPropagation(); walk(e); });
+  // abandon a quest (2026-12-22): tap ✖, then "abandon?" within 4 s — −10 % with its village, counted on the profile
+  const b = c.querySelector('.lb-abandon');
+  b?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!b.classList.contains('arm')) { b.classList.add('arm'); b.textContent = '✖ abandon? tap again'; setTimeout(() => { b.classList.remove('arm'); b.textContent = '✖ abandon'; }, 4000); return; }
+    send({ kind: 'quest_abandon', id: e.abandon });
+    b.disabled = true; logSel = null;
+  });
+  const cb = c.querySelector('.lb-call');
+  cb?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!cb.classList.contains('arm')) { const was = cb.textContent; cb.classList.add('arm'); cb.textContent = `⚔ raid it for ${GUILD_CALL_TURNS_UI} turns? tap again`; setTimeout(() => { cb.classList.remove('arm'); cb.textContent = was; }, 4000); return; }
+    send({ kind: 'guild_call', target: e.call, by: calls[0].guild || calls[0].ruler });
+    cb.disabled = true;
+    logUI(`⚔ raid call: ${e.mk?.label || ''}`, 'phase');
+  });
+  return c;
+}
+const GUILD_CALL_TURNS_UI = 200;
 function renderLogPopup() {
   const el = document.getElementById('log-popup');
   if (!el || !logPopupKind) return;
@@ -2004,7 +2068,7 @@ function renderLogPopup() {
   const g = logPopupKind === 'guide' ? guideList() : [];
   const sub = (logPopupKind === 'quests' ? `${es.filter(e => e.abandon).length}/10 taken` : logPopupKind === 'agenda' ? `${es.length} promise${es.length === 1 ? '' : 's'}`
     : `${g.filter(x => x.kind === 'village').length} villages · ${g.filter(x => x.kind === 'outpost').length} outposts · ${g.filter(x => !x.v).length} lairs / dens / hives`) + ` · ${mine.length ? `route: ${mine.map(k => pinNo(k)).join(' → ')}` : 'no pin: the closest is on top'}`;
-  const foot = `north ↑ · east → · the farthest on the rim · tap a mark: its card · double-tap: walk there · 📌 pins it — the pins are numbered in the order you pin them: your route (the labels on top follow it)${logPopupKind === 'quests' ? ' · quests have no due date · ✖ abandons one: its village thinks 10% less of you, your profile counts it' : ''}${logPopupKind === 'agenda' ? ' · a promise lasts 300 rounds — not kept, the villager leaves you and its guild trusts you 3% less' : logPopupKind === 'guide' ? ` · villages / outposts within ${LOG_GUIDE_VILLAGES} hexes, lairs / dens / hives within ${LOG_GUIDE_DENS}` : ''}`;
+  const foot = `north ↑ · east → · the farthest on the rim · tap a mark: its card · double-tap: pin / unpin · 📌 pins it — the pins are numbered in the order you pin them: your route (the labels on top follow it)${logPopupKind === 'quests' ? ' · quests have no due date · ✖ abandons one: its village thinks 10% less of you, your profile counts it' : ''}${logPopupKind === 'agenda' ? ' · a promise lasts 300 rounds — not kept, the villager leaves you and its guild trusts you 3% less' : logPopupKind === 'guide' ? ` · villages / outposts within ${LOG_GUIDE_VILLAGES} hexes, lairs / dens / hives within ${LOG_GUIDE_DENS}` : ''}`;
   const list = el.querySelector('.lp-list');
   const W = Math.max(280, Math.min(900, (list.clientWidth || 640) - 24)), H = Math.round(Math.max(220, Math.min(W * 0.72, window.innerHeight * 0.58)));
   const lay = mapLayout(es, here, W, H, document.documentElement.classList.contains('mobile') ? 0.75 : 1);
@@ -2024,9 +2088,32 @@ function renderLogPopup() {
     return;
   }
   const walk = (e) => { if (e.to) { walkTowardsVillage({ ...e.to }); openLogPopup(null); } };
-  const select = (key) => { logSel = logSel === key ? null : key; logPopupSig = ''; renderLogPopup(); };
+  // a tap opens / closes the mark's card; a double tap (2026-12-23: "pins should be able to be added and removed by
+  // double click") pins / unpins it — counted by hand: a phone's WebView sends no dblclick for a double tap
+  const select = (key) => {
+    const now = Date.now(), dbl = logTap.key === key && now - logTap.at < 400;
+    logTap = dbl ? { key: '', at: 0 } : { key, at: now };
+    if (dbl) { logSel = key; toggleTracked(key); return; }
+    logSel = logSel === key ? null : key; logPopupSig = ''; renderLogPopup();
+  };
   const map = document.createElement('div');
   map.className = `lp-map ${logPopupKind}`;
+  // zooming in on the map (user 2026-12-23) opens the tiles at the selected mark (else where I stand): the wheel up,
+  // or two fingers spreading
+  const toTiles = () => {
+    const at = es.find(e => e.key === logSel)?.at || null;
+    openLogPopup(null);
+    if (at && Number.isInteger(at.q)) rendererRef?.centreOn?.(at.q, at.r); else rendererRef?.recentre?.();
+    rendererRef?.setZoom?.(0.6);
+  };
+  map.addEventListener('wheel', (ev) => { if (ev.deltaY < 0) { ev.preventDefault(); toTiles(); } }, { passive: false });
+  const pinchAt = { d: 0 };
+  map.addEventListener('touchstart', (ev) => { if (ev.touches.length >= 2) pinchAt.d = Math.hypot(ev.touches[0].clientX - ev.touches[1].clientX, ev.touches[0].clientY - ev.touches[1].clientY); }, { passive: true });
+  map.addEventListener('touchmove', (ev) => {
+    if (ev.touches.length < 2 || !pinchAt.d) return;
+    const d = Math.hypot(ev.touches[0].clientX - ev.touches[1].clientX, ev.touches[0].clientY - ev.touches[1].clientY);
+    if (d > pinchAt.d * 1.3) { pinchAt.d = 0; toTiles(); }
+  }, { passive: true });
   map.style.width = `${W}px`; map.style.height = `${H}px`;
   // the route: me → pin 1 → pin 2 … (the pins on this map, in their numbers' order)
   const pinned = lay.marks.filter(m => tracked.has(m.e.key)).sort((a, b) => pinNo(a.e.key) - pinNo(b.e.key));
@@ -2037,30 +2124,24 @@ function renderLogPopup() {
     const e = m.e, n = pinNo(e.key), d = document.createElement('div');
     d.className = `mk ${m.band}${m.compact ? ' compact' : ''} ${e.cls}${n ? ' tracked' : ''}${logSel === e.key ? ' sel' : ''}`;
     d.style.left = `${m.x}px`; d.style.top = `${m.y}px`;
-    d.title = `${e.mk?.title || e.mk?.label || ''} — tap: its card · double-tap: walk there`;
+    d.title = `${e.mk?.title || e.mk?.label || ''} — tap: its card · double-tap: pin / unpin`;
     d.innerHTML = `<span class="mk-ic">${e.mk?.icon || '📍'}</span><span class="mk-tx"><span class="mk-lb">${escHtml(e.mk?.label || '')}</span><span class="mk-d">${escHtml(e.mk?.d || '')}</span></span>${n ? `<span class="pin-no">${n}</span>` : ''}`;
     d.addEventListener('click', (ev) => { ev.stopPropagation(); select(e.key); });
-    d.addEventListener('dblclick', (ev) => { ev.stopPropagation(); walk(e); });
     map.appendChild(d);
   }
   list.appendChild(map);
   // the selected mark's card (the box it was before), with its buttons
   const sel = es.find(e => e.key === logSel);
-  if (sel) {
-    const n = pinNo(sel.key), c = document.createElement('div');
-    c.className = `lp-detail lb ${sel.cls}${n ? ' tracked' : ''}`;
-    c.innerHTML = `${sel.html}<div class="lp-acts"><button type="button" class="pin">${n ? `📌 ${n} — unpin` : `📍 pin as ${order.length + 1}`}</button>${sel.to ? '<button type="button" class="go">🚶 walk there</button>' : ''}${sel.abandon ? '<button type="button" class="lb-abandon">✖ abandon</button>' : ''}</div>`;
-    c.querySelector('.pin').addEventListener('click', (ev) => { ev.stopPropagation(); toggleTracked(sel.key); });
-    c.querySelector('.go')?.addEventListener('click', (ev) => { ev.stopPropagation(); walk(sel); });
-    // abandon a quest (2026-12-22): tap ✖, then "abandon?" within 4 s — −10 % with its village, counted on the profile
-    const b = c.querySelector('.lb-abandon');
-    b?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      if (!b.classList.contains('arm')) { b.classList.add('arm'); b.textContent = '✖ abandon? tap again'; setTimeout(() => { b.classList.remove('arm'); b.textContent = '✖ abandon'; }, 4000); return; }
-      send({ kind: 'quest_abandon', id: sel.abandon });
-      b.disabled = true; logSel = null;
-    });
-    list.appendChild(c);
+  if (sel) list.appendChild(logCardEl(sel, walk));
+  // every pin of the three boxes (user 2026-12-23: "list all pinned places, quests and agendas below the map with info —
+  // not only the selected one"): in route order, each with its card and buttons
+  const allEs = [...logEntries('quests'), ...logEntries('agenda'), ...logEntries('guide')];
+  const pinsAll = order.map(k => allEs.find(e => e.key === k)).filter(e => e && e.key !== logSel);
+  if (pinsAll.length) {
+    const h = document.createElement('div');
+    h.className = 'lp-rest-head lp-pins-head'; h.textContent = `📌 your pins — the route ${order.map(k => pinNo(k)).filter(Boolean).join(' → ')}`;
+    list.appendChild(h);
+    for (const e of pinsAll) list.appendChild(logCardEl(e, walk));
   }
   if (lay.rest.length) {
     const h = document.createElement('div');
@@ -2101,6 +2182,7 @@ function wireLogPiles() {
     document.getElementById(id)?.addEventListener('click', (e) => { e.stopPropagation(); openLogPopup(kind); });
   }
   touchScroll(document.querySelector('#object-card .oc-body'));
+  touchScroll(document.getElementById('hover-card'));   // a tapped unit's card scrolls on the phone (2026-12-23)
   touchScroll(document.getElementById('ap-list'));
 }
 // The archive popup's read-only Dragon stash list (user 2026-12-21; peer stashAllForUI): what my profile keeps with each
@@ -2331,7 +2413,7 @@ function updateGuidePills() {
       items.push({ cls: 'quest', key: `q:${x.id}`, text: `🔮 Vision: ${x.name}${here && at ? ` — ${where(at)}` : ''}`, title: `${x.name} lies in the ${x.where || 'building'} at (${x.q},${x.r})${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.where || x.name, race_name: 'Vision' } : null });
       continue;
     }
-    const head = `📜 ${x.team ? `${x.team.replace(/ (Village|Outpost)$/, '')}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `bring ${x.need} — you carry it` : `Bring me ${x.need}`}`;
+    const head = `📜 ${x.team ? `${x.team.replace(/ (Village|Outpost)$/, '')}${x.race ? ` (${x.race})` : ''} ` : ''}quest: ${x.ready ? `done — walk into the giver's village: handed in by itself` : `Bring me ${x.need}`}`;
     items.push({ cls: `quest${x.ready ? ' ready' : ''}`, key: `q:${x.id}`, text: `${head}${here && at ? ` — ${x.goal && !x.ready ? `${x.goal}: ` : ''}${where(at)}` : ''}`, title: `${x.name}${x.giver ? ` — asked by ${x.giver}` : ''}${at ? (x.goal && !x.ready ? ` — the goal: ${x.goal} — click: walk there` : ' — click: walk towards the village') : ''}`, to: at });
   }
   const sig = items.map(i => `${i.key}|${i.text}|${i.cls}`).join('\n');
@@ -2498,7 +2580,9 @@ function renderRoster() {
     const nameOf = id => state.entities.find(p => p.peer_id === id)?.name || peerShort(id);
     const extraPills = [
       links.length && allPerms.some(id => fxUi(id).link) ? `<span class="pill perm" title="Spirit Link">🔗 ${links.map(l => `${nameOf(l.from)} ${l.stat}`).join(', ')}</span>` : '',
-      afflictions.length ? `<span class="pill perm" title="afflicted">😵 ${afflictions.map(a => `${a.effect_id.replace(/^effect_/, '')} by ${nameOf(a.by)}`).join(', ')}</span>` : '',
+      // one pill per affliction (2026-12-23, user: "when I have an Ember Weaver fear I cannot click it in order to try to
+      // point by removing it"): a tap aims my Rule 24 emission at the permanent its holder keeps it with
+      ...afflictions.map(a => `<span class="pill perm aff clickable" data-aff="${escHtml(a.effect_id)}" data-aff-by="${escHtml(a.by || '')}" title="afflicted by ${escHtml(nameOf(a.by))} — tap: emit at its ${escHtml(a.effect_id.replace(/^effect_/, '').replace(/_/g, ' '))} (Rule 24, next to it)">😵 ${escHtml(a.effect_id.replace(/^effect_/, ''))} by ${escHtml(nameOf(a.by))}</span>`),
       traps.length ? `<span class="pill perm" title="${mine ? traps.map(t => `${t.effect_id.replace(/^effect_/, '')} at (${t.q},${t.r})`).join(', ') : 'traps laid (face down)'}">🪤 ${traps.length}</span>` : '',
     ].join('');
     // Class card (user ruling 2026-10-30): every unit shows its class with one chip per colour (the stat group of
@@ -2634,6 +2718,14 @@ function renderRoster() {
       // Skill cards inside this row shouldn't toggle the log filter when the
       // user is reading one — only the empty region / name counts.
       if (ev.target.closest('.skill-card') || ev.target.closest('.perm-toggle')) return;
+      const affEl = ev.target.closest('[data-aff]');
+      if (affEl) {
+        ev.stopPropagation();
+        const h = state.entities.find(p => p.peer_id === affEl.dataset.affBy), pid = affEl.dataset.aff;
+        if (!h) { logUI(`⚒ ${pid.replace(/^effect_/, '')}: its holder is not in view`, 'phase'); return; }
+        destroyRosterPerm(h, pid, permStats(pid)); showPermInfo(h, pid, permStats(pid), ev.clientX, ev.clientY);
+        return;
+      }
       const tempEl = ev.target.closest('[data-temp]');
       if (tempEl) { ev.stopPropagation(); if (isEnemyRow) destroyRosterPerm(e, tempEl.dataset.temp, [tempEl.dataset.tempStat].filter(Boolean), `${tempEl.dataset.tempStat} Fortress bonus`); return; }
       // The portrait: centre the map on that unit (my own = follow my hero again) — user 2026-12-01.
@@ -2942,6 +3034,7 @@ onEntityExtraReady(() => { _hoverCardKey = null; });
 // A unit's info (portrait, hp, stats, class, permanents, my held skills): the hover card's body, also shown inside the
 // talk card of a unit I lead / a friendly hero (user 2026-12-01: the commands dialogue had hidden its stats and class).
 function fillUnitCard(card, p) {
+  const keepScroll = card.scrollTop;   // (a rebuild while I read a long card on the phone keeps my place — 2026-12-23)
   const res = resOf(p);
     const sub = res ? `${res._entryName || ''}${res.wbc3_name ? ' · ' + res.wbc3_name : ''}${res.wbc3_race ? ' (' + res.wbc3_race + ')' : ''}` : (p.source_id || '');
     const srcPath = res?.sprites?.info?.path || res?.portrait?.path || '';
@@ -3013,9 +3106,18 @@ function fillUnitCard(card, p) {
         powerBadge: it.id?.startsWith('class_') ? null : (hovPower[it.id] || null),
       }));
       fillSkillCardStack(permWrap, items, { variant: 'tooltip', badge: 'perm' });
+      // an enemy's permanents on its tapped card (2026-12-23, user: "I should be able to point buy against every permanent
+      // from the monster holder"): each one aims my Rule 24 emission at it, as its roster row does (next to it)
+      if (!isSelf && !sameSide(p) && p.life > 0) [...permWrap.children].forEach((n, i) => {
+        const id = items[i]?.id;
+        if (!id || id.startsWith('class_')) return;
+        n.classList.add('clickable');
+        n.addEventListener('click', (ev) => { ev.stopPropagation(); destroyRosterPerm(p, id, permStats(id)); showPermInfo(p, id, permStats(id), ev.clientX, ev.clientY); });
+      });
     }
     const skillWrap = card.querySelector('.hc-skills');
     if (skillWrap) fillSkillCardStack(skillWrap, heldSkillIds, { variant: 'tooltip' });
+    card.scrollTop = keepScroll;
 }
 function renderHoverCard(clientX, clientY) {
   const card = document.getElementById('hover-card');
@@ -3368,6 +3470,7 @@ function parleyDone(id) { document.querySelector(`.parley-ask[data-id="${CSS.esc
 // The village Dragon's stash (user 2026-11-30, peer.mjs stashMove): "Depose to dragon stash:" lists my free archive
 // cards, "Withdraw from dragon stash:" what my profile keeps with this Dragon. Click a card = move it; my peer answers
 // with the talk card and the list again (the popup refreshes). ✕ closes it.
+const rewardShown = new Set();   // quest ids whose reward popup I closed by picking
 function stashPopup(m) {
   const s = m.stash;
   let box = document.getElementById('stash-popup');
@@ -3375,20 +3478,33 @@ function stashPopup(m) {
   box.dataset.npc = m.npc; box.dataset.mode = s.mode;
   box.innerHTML = '';
   const head = document.createElement('div'); head.className = 'parley-text';
-  head.textContent = `🐉 ${s.dragon || 'The Dragon'} of ${s.village || 'the village'} — ${s.mode === 'withdraw' ? 'Withdraw from dragon stash:' : 'Depose to dragon stash:'}`;
+  const FAV_HEAD = { forge: `⚒ ${s.dragon || 'The Smith'} of ${s.village || 'the village'} — choose the ${s.tier === 'legendary' ? 'Legendary' : 'Epic'} item to forge (once per 200 turns)`,
+    where: `📚 ${s.dragon || 'The Bard'} — where to find ${s.kind === 'skill' ? 'a skill' : 'an effect'} (pick one: it goes on your Map; once per 200 turns)`,
+    thief: `🗝 ${s.dragon || 'Your thief'} — who carries what (pick a card: it steals for it, ${'30'}% a steal; once per 200 turns)`,
+    reward: `🎁 ${s.dragon || 'The quest giver'} — ${s.village || 'your quest'}: choose your ${s.tier === 'legendary' ? 'Legendary' : 'Epic'} reward` };
+  head.textContent = FAV_HEAD[s.mode] ? `${FAV_HEAD[s.mode]}${s.wait ? ` · again in ${s.wait} turns` : ''}:` : s.mode === 'trade' ? `🤝 ${s.dragon || 'The trader'} of ${s.village || 'the village'} — pick a card (you pay a skill card)${s.wait ? ` · next pick in ${s.wait} turns` : ''}:` : `🐉 ${s.dragon || 'The Dragon'} of ${s.village || 'the village'} — ${s.mode === 'withdraw' ? 'Withdraw from dragon stash:' : 'Depose to dragon stash:'}`;
   const close = document.createElement('button'); close.type = 'button'; close.className = 'parley-no stash-close'; close.textContent = '✕'; close.title = 'close';
   close.onclick = (ev) => { ev.stopPropagation(); box.remove(); };
   head.prepend(close);
   box.appendChild(head);
-  if (m.answer?.text && (m.answer.topic === 'stash_in' || m.answer.topic === 'stash_out')) { const a = document.createElement('div'); a.className = 'stash-answer'; a.textContent = m.answer.text; box.appendChild(a); }
+  if (m.answer?.text && (m.answer.topic === 'stash_in' || m.answer.topic === 'stash_out' || m.answer.topic === 'wares_pick' || /^fav_(forge|where_|thief_task)/.test(m.answer.topic))) { const a = document.createElement('div'); a.className = 'stash-answer'; a.textContent = m.answer.text; box.appendChild(a); }
   const list = document.createElement('div'); list.className = 'stash-list';
-  if (!s.cards?.length) { const e = document.createElement('div'); e.className = 'stash-empty'; e.textContent = s.mode === 'withdraw' ? 'Nothing of yours is kept here.' : 'No free card in your archive.'; list.appendChild(e); }
+  if (!s.cards?.length) { const e = document.createElement('div'); e.className = 'stash-empty'; e.textContent = s.mode === 'trade' ? 'Nothing on the table today.' : s.mode === 'withdraw' ? 'Nothing of yours is kept here.' : 'No free card in your archive.'; list.appendChild(e); }
   for (const c of s.cards || []) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'parley-yes stash-card';
-    b.textContent = `${c.kind === 'skill' ? '✦' : '◆'} ${c.name || c.id}`; b.title = `${c.kind} ${c.id}${c.card?.ref ? ' (proposal card)' : ''}`;
+    b.textContent = `${c.kind === 'charge' ? '🌟' : c.kind === 'skill' ? '✦' : '◆'} ${c.name || c.id}${c.where ? ` — ${c.where}` : ''}`; b.title = `${c.kind} ${c.id}${c.cat ? ` (${c.cat})` : ''}${c.card?.ref ? ' (proposal card)' : ''}`;
+    if (c.where) b.classList.add('stash-where');
     b.onclick = (ev) => {
       ev.stopPropagation();
       for (const x of list.querySelectorAll('button')) x.disabled = true;   // one move per click; the answer re-draws the list
+      if (s.mode === 'trade') { send({ kind: 'trade_pick', npc: m.npc, card: c.card }); logUI(`🤝 trade: ${c.name || c.id}`, 'phase'); return; }   // 2026-12-23: the trader at 70 %
+      if (FAV_HEAD[s.mode]) {   // 2026-12-23: the 200-turn favours + the quest reward — one pick, the popup closes
+        send({ kind: 'favour_pick', mode: s.mode, npc: m.npc || '', id: c.id, card: c.card || null, qid: s.qid || '' });
+        if (s.mode === 'reward') rewardShown.add(s.qid);
+        logUI(`${s.mode === 'reward' ? '🎁' : s.mode === 'forge' ? '⚒' : s.mode === 'thief' ? '🗝' : '📚'} ${c.name || c.id}`, 'phase');
+        box.remove();
+        return;
+      }
       send(s.mode === 'withdraw' ? { kind: 'stash_move', npc: m.npc, op: 'withdraw', dep: c.dep } : { kind: 'stash_move', npc: m.npc, op: 'deposit', card: c.card });
       logUI(`🐉 ${s.mode === 'withdraw' ? 'withdraw' : 'deposit'}: ${c.name || c.id}`, 'phase');
     };
@@ -4286,6 +4402,13 @@ function connect() {
         if (m.charges && typeof m.charges === 'object') state.charges = m.charges;   // phase E: Smith charges
         if (Array.isArray(m.dragon_stash)) { state.dragonStash = m.dragon_stash.slice(0, 40); if (!document.getElementById('archive-popup')?.hidden) renderStashSection(); }   // 2026-12-21
         if (Array.isArray(m.quest_log)) state.questLog = m.quest_log.slice(0, 16).map(x => ({ ...x, name: cleanSayUI(x.name, 80), need: cleanSayUI(x.need, 80), giver: cleanSayUI(x.giver, 60), team: cleanSayUI(x.team, 60), race: cleanSayUI(x.race, 40) }));   // 2026-12-05 quest log
+        if (Array.isArray(m.guild_call)) state.guildCall = m.guild_call;
+        if (m.hint && Number.isInteger(m.hint.q)) addHint(m.hint);   // 2026-12-23: the Bard's answer → a remembered Map mark, pinned
+        if (Array.isArray(m.reward_offers)) {   // 2026-12-23: a quest giver at 70 % / 90 % — choose the reward
+          state.rewardOffers = m.reward_offers;
+          const o = m.reward_offers.find(x => !rewardShown.has(x.qid));
+          if (o && document.getElementById('stash-popup')?.dataset.mode !== 'reward') stashPopup({ npc: '', stash: { mode: 'reward', qid: o.qid, tier: o.tier, dragon: o.giver, village: o.name, cards: o.cards } });
+        }   // 2026-12-23: I am a guild Master / a ruler → raid calls on the map
         if (m.village_guilds && typeof m.village_guilds === 'object') state.villageGuilds = m.village_guilds;   // 2026-12-20: the guilds of the villages near me (peer villageGuildsNear)
         if (Array.isArray(m.ptowers)) state.ptowers = m.ptowers;
         if (m.banned && typeof m.banned === 'object') state.banned = m.banned;   // 2026-11-30: codes my charged items forbid this action   // 2026-11-30: player towers near me (peer.mjs ptowersForUI)
@@ -4630,7 +4753,12 @@ function connect() {
         if (state.ui.objectCard?.talk === m.npc) showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
       }
       if (m.kind === 'comic' && m.comic) comicOpen(m.comic);   // the comic of an agenda I completed (2026-12-20)
-      if (m.kind === 'talk' && m.stash) stashPopup(m);   // the village Dragon's stash (2026-11-30): its card list
+      if (m.kind === 'talk' && m.stash) stashPopup(m);
+      if (m.kind === 'talk' && m.pick?.npc) {   // 2026-12-23: my ambusher / thief waits for the unit (or building) I tap next
+        state.ui.pickArm = { ...m.pick, at: Date.now() };
+        hideObjectCard();
+        logUI(`${m.pick.mode === 'steal' ? '🗝' : '🗡️'} ${m.pick.name || 'your unit'}: tap ${m.pick.mode === 'steal' ? 'the unit to steal from' : 'a unit to strike or a building to sabotage'} (empty ground: cancel)`, 'phase');
+      }   // the village Dragon's stash (2026-11-30): its card list
       if (m.kind === 'standoff') {
         logUI(m.winner ? `standoff — only ${m.winner} remains; rounds continue until a challenger joins` : 'a challenger has arrived — the fight resumes', 'damage');
       }
@@ -5460,6 +5588,8 @@ function wireInput() {
   window.__chaosDebug = () => ({ queuedLabel: queuedLabel(), badges: { ...(state.ui.revealBadges || {}) }, icons: state.ui.floatingIcons.map(f => f.skill || f.action), towerShots: (state.ui.towerShots || []).map(s => ({ id: s.id, from: s.from, to: s.to, hit: s.hit, ageMs: Math.round(performance.now() - s.startAt) })) });
 
   // ws handler needs this to trigger attack animations on reveal.
+  // zooming the tiles out past the farthest (user 2026-12-23) opens the Map (renderer zoomPastMin)
+  state.ui.onZoomPastMin = () => { if (logPopupKind !== 'guide') openLogPopup('guide'); };
   const renderer = rendererRef = createRenderer(canvas, {
     get entities() {
       return state.entities.filter(p => !hiddenFromMe(p)).map(p => {
@@ -5598,6 +5728,18 @@ function wireInput() {
 
   canvas.addEventListener('click', (ev) => {
     if (renderer.wasDrag()) return;   // the button-up that ended a map pan is not a click
+    // A pick (2026-12-23): the next tap names my ambusher's / thief's target — a unit, a building (ambush), else cancels
+    const pa = state.ui.pickArm;
+    if (pa && Date.now() - pa.at < 120_000) {
+      state.ui.pickArm = null;
+      const rc = canvas.getBoundingClientRect(), px0 = ev.clientX - rc.left, py0 = ev.clientY - rc.top;
+      const t0 = renderer.pickHex(px0, py0, knownHex), u0 = t0 ? entityAtPixel(px0, py0) : null;
+      if (u0 && u0.peer_id !== state.myPeerId) { send({ kind: 'pick', mode: pa.mode, npc: pa.npc, peer: u0.peer_id }); logUI(`${pa.mode === 'steal' ? '🗝' : '🗡️'} → ${u0.name}`, 'phase', { peerId: u0.peer_id }); return; }
+      if (t0 && pa.mode === 'ambush' && objectAt(t0.q, t0.r)) { send({ kind: 'pick', mode: pa.mode, npc: pa.npc, q: t0.q, r: t0.r }); logUI(`🗡️ → the building at (${t0.q},${t0.r})`, 'phase'); return; }
+      logUI('pick cancelled', 'phase');
+      return;
+    }
+    if (pa) state.ui.pickArm = null;
     // Touch has no right button, so on the phone a tap IS the right-click
     // gesture (Move / EM along a route, Attack-step, attack a foe; a second
     // tap within 500ms commits). A tile-target effect waiting for its tile

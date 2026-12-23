@@ -66,13 +66,13 @@ const others = Object.entries(cat.behaviours.races).filter(([r]) => r !== 'race_
 const ways = Object.entries(cat.behaviours.patterns).filter(([r]) => r !== 'race_orcs').flatMap(([, l]) => l);
 const Q = quizFallback(B, others, 's:quiz', ways);
 eq("Q2: the pattern's first priority, the wrong ones other villages' (no \"I do it for …\")", [Q.questions[1].answers[Q.questions[1].correct - 1], Q.questions[1].answers.every(a => !/^I do it for/.test(a))], [`${B.pattern.priorities[0].charAt(0).toUpperCase()}${B.pattern.priorities[0].slice(1)}.`, true]);
-eq('fallback quiz: 2 questions × 4 answers, one right, emoji marked', [Q.questions.length, Q.questions.every(q => q.answers.length === 4 && new Set(q.answers).size === 4 && q.correct >= 1 && q.correct <= 4), /🧩/.test(Q.questions[0].q), /🎭/.test(Q.questions[1].q)], [2, true, true, true]);
+eq('fallback quiz: 2 questions × 3 answers (2026-12-23), one right, emoji marked', [Q.questions.length, Q.questions.every(q => q.answers.length === 3 && new Set(q.answers).size === 3 && q.correct >= 1 && q.correct <= 3), /🧩/.test(Q.questions[0].q), /🎭/.test(Q.questions[1].q)], [2, true, true, true]);
 eq('Q1 right answer is from the race model', [...B.race.values, ...B.race.fears].map(x => x.toLowerCase()).includes(Q.questions[0].answers[Q.questions[0].correct - 1].toLowerCase()), true);
 eq('the same seed, the same quiz', JSON.stringify(quizFallback(B, others, 's:quiz', ways)) === JSON.stringify(Q), true);
 const c1 = Q.questions[0].correct, c2 = Q.questions[1].correct, w = (c) => (c % 4) + 1;
-eq('all-or-nothing: +5 / 0 / −5', [quizScore(Q, [c1, c2]), quizScore(Q, [c1, w(c2)]), quizScore(Q, [w(c1), c2]), quizScore(Q, [w(c1), w(c2)])], [5, 0, 0, -5]);
+eq('all-or-nothing: +5 / 0 / 0 (2026-12-23: no penalty)', [quizScore(Q, [c1, c2]), quizScore(Q, [c1, w(c2)]), quizScore(Q, [w(c1), c2]), quizScore(Q, [w(c1), w(c2)])], [5, 0, 0, 0]);
 eq('an 8B quiz parses only when whole', [!!parseQuiz({ questions: Q.questions }), parseQuiz({ questions: [Q.questions[0]] }), parseQuiz({ questions: [Q.questions[0], { ...Q.questions[1], correct: 7 }] })], [true, null, null]);
-eq('the quiz schema: 2 × 4', [quizSchema().properties.questions.minItems, quizSchema().properties.questions.items.properties.answers.minItems], [2, 4]);
+eq('the quiz schema: 2 × 3', [quizSchema().properties.questions.minItems, quizSchema().properties.questions.items.properties.answers.minItems], [2, 3]);
 // ---- profiles
 const P = profileFallback(B, 1);
 eq('a profile without the 8B: greeting, 3 interests, 3 goods, a question', [!!P.greeting, P.interests.length, P.goods.length, /\?/.test(P.ask)], [true, 3, 3, true]);
@@ -95,5 +95,7 @@ eq('renewal after 200 turns, heroes share within 15', [MIND_REGEN_TURNS, MIND_NE
 const fk = (status, body) => async () => ({ ok: status === 200, status, json: async () => body });
 eq('the 8B is free: every slot idle; no /slots counts free; no answer busy', [await slotsFree({ url: 'http://x' }, { fetchImpl: fk(200, [{ is_processing: false }, { is_processing: false }]) }), await slotsFree({ url: 'http://x' }, { fetchImpl: fk(200, [{ is_processing: false }, { is_processing: true }]) }), await slotsFree({ url: 'http://x' }, { fetchImpl: fk(404, null) }), await slotsFree({ url: 'http://x' }, { fetchImpl: async () => { throw new Error('down'); } })], [true, false, true, false]);
 eq('seeded: same string, same stream', [seeded('x')(), seeded('x')() === seeded('y')()], [seeded('x')(), false]);
+// 2026-12-23: an older 4-answer quiz is read with 3 (its last wrong answer dropped, the right one kept)
+{ const o = parseQuiz({ questions: [{ q: "a", answers: ["w1", "R", "w2", "w3"], correct: 2 }, { q: "b", answers: ["w1", "w2", "w3", "R"], correct: 4 }] }); eq("4-answer quiz read as 3", o?.questions.map(q => [q.answers.join("|"), q.answers[q.correct - 1]]), [["w1|R|w2", "R"], ["w1|w2|R", "R"]]); }
 console.log(fails ? `${fails} npc mind check(s) FAILED` : 'all npc mind checks passed');
 process.exit(fails ? 1 : 0);

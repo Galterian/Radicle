@@ -568,6 +568,15 @@ export function createRenderer(canvas, state) {
   });
   window.addEventListener('blur', () => { drag.active = false; canvas.classList.remove('panning'); });
   function wasDrag() { return drag.moved; }
+  // Zooming out past ZOOM_MIN (user 2026-12-23: "zooming the tileset out past its maximum opens the Map"): three wheel
+  // notches at the limit within 1.2 s, or a pinch that closes past it by a fifth — state.ui.onZoomPastMin()
+  let pastMin = { n: 0, at: 0 };
+  function zoomPastMin(n) {
+    const now = Date.now();
+    pastMin = now - pastMin.at < 1200 ? { n: pastMin.n + n, at: now } : { n, at: now };
+    if (pastMin.n >= 3) { pastMin = { n: 0, at: 0 }; try { state.ui?.onZoomPastMin?.(); } catch { /* the UI's */ } }
+  }
+  function setZoom(z) { zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)); render(); }
   function recentre() { cam.manual = false; render(); }
   // Look at a hex (a roster portrait click): the camera stops following my hero until recentre() (key C / ⌖).
   function centreOn(q, r) { const p = hexToPixel(q, r); cam.x = p.x; cam.y = p.y; cam.set = true; cam.manual = true; render(); }
@@ -575,6 +584,7 @@ export function createRenderer(canvas, state) {
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
     const before = toWorld(ev.offsetX, ev.offsetY);
+    if (ev.deltaY > 0 && zoom <= ZOOM_MIN + 1e-6) zoomPastMin(1);   // 2026-12-23: past the farthest zoom → the Map
     zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
     // Keep the hex under the cursor where it is while zooming.
     const after = toWorld(ev.offsetX, ev.offsetY);
@@ -594,7 +604,7 @@ export function createRenderer(canvas, state) {
       for (const t of ev.changedTouches) pts.set(t.identifier, { x: t.clientX, y: t.clientY });
       const list = [...pts.values()];
       if (list.length === 1) { drag.active = true; drag.moved = false; drag.lastX = list[0].x; drag.lastY = list[0].y; }
-      if (list.length >= 2) { pinch.dist = Math.hypot(list[0].x - list[1].x, list[0].y - list[1].y) || 1; pinch.zoom = zoom; drag.moved = true; }
+      if (list.length >= 2) { pinch.dist = Math.hypot(list[0].x - list[1].x, list[0].y - list[1].y) || 1; pinch.zoom = zoom; pinch.past = false; drag.moved = true; }
     }, { passive: true });
     canvas.addEventListener('touchmove', (ev) => {
       ev.preventDefault();
@@ -605,6 +615,7 @@ export function createRenderer(canvas, state) {
         const mx = (list[0].x + list[1].x) / 2 - rect.left, my = (list[0].y + list[1].y) / 2 - rect.top;
         const before = toWorld(mx, my);
         const d = Math.hypot(list[0].x - list[1].x, list[0].y - list[1].y);
+        if (pinch.zoom * d / pinch.dist < ZOOM_MIN * 0.8 && !pinch.past) { pinch.past = true; zoomPastMin(3); }
         zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinch.zoom * d / pinch.dist));
         const after = toWorld(mx, my);
         cam.x += before.x - after.x; cam.y += before.y - after.y; cam.manual = true;
@@ -1651,5 +1662,5 @@ export function createRenderer(canvas, state) {
   // loop if any entity is mid-slide.
   const renderPublic = () => { render(); scheduleIfAnimating(); };
 
-  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, wasDrag, recentre, centreOn, isPanned: () => cam.manual, trigger };
+  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, setZoom, wasDrag, recentre, centreOn, isPanned: () => cam.manual, trigger };
 }

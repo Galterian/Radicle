@@ -55,7 +55,7 @@ eq('1b great axe: every unit next to me, any side', C.axeTargets({ id: 'me', q: 
 eq('1c spears: +1 range (1 and 2)', C.reachBonus('spears'), 1);
 let sp = apply(with1('weapon', 'spears', { n: 1, max: 10 }), [{ t: 'spend', cat: 'weapon' }]);
 eq('1c spears: after the 10th Attack they are broken', sp.s.weapon, { id: 'chg_spears', kind: 'spears', n: 0, max: 10, broken: 1 });
-eq('1c spears: no Attack until a blacksmith', !!C.chargeBan(sp, 'A', ctx()), true);
+eq('1c spears: spent → plain Attacks (2026-12-23, no ban)', C.chargeBan(sp, 'A', ctx()), null);
 eq('1c spears: broken survives the snapshot', C.parseCharges(C.chargesJson(sp)).s.weapon.broken, 1);
 eq('1c spears: the blacksmith mends them', C.buyCharge(sp, { id: 'chg_spears', kind: 'spears', category: 'weapon', charges: 10 }).s.weapon, { id: 'chg_spears', kind: 'spears', n: 10, max: 10 });
 // ---- 1d Hammer ----
@@ -71,7 +71,28 @@ eq('1e katana: the count starts over after it', C.katanaCrit(apply(kt, [{ t: 'cr
 let kb = apply(with1('weapon', 'katana'), [{ t: 'blocked', cat: 'weapon' }, { t: 'blocked', cat: 'weapon' }]);
 eq('1e katana: 2 blocks — still whole', kb.s.weapon.broken, undefined);
 kb = apply(kb, [{ t: 'blocked', cat: 'weapon' }]);
-eq('1e katana: the 3rd successful block breaks it', [kb.s.weapon.n, kb.s.weapon.broken, !!C.chargeBan(kb, 'A', ctx())], [0, 1, true]);
+eq('1e katana: the 3rd successful block breaks it (plain Attacks after, 2026-12-23)', [kb.s.weapon.n, kb.s.weapon.broken, C.chargeBan(kb, 'A', ctx())], [0, 1, null]);
+// ---- 2026-12-23: a spent epic item stays as a husk; only epic charges or a Smith fill it ----
+{
+  const ep = C.giveEpic(C.emptyCharges(), { id: 'chg_bow', kind: 'bow', category: 'weapon', charges: 20 });
+  let e1 = ep; for (let i = 0; i < 10; i++) e1 = apply(e1, [{ t: 'spend', cat: 'weapon' }]);
+  // 2026-12-23 (user): a spent epic vanishes like any other item (the peer remembers it; a Smith charges it back)
+  eq('epic: spent → gone', e1.s.weapon ?? null, null);
+  eq('epic gone: plain Attacks', C.chargeBan(e1, 'A', ctx()), null);
+  eq('epic gone: found charges fill the slot', C.lootCharge(e1, { id: 'chg_bow', kind: 'bow', category: 'weapon', charges: 20 }, 3).result, 'new');
+  eq('epic gone: an epic grant fills it', C.giveEpic(e1, { id: 'chg_bow', kind: 'bow', category: 'weapon', charges: 20 }).s.weapon.n, C.EPIC_MAX);
+}
+// ---- legendary (2026-12-23: the Smith / a quest giver at 90 %): LEGEND_MAX charges, a weapon has both extras ----
+{
+  const lg = C.giveEpic(C.emptyCharges(), { id: 'chg_bow', kind: 'bow', category: 'weapon', charges: 20 }, 'first', true);
+  eq('legendary: charges', [lg.s.weapon.n, lg.s.weapon.max, lg.s.weapon.lg, lg.s.weapon.ep], [C.LEGEND_MAX, C.LEGEND_MAX, 1, 1]);
+  eq('legendary: survives the snapshot', C.parseCharges(C.chargesJson(lg)).s.weapon, lg.s.weapon);
+  eq('legendary bow: reach 2 + the reach extra', C.reachBonus(lg.s.weapon), 3);
+  eq('legendary: the first-hit extra too', C.firstHitBonus(lg, 4), 1);
+  const ep = C.giveEpic(C.emptyCharges(), { id: 'chg_bow', kind: 'bow', category: 'weapon', charges: 20 }, 'first');
+  eq('epic bow (first): no reach extra', C.reachBonus(ep.s.weapon), 2);
+  eq('epic: still EPIC_MAX after a parse', C.parseCharges(C.chargesJson(ep)).s.weapon.max, C.EPIC_MAX);
+}
 // ---- 2a Shield ----
 const sh = with1('equipment', 'shield');
 eq('2a shield: the first ranged hit of the turn', C.defendStop(sh, { ranged: true, turn: 5 }), 'sh');

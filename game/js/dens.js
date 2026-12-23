@@ -20,6 +20,10 @@ export const DEN = /\bden\b|lair|hive|\bnest\b|burrow|warren/i;
 export const DEN_GUARDS_MIN = 2, DEN_GUARDS_MAX = 3;
 export let DEN_RESPAWN_TURNS = 200;
 export const setDenRespawnTurns = (n) => { if (Number.isInteger(n) && n > 0) DEN_RESPAWN_TURNS = n; };   // test knob (peer TEST_RESPAWN_TURNS)
+// A fallen guardian comes back DEN_GUARD_RESPAWN_TURNS after it fell (user 2026-12-23: "Why all the monster hearths are
+// cleared? The monsters should respawn each 50 turns") — a den cleared and never broken lairs again on its own.
+export let DEN_GUARD_RESPAWN_TURNS = 50;
+export const setDenGuardRespawnTurns = (n) => { if (Number.isInteger(n) && n > 0) DEN_GUARD_RESPAWN_TURNS = n; };   // test knob (peer TEST_DEN_GUARD_TURNS)
 // The current turn for denState (the peer: hg.turn, the browser: state.turn); unset → a broken den stays broken.
 let denClock = () => null;
 export const setDenClock = (fn) => { denClock = typeof fn === 'function' ? fn : () => null; };
@@ -46,8 +50,9 @@ export function denGuardians(seed, den, creatures = []) {
   return Array.from({ length: n }, (_, i) => ({ i, label: denLabel(den.q, den.r, i), creature_id: creatures.length ? creatures[roll(seed, `c:${den.q},${den.r}:${i}`) % creatures.length] : null }));
 }
 // The den's state from world edits (any iterable of edit objects) on `turn`: { broken: the `dden:` edit of the
-// current break | null, fallen: Set of guardian labels fallen since the den last lairs, cleared: every guardian fallen,
-// since: the turn it lairs again after its last break (null: never broken, or broken now) }. Breaks recorded within
+// current break | null, fallen: Set of guardian labels fallen since the den last lairs and less than
+// DEN_GUARD_RESPAWN_TURNS ago, cleared: every guardian fallen, since: the turn it lairs again after its last break (null:
+// never broken, or broken now), back: the turn the first fallen one comes back (null: none fallen) }. Breaks recorded within
 // DEN_RESPAWN_TURNS of a break's first record are that break (several heroes record one).
 export function denState(seed, den, edits, turn = denClock()) {
   const gs = denGuardians(seed, den), labels = new Set(gs.map(g => g.label));
@@ -62,8 +67,10 @@ export function denState(seed, den, edits, turn = denClock()) {
   for (const b of breaks) if (!start || (b.turn ?? 0) >= (start.turn ?? 0) + DEN_RESPAWN_TURNS) start = b;
   let broken = start, since = null;
   if (start && Number.isInteger(turn) && turn >= (start.turn ?? 0) + DEN_RESPAWN_TURNS) { broken = null; since = (start.turn ?? 0) + DEN_RESPAWN_TURNS; }
-  const fallen = new Set(gone.filter(e => since === null || (e.turn ?? 0) >= since).map(e => e.id.slice(6)));
-  return { broken, fallen, cleared: gs.length > 0 && gs.every(g => fallen.has(g.label)), guardians: gs, since };
+  const live = gone.filter(e => (since === null || (e.turn ?? 0) >= since) && !(Number.isInteger(turn) && turn >= (e.turn ?? 0) + DEN_GUARD_RESPAWN_TURNS));
+  const fallen = new Set(live.map(e => e.id.slice(6)));
+  const back = live.length ? Math.min(...live.map(e => (e.turn ?? 0) + DEN_GUARD_RESPAWN_TURNS)) : null;
+  return { broken, fallen, cleared: gs.length > 0 && gs.every(g => fallen.has(g.label)), guardians: gs, since, back };
 }
 // Dens within `radius` of (q, r), nearest first (memoised per seed + centre + radius — the map is pure).
 // 2026-12-09: the dens of each 16×16 (q, r) chunk are found once (_chunk) — the old per-centre disc scan re-ran 7–11 k
@@ -112,7 +119,7 @@ export function denCardText(seed, den, edits, nameOf = () => '') {
   const st = denState(seed, den, edits);
   if (st.broken) return `Den — BROKEN on turn ${st.broken.turn ?? '?'}${st.broken.by_raid ? ` by the raid of ${st.broken.by_raid}` : st.broken.by_statbuy ? ` by ${st.broken.by_statbuy}'s stat buy` : ''}. Nothing lairs here until turn ${(st.broken.turn ?? 0) + DEN_RESPAWN_TURNS}: no guardians, no lurkers — then new ones come.`;
   const names = st.guardians.map(g => nameOf(g) || 'a beast');
-  return `Den — ${st.guardians.length} guardians lair here (${names.join(', ')}); ${st.fallen.size ? `${st.fallen.size} fallen` : 'none fallen yet'}. `
+  return `Den — ${st.guardians.length} guardians lair here (${names.join(', ')}); ${st.fallen.size ? `${st.fallen.size} fallen (they come back ${DEN_GUARD_RESPAWN_TURNS} turns after they fell${Number.isInteger(st.back) ? ` — the first on turn ${st.back}` : ''})` : 'none fallen yet'}. `
     + `Break it: kill every guardian, then a raider (a village raid party, or a hero who joined the raid) stands on it for one action — or stat-buy it like a fortress. `
-    + `It lairs again ${DEN_RESPAWN_TURNS} turns later (only missing guardians come back).`;
+    + `A broken den lairs again ${DEN_RESPAWN_TURNS} turns later.`;
 }

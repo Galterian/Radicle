@@ -41,10 +41,16 @@ export const LAYOUT_V5_MARK = '~v5';
 // two building footprints, and no resident (the Dragon first of all) starting on a hex behind a building's picture.
 // villageLayoutOf → 5. An older dimension keeps its villages.
 export const LAYOUT_V6_MARK = '~v6';
-const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V6_MARK) ? 6 : s.endsWith(LAYOUT_V5_MARK) ? 5 : s.endsWith(LAYOUT_V4_MARK) ? 4 : s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
+// Layout 7 (user 2026-12-23: "Villages 2 hexes smaller in radius, with almost all kinds of NPC (from their guilds) so
+// there are enough units for raids"): NEW dimensions (seed mark ~v7) — layout 6's native buildings packed tight (no
+// spare hex between footprints; still no resident behind a picture), the wall one ring closer (R = farthest footprint
+// + 1), and one resident more for every guild role the race has but its village lacks (villageTemplate 'tight').
+// villageLayoutOf → 6. An older dimension keeps its villages.
+export const LAYOUT_V7_MARK = '~v7';
+const layoutMark = (seed) => { const s = String(seed ?? ''); return s.endsWith(LAYOUT_V7_MARK) ? 7 : s.endsWith(LAYOUT_V6_MARK) ? 6 : s.endsWith(LAYOUT_V5_MARK) ? 5 : s.endsWith(LAYOUT_V4_MARK) ? 4 : s.endsWith(LAYOUT_V3_MARK) ? 3 : s.endsWith(LAYOUT_V2_MARK) ? 2 : 1; };
 // the template version: 1 the catalog's, 2 half size, 3 half size + 1 hex on a walled village, 4 native size (footprints),
-// 5 native size spaced (layout 6)
-export const villageLayoutOf = (seed) => { const m = layoutMark(seed); return m >= 6 ? 5 : m >= 5 ? 4 : m >= 4 ? 3 : Math.min(2, m); };
+// 5 native size spaced (layout 6), 6 native size tight + every guild (layout 7)
+export const villageLayoutOf = (seed) => { const m = layoutMark(seed); return m >= 7 ? 6 : m >= 6 ? 5 : m >= 5 ? 4 : m >= 4 ? 3 : Math.min(2, m); };
 // a map with the ~v5 world (more lakes, landmarks): ~v5 and every later mark
 export const isNativeWorldSeed = (seed) => layoutMark(seed) >= 5;
 const GEOM = {
@@ -55,6 +61,7 @@ const GEOM = {
   // two villages of neighbouring cells ≥ 2·inset = 26 apart; the cleared disc (≤ 13, gamemodels-check) stays in its cell
   5: { cell: 40, inset: 13, apart: 26, oMin: 24, oMax: 32 },
   6: { cell: 40, inset: 13, apart: 26, oMin: 24, oMax: 32 },
+  7: { cell: 40, inset: 13, apart: 26, oMin: 24, oMax: 32 },
 };
 export const villageGeometry = (seed) => GEOM[layoutMark(seed)];
 export const TOWER_HP = 4, TOWER_RANGE = 4;   // a wall tower: 4 HP, shoots the nearest enemy of its village within 4 once a turn
@@ -250,8 +257,12 @@ const NATIVE_SPREAD = 2, NATIVE_SEARCH = DISC(16);
 // the wall guards, the patrol and the siege engines), the gate on the same axis at R, towers and engines as in the
 // half-size template; residents keep their posts, the others take the free hex nearest their spread-out spot.
 // spaced (layout 5 = seed ~v6): a free hex between any two footprints, and residents never start behind a picture
-function nativeTemplate(id, t, spaced = false) {
-  const out = { ...t, layout_version: spaced ? 5 : 4 };
+// the guild roles a layout-7 village fills with one more resident each (siege engines, the dragon, the wanderers and
+// the ambusher — the 2nd wanderer walked home — keep their own rules)
+const GUILD_FILL_ROLES = ['healer', 'diplomat', 'fighter', 'trap_seeker', 'villager', 'quest_giver', 'storyteller', 'smith', 'wizard', 'trader', 'mercenary', 'builder', 'engineer', 'guard'];
+function nativeTemplate(id, t, mode = false) {
+  const spaced = mode === true || mode === 'spaced', tight = mode === 'tight';
+  const out = { ...t, layout_version: tight ? 6 : spaced ? 5 : 4 };
   const outpost = isOutpostTemplate(t), walled = !outpost && !!t.wall?.radius && Array.isArray(t.wall.gate);
   const key = (a) => `${a[0]},${a[1]}`, add = (a, b) => [a[0] + b[0], a[1] + b[1]];
   const gateDir = walled ? t.wall.gate.map(Math.sign) : null;
@@ -317,20 +328,20 @@ function nativeTemplate(id, t, spaced = false) {
     } else { put(at, offs); done.push([at, offs]); }
     const rc = rectOf(at, offs, e.px, e.body);
     if (rc) rects.push(rc);
-    const pc = spaced ? pictureOf(at, offs, e.px, e.body) : null;
+    const pc = spaced || tight ? pictureOf(at, offs, e.px, e.body) : null;
     if (pc) pictures.push(pc);
     for (const o of offs) reach = Math.max(reach, hexLen(add(at, o)));
     placed[e.i] = { ...e.l, at, footprint: e.fp };
   }
   out.layout = placed;
-  const R = walled ? Math.max(5, reach + 2) : 0, disc = Math.max(2, reach);
+  const R = walled ? (tight ? Math.max(4, reach + 1) : Math.max(5, reach + 2)) : 0, disc = Math.max(2, reach);
   out.radius = disc;
   out.clear_radius = R ? R + 1 : disc + 2;
   if (walled) out.wall = { ...t.wall, radius: R, gate: [gateDir[0] * R, gateDir[1] * R] };
   // residents: the posts at their rings, the others on the free hex nearest their spread-out spot inside the wall
   const taken = new Set(occ), inMax = R ? R - 2 : disc + 1;
-  const freeNear = (want) => NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax && !(spaced && hiddenAt(h)))
-    || (spaced && NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax)) || want;
+  const freeNear = (want) => NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax && !((spaced || tight) && hiddenAt(h)))
+    || ((spaced || tight) && NATIVE_SEARCH.map(o => add(want, o)).find(h => !taken.has(key(h)) && !(onStreet(h) && !occ.has(key(h))) && hexLen(h) <= inMax)) || want;
   const R1 = t.wall?.radius || 0;
   out.residents = (t.residents || []).map(rs => {
     const n = hexLen(rs.at);
@@ -342,6 +353,20 @@ function nativeTemplate(id, t, spaced = false) {
     taken.add(key(at));
     return { ...rs, at };
   });
+  if (tight && !outpost) {   // layout 7: every guild of the race lives here (one resident per missing role, after the catalog's)
+    const has = new Set(out.residents.map(rs => cat?.npcs?.[rs.npc]?.role).filter(Boolean));   // by main role: a storyteller who also heals is no Healer
+    const skip = new Set([...(t.wanderers?.npcs || []), ...out.residents.map(rs => rs.npc)]);
+    const ids = Object.keys(cat?.npcs || {}).sort().filter(k => cat.npcs[k].race === t.race && !skip.has(k));
+    let k = 0;
+    for (const role of GUILD_FILL_ROLES) {
+      if (has.has(role)) continue;
+      const npc = ids.find(x => cat.npcs[x].role === role);
+      if (!npc) continue;
+      const at = freeNear(toDist(AXIAL_DIRS[k++ % 6], Math.max(2, inMax - 1)));
+      taken.add(key(at)); has.add(role);
+      out.residents.push({ npc, at, guild_fill: 1 });
+    }
+  }
   if (t.reputation?.threat_radius) out.reputation = { ...t.reputation, threat_radius: (R || disc) + 1 };
   const towerB = towerBuildingOf(t.race);
   const towers = [];
@@ -383,9 +408,9 @@ function ringOffsets(R) {
 // its native-size form (layout 4).
 export function templateOf(templateId, layout = 1) {
   const t = cat?.villages?.[templateId];
-  if (!t || !(layout === 2 || layout === 3 || layout === 4 || layout === 5)) return t || null;
+  if (!t || !(layout === 2 || layout === 3 || layout === 4 || layout === 5 || layout === 6)) return t || null;
   let h = _tpl.get(`${layout}|${templateId}`);
-  if (!h) { h = layout >= 4 ? nativeTemplate(templateId, t, layout === 5) : halfTemplate(templateId, t, layout - 2); _tpl.set(`${layout}|${templateId}`, h); }
+  if (!h) { h = layout >= 4 ? nativeTemplate(templateId, t, layout === 6 ? 'tight' : layout === 5) : halfTemplate(templateId, t, layout - 2); _tpl.set(`${layout}|${templateId}`, h); }
   return h;
 }
 export const villageTemplate = (v) => templateOf(v?.template, v?.layout || 1);
@@ -694,6 +719,7 @@ export function villageRep(seed, v, heroId, ledger, heroRace = '') {
     if (!e || typeof e.id !== 'string') continue;
     if (e.id.startsWith('vq:') && e.v === v.id) rep += Number(e.d) || 0;
     else if (e.id.startsWith('vqab:') && e.v === v.id) rep += Number(e.d) || -10;   // I abandoned one of its quests (2026-12-22)
+    else if (e.id.startsWith('vgc:') && e.v === v.id) rep += Number(e.d) || 0;   // as its ruler I called its raids on a place (2026-12-23: −20 % a village, −5 % an outpost / den)
     else if (e.id.startsWith('vhit:') && e.v === v.id) rep += rp.villager_attacked ?? -5;
     else if (e.id.startsWith('ventry:') && e.v === v.id) rep += rp.trespass ?? -5;
     else if (e.id.startsWith('vwall:') && e.v === v.id) rep += rp.building_broken ?? -5;   // my siege ram broke a wall hex (2026-11-25)

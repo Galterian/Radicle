@@ -19,7 +19,7 @@ export const MIND = {
   inform_doubt: -2,                     // a lie they see through
   intel_step: 5, intel_war: 10, intel_every: 50,   // the GateKeeper, once per pair per 50 turns per hero: "B wants to trade" +5 between the
                                         // two villages, "B is about to attack you" −10 (user 2026-12-09: "to trigger a War"; war under WAR_BELOW 40)
-  quiz_win: 5, quiz_lose: -5, quiz_every: 50,
+  quiz_win: 5, quiz_lose: 0, quiz_every: 50,   // 2026-12-23 (user): no penalty for a failed quiz (was −5)
   facts_max: 6,
 };
 const clamp01 = (x) => Math.max(0, Math.min(1, Number.isFinite(x) ? x : 0.5));
@@ -106,8 +106,10 @@ export function intelOptions(told, B, relation) {
 export const intelPeriod = (turn) => Math.floor((Number(turn) || 0) / MIND.intel_every);
 export const intelEditId = (pair, vid, turn) => `vintel:${pair}:${vid}:${intelPeriod(turn)}`;
 
-// ---- quizzes (2 questions × 4 answers): a legend of the race, then "what would you do?" ------------------------------
-// ALL-OR-NOTHING (user ruling 2026-12-06): both right +5, both wrong −5, one right 0.
+// ---- quizzes (2 questions × QUIZ_ANSWERS answers): a legend of the race, then "what would you do?" ---------------------
+// ALL-OR-NOTHING (user ruling 2026-12-06): both right +5, otherwise 0 (2026-12-23: no penalty for both wrong; 3 answers,
+// not 4 — a quiz written with 4 loses one wrong answer when it is read, parseQuiz).
+export const QUIZ_ANSWERS = 3;
 export function quizScore(quiz, picks) {
   const right = (quiz?.questions || []).filter((q, i) => Number(picks?.[i]) === q.correct).length;
   return right === 2 ? MIND.quiz_win : right === 0 ? MIND.quiz_lose : 0;
@@ -122,8 +124,8 @@ export function quizFallback(b, others, seedStr, otherWays = []) {
   const pool = (k) => others.flatMap(o => o?.[k] || []).filter(Boolean);
   const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const build = (q, right, wrongPool) => {
-    const wrong = shuffle([...new Set(wrongPool.filter(w => w && w !== right))]).slice(0, 3);
-    while (wrong.length < 3) wrong.push(['nothing at all', 'the moon', 'silence'][wrong.length]);
+    const wrong = shuffle([...new Set(wrongPool.filter(w => w && w !== right))]).slice(0, QUIZ_ANSWERS - 1);
+    while (wrong.length < QUIZ_ANSWERS - 1) wrong.push(['nothing at all', 'the moon', 'silence'][wrong.length]);
     const answers = shuffle([right, ...wrong]).map(cap);
     return { q, answers, correct: answers.indexOf(cap(right)) + 1 };
   };
@@ -144,19 +146,25 @@ export function quizPrompt(b, { npc = 'the villager', team = 'the village', them
     `The people: ${R.summary || ''} They value ${(R.values || []).join(', ')}; fear ${(R.fears || []).join(', ')}. ${theme ? `The legend: ${theme}.` : `Legend themes: ${(R.quiz_themes || []).join('; ')}.`}`,
     `This village (${P.name || 'its way'}): ${P.summary || ''} Priorities: ${(P.priorities || []).join(', ')}.`,
     `The speaker (${S.name || 'a villager'}): ${S.summary || ''}`,
-    'Write 2 questions, 4 answers each, exactly one right: (1) about a legend of these people — the answer follows from the facts above;',
+    'Write 2 questions, 3 answers each, exactly one right: (1) about a legend of these people — the answer follows from the facts above;',
     '(2) a "what would you do?" situation — the right answer is what THIS village would do (its priorities).',
     'Keep every question under 110 characters and every answer under 60.',
-    'JSON: {"questions": [{"q": "...", "answers": ["...", "...", "...", "..."], "correct": 1..4}, {...}]}'].join('\n');
+    'JSON: {"questions": [{"q": "...", "answers": ["...", "...", "..."], "correct": 1..3}, {...}]}'].join('\n');
 }
 export const quizSchema = () => ({ type: 'object', additionalProperties: false, required: ['questions'], properties: { questions: { type: 'array', minItems: 2, maxItems: 2, items: {
   type: 'object', additionalProperties: false, required: ['q', 'answers', 'correct'],
-  properties: { q: { type: 'string', maxLength: 140 }, answers: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'string', maxLength: 80 } }, correct: { type: 'integer', enum: [1, 2, 3, 4] } } } } } });
+  properties: { q: { type: 'string', maxLength: 140 }, answers: { type: 'array', minItems: QUIZ_ANSWERS, maxItems: QUIZ_ANSWERS, items: { type: 'string', maxLength: 80 } }, correct: { type: 'integer', enum: [1, 2, 3] } } } } } });
 const cleanText = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 export function parseQuiz(o) {
   const qs = Array.isArray(o?.questions) ? o.questions.slice(0, 2) : [];
   const out = qs.map(q => ({ q: cleanText(q?.q, 140), answers: (Array.isArray(q?.answers) ? q.answers : []).slice(0, 4).map(a => cleanText(a, 80)), correct: Number(q?.correct) }))
-    .filter(q => q.q && q.answers.length === 4 && q.answers.every(Boolean) && new Set(q.answers).size === 4 && Number.isInteger(q.correct) && q.correct >= 1 && q.correct <= 4);
+    .filter(q => q.q && (q.answers.length === 4 || q.answers.length === QUIZ_ANSWERS) && q.answers.every(Boolean) && new Set(q.answers).size === q.answers.length && Number.isInteger(q.correct) && q.correct >= 1 && q.correct <= q.answers.length)
+    .map(q => {   // an older 4-answer quiz: its last wrong answer goes
+      if (q.answers.length <= QUIZ_ANSWERS) return q;
+      const drop = q.answers.map((_, i) => i).filter(i => i !== q.correct - 1).pop();
+      const answers = q.answers.filter((_, i) => i !== drop);
+      return { ...q, answers, correct: answers.indexOf(q.answers[q.correct - 1]) + 1 };
+    });
   return out.length === 2 ? { questions: out, by: '8B' } : null;
 }
 
@@ -221,7 +229,7 @@ export const MIND_LINES = ['eager', 'polite', 'doubt', 'thanks', 'quiz_start', '
 export const DEFAULT_LINES = { eager: '😮 That is worth knowing!', polite: '🙂 Hm. Good to know.', doubt: '😒 You take me for a fool?', thanks: 'Thank you, traveller. 🙏',
   quiz_start: 'Listen well, and tell me what you understood…', quiz_win: '🎉 You understand us!', quiz_lose: '😞 You know nothing of our ways.', quiz_half: '😐 Half of it…' };
 const LINE_ASKS = { eager: 'news it wanted to hear', polite: 'news it does not care much about', doubt: 'a lie it sees through', thanks: 'the hero has no more news',
-  quiz_start: 'it starts telling a legend', quiz_win: 'the hero understood both answers', quiz_lose: 'the hero got both wrong', quiz_half: 'one right, one wrong' };
+  quiz_start: 'it starts telling a legend', quiz_win: 'the hero understood both answers', quiz_lose: 'the hero got both wrong (no penalty)', quiz_half: 'one right, one wrong' };
 export const PROFILE_SYSTEM = 'You give NPCs of a fantasy hex-map game a personality. Answer with JSON only. Short plain phrases.';
 export function profilePrompt(b, { npc = 'a villager', role = '', team = '' } = {}) {
   const R = b?.race || {}, P = b?.pattern || {}, S = b?.persona || {};

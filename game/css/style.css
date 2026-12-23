@@ -2005,3 +2005,43 @@ html.mobile #log-popup .mk.far .mk-ic { font-size: 10px; }
 html.mobile #log-popup .mk.far .mk-lb { font-size: 8px; }
 #log-popup .mk.compact { padding: 2px; }
 #log-popup .mk.compact .mk-tx { display: none; }
+
+/* 2026-12-23 (user, phone: "The map box height should be small like the combo one … make the labels visible under the
+   numbers: Archives, Quests, Agendas, and Map"): on the phone `html.mobile #archive-pile .pile` (meant for the archive)
+   also sized the Map pile 56 px tall, and `html.mobile .pile.mini` painted over the themes — scoped / re-themed here */
+html.mobile #deck-row .pile.mini { width: 40px; height: 34px; }
+html.mobile #deck-row #archive-pile .pile.mini.guide { width: 40px; height: 24px; flex-direction: column; gap: 0; box-shadow: inset 0 0 4px #7a5f3288, 0 1px 3px #000a; }
+html.mobile #deck-row .pile.mini.guide::before { content: none; }
+html.mobile #deck-row .pile.mini .pile-label, html.mobile #deck-row #archive-pile .pile-label { display: block; margin-top: 1px; font-size: 7px; letter-spacing: .03em; }
+html.mobile #deck-row .pile.mini .pile-count { font-size: 12px; }
+html.mobile #deck-row #archive-pile .pile.mini.guide .pile-count { font-size: 10px; }
+html.mobile #deck-row #archive-pile .pile.archive { width: 40px; height: 50px; border: 1px solid #5b4524; color: #3b2a14; text-shadow: none;
+  background: linear-gradient(90deg, #d9c597 0%, #efe3c2 10%, #e8d9b2 44%, #9c8556 49%, #6e5a36 50%, #9c8556 51%, #e8d9b2 56%, #efe3c2 90%, #d9c597 100%);
+  box-shadow: 0 2px 0 -1px #cdb98c, 0 3px 0 -1px #5b4524, 0 4px 6px -3px #000c; }
+html.mobile #deck-row #archive-pile .pile.archive.armed { background: #ffe66e; }
+html.mobile #deck-row #archive-pile .pile.archive .pile-count { font-size: 14px; color: #3b2a14; }
+html.mobile #deck-row #archive-pile .pile.at-min .pile-label::after { content: "min"; display: block; color: #c0392b; }
+html.mobile #deck-row #archive-pile .pile.mini.guide { border: 1px solid #7a5f32; color: #3e2c12; text-shadow: none;
+  background: radial-gradient(ellipse at 30% 40%, #f1e2b4 0%, #e3cd96 55%, #c3a467 85%, #9d7d44 100%); }
+html.mobile #deck-row .pile.mini.quests { border: 0; color: #3b2a14; text-shadow: none;
+  background: radial-gradient(ellipse 5px 50% at 3px 50%, #a07c45 0 60%, #6e5129 100%) left / 6px 100% no-repeat,
+    radial-gradient(ellipse 5px 50% at 3px 50%, #a07c45 0 60%, #6e5129 100%) right / 6px 100% no-repeat,
+    linear-gradient(180deg, #e9d8aa 0%, #f4e8c8 45%, #dcc48e 100%) center / calc(100% - 10px) 86% no-repeat; }
+html.mobile #deck-row .pile.mini.quests::after { font-size: 11px; right: 2px; top: -5px; }
+html.mobile #deck-row .pile.mini.agenda { border: 1px solid #3f6a4e; color: #f1f7ea;
+  background: radial-gradient(ellipse at 50% 30%, #4a7a55 0%, #2b4c35 70%, #1d3424 100%); }
+html.mobile #deck-row .pile.mini.agenda::before { font-size: 20px; }
+html.mobile #deck-row .pile.mini.quests, html.mobile #deck-row .pile.mini.guide, html.mobile #deck-row .pile.mini.agenda, html.mobile #deck-row #archive-pile .pile.archive { opacity: .94; }
+#archive-pile .pile.archive .pile-label { white-space: nowrap; letter-spacing: .04em; }
+#archive-pile .pile.at-min .pile-label::after { content: "min"; display: block; color: #e05d5d; }
+/* 2026-12-23 (user: "When I click on a monster or rival I still cannot scroll his description to the bottom"): the
+   tapped unit card takes touches and scrolls */
+html.mobile #hover-card.tap { pointer-events: auto; max-height: min(72vh, calc(100vh - 16px)); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+#roster .pill.aff.clickable, .ros .pill.aff.clickable { cursor: pointer; border-color: #e0a85d; }
+#hover-card .hc-perms .clickable { cursor: pointer; outline: 1px dashed #e0a85d88; }
+
+/* 2026-12-23: the raid call of a guild Master / a ruler next to "walk there"; the pin list under the map */
+#log-popup .lp-acts .lb-call { color: #f3c98b; border-color: #7a4a12; }
+#log-popup .lp-acts .lb-call.arm { background: #7a4a12; color: #fff; }
+#log-popup .lp-pins-head { width: min(100%, 520px); color: #f1e2b4; font-weight: 600; }
+#stash-popup .stash-card.stash-where { flex-basis: 100%; text-align: left; white-space: normal; }   /* 2026-12-23: the Bard / thief lists: card — where */

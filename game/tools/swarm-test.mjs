@@ -668,7 +668,8 @@ function startAgent(peerId, port, attempt = 0) {
     if (m.kind === 'hand') { if (m.perm_cast !== undefined) a.permCast = m.perm_cast || null; if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.banned && typeof m.banned === 'object') a.banned = m.banned; a.risky = m.risky && typeof m.risky === 'object' ? m.risky : null; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
     if (m.kind === 'talk' && m.npc && m.npc === a.questNpc) {   // the abandon test: take the first quest offered
       a.questNpc = null;
-      const qt = (m.topics || []).find(t => !t.disabled && /^quest:/.test(t.id || ''));
+      const qs = (m.topics || []).filter(t => !t.disabled && /^quest:/.test(t.id || ''));
+      const qt = qs.find(t => /^(🌟)?📜/.test(t.ask || '')) || qs[0];   // a logged quest (📜) before a trade / hire (2026-12-23: the hand-in test)
       if (qt) { a.questsAsked = (a.questsAsked || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: qt.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} asks quest ${qt.id}`); }
     }
     if (m.kind === 'talk' && m.who === 'hero' && m.npc === a.parleyWith) {   // Phase C: one parley topic, then done
@@ -748,6 +749,22 @@ function startAgent(peerId, port, attempt = 0) {
       const ts = (m.topics || []).filter(t => !t.disabled);
       const pick = ts.find(t => /^agd:/.test(t.id) && Math.random() < 0.7) || ts.find(t => /^ag:/.test(t.id));
       if (pick) { send({ kind: 'talk', npc: m.npc, topic: pick.id }); a.agendaTalks = (a.agendaTalks || 0) + 1; console.log(`[swarm] ${peerId.slice(0, 14)} agenda: ${pick.id} with ${String(m.name || m.npc).slice(0, 24)}`); }
+    }
+    // the 200-turn favours (2026-12-23; TEST_FAVOUR_REP lifts the standing in a swarm): ask one favour of a menu now and
+    // then, take the first card of its list; a quest giver's reward offer — the first item
+    if (m.kind === 'talk' && !m.answer && !m.stash && a.rounds - (a.favourAt ?? -99) >= 6) {
+      const ft = (m.topics || []).filter(t => !t.disabled && /^(fav_(forge|where_fx|where_sk|thief_task|traps)|wares_pick|erch:w+)$/.test(t.id));
+      const pick = ft[Math.floor(Math.random() * ft.length)];
+      if (pick && Math.random() < 0.5) { a.favourAt = a.rounds; send({ kind: 'talk', npc: m.npc, topic: pick.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} favour → ${pick.id} (${String(m.name || m.npc).slice(0, 24)})`); }
+    }
+    if (m.kind === 'talk' && m.stash && /^(forge|where|thief)$/.test(m.stash.mode) && !m.stash.wait && (m.stash.cards || []).length) {
+      const c = m.stash.cards[0];
+      a.favourPicks = (a.favourPicks || 0) + 1; send({ kind: 'favour_pick', mode: m.stash.mode, npc: m.npc, id: c.id, card: c.card || null });
+      console.log(`[swarm] ${peerId.slice(0, 14)} favour pick ${m.stash.mode} → ${String(c.name || c.id).slice(0, 30)}`);
+    }
+    if (m.kind === 'hand' && Array.isArray(m.reward_offers) && m.reward_offers.length && !(a.rewardSent ||= new Set()).has(m.reward_offers[0].qid)) {
+      const o = m.reward_offers[0]; a.rewardSent.add(o.qid);
+      send({ kind: 'favour_pick', mode: 'reward', qid: o.qid, id: o.ids[0] }); console.log(`[swarm] ${peerId.slice(0, 14)} reward pick ${o.tier} ${o.ids[0]}`);
     }
     if (m.kind === 'talk' && m.npc === a.talkNpc) a.talkTopics = (m.topics || []).filter(t => !t.disabled && t.id !== 'hire' && t.id !== 'bye' && !String(t.id).startsWith('build:')).map(t => t.id);
     if (m.kind === 'peers') for (const p of m.peers || []) a.peers.set(p.peer_id, { ...(a.peers.get(p.peer_id) || {}), ...p });

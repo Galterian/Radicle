@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateDef, complete } from './effect-gen.mjs';
+import { EFFECT_RULES, EFFECT_BOT } from './effects.mjs';
 import { LogicEngine } from './logic-engine.mjs';
 import { GAMEMODELS_DIR, KINDS, ROLES, BUILDING_ROLES, STATS, REWARDS, TALK_RESERVED, loadGameModels, checkGameModels, knownIds } from './gamemodels.mjs';
 
@@ -34,6 +35,39 @@ const EXAMPLE_NPCS = ['npc_empire_reeve', 'npc_empire_chronicler'];
 export const MONSTER_TAGS = Object.freeze(['brute', 'bruiser', 'caster', 'defender', 'support', 'pack', 'mental', 'lock', 'control']);
 const NO_GEN_TAGS = ['flyer', 'dragon-kin', 'boss'];
 const RIDER_ACTIONS = ['A', 'M', 'B', 'P'];
+// Role profiles of a generated unit (user 2026-12-23: "Caster profiles (70%+ offensive or tactical casters). Stat
+// emphasis: wizards Matter, healers World, mercenaries Vitality, wardens and thieves Will. Bards 80% support"): the
+// emphasised stat is the unit's highest (swapped with the top one — Σ, and so life, unchanged); a caster's deck (a
+// wizard, a monster tagged caster) is at least 70 % offensive (damage) or tactical (control / lock), a bard's
+// (storyteller) at least 80 % support (defence, heal, buff) — the missing ones replaced by the first fitting effect.
+export const ROLE_STAT = Object.freeze({ wizard: 'matter', healer: 'world', mercenary: 'vitality', fighter: 'vitality', guard: 'will', trap_seeker: 'will', wanderer: 'will', ambusher: 'will' });
+// The effects by what they do (read from their card texts, 2026-12-23): offensive = damage, tactical = locks / control /
+// bans, support = heals, buffs, protection and scouting for the caster and its allies (Turn Life both: damage, alt a
+// heal). Summons are neither. An effect not listed (a new one): damage or control tags → offensive / tactical.
+const FX_OFFENSIVE = ['fireball', 'ice_blast', 'lightning', 'blizzard', 'meteor_shower', 'harm', 'drain', 'poison', 'balefire', 'dark_matter', 'earthquake', 'sound_wave', 'combustion', 'throw', 'super_force', 'mind_blast', 'aging', 'turn_life'];
+const FX_TACTICAL = ['oblivion', 'delay_time', 'banish', 'disruption', 'metaphysics', 'mists', 'petrify', 'sleep', 'confusion', 'fear', 'awe', 'anger', 'love', 'domination', 'possess_phylactery', 'space_bending', 'fossilization', 'emotions_bombard', 'traps_mastery'];
+const FX_SUPPORT = ['turn_life', 'potion_brew', 'shield', 'haste', 'empower', 'blessing_curse', 'invisibility', 'nature_embrace', 'mutate', 'artifice', 'inner_fire', 'aura', 'resurrect_death_ward', 'teleportation', 'super_sense', 'vision', 'spirit_link', 'creation', 'awake', 'the_void', 'light_darkness', 'disable'];
+const fxIn = (list, id) => list.includes(String(id).replace(/^effect_/, ''));
+const fxListed = (id) => fxIn(FX_OFFENSIVE, id) || fxIn(FX_TACTICAL, id) || fxIn(FX_SUPPORT, id) || /^effect_(summoning|golems_|elementals_|phantom)/.test(id);
+export const fxOffTac = (id) => fxListed(id) ? fxIn(FX_OFFENSIVE, id) || fxIn(FX_TACTICAL, id) : !!EFFECT_RULES[id]?.damage || (EFFECT_BOT[id]?.tags || []).some(t => t === 'control' || t === 'lock');
+export const fxSupport = (id) => fxListed(id) ? fxIn(FX_SUPPORT, id) : (!EFFECT_RULES[id]?.damage && (!!EFFECT_BOT[id]?.defence || !!EFFECT_BOT[id]?.heals_self));
+const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h; };
+export function applyRoleProfile(unit, { role, tags = [], seed = '' }, pool, fixed = []) {
+  const st = unit?.stats;
+  const want = ROLE_STAT[role];
+  if (st && want && STATS.includes(want)) {
+    const top = [...STATS].sort((a, b) => (st[b] - st[a]) || (a === want ? -1 : b === want ? 1 : 0))[0];
+    if (top !== want && st[top] > st[want]) { [st[top], st[want]] = [st[want], st[top]]; fixed.push(`${want} is a ${role}'s highest stat (swapped with ${top})`); }
+  }
+  const deck = Array.isArray(unit?.deck_effects) ? unit.deck_effects : null;
+  const prof = role === 'wizard' || tags.includes('caster') ? { share: 0.7, fits: fxOffTac, what: 'offensive / tactical' } : role === 'storyteller' ? { share: 0.8, fits: fxSupport, what: 'support' } : null;
+  if (deck && deck.length && prof) {
+    const need = Math.ceil(prof.share * deck.length), cand = [...pool].sort().filter(id => prof.fits(id) && !deck.includes(id)).sort((a, b) => fnv(`${seed}:${a}`) - fnv(`${seed}:${b}`) || (a < b ? -1 : 1));   // seeded per unit: not every bard gets the same
+    let have = deck.filter(prof.fits).length;
+    for (let i = deck.length - 1; i >= 0 && have < need && cand.length; i--) if (!prof.fits(deck[i])) { const was = deck[i]; deck[i] = cand.shift(); have++; fixed.push(`deck ${was} → ${deck[i]} (a ${role || 'caster'}: ${Math.round(prof.share * 100)} % ${prof.what})`); }
+  }
+  return unit;
+}
 const NEW_MONSTER_ASSERTS = ['life_matches_proposal_stats', 'dice_pattern_valid', 'innate_effect_exists', 'rider_shape_valid', 'deck_effects_valid', 'deck_effects_affordable'];
 const EXAMPLE_MONSTERS = ['mon_rhox_brute', 'mon_etherium_abomination', 'mon_nacatl_hunt_pride'];
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, ''));
@@ -111,6 +145,8 @@ export function npcSystemPrompt({ dir = GAMEMODELS_DIR } = {}) {
     `(2-5 questions; id lower_case, not ${TALK_RESERVED.join('/')}; ask ≤ 60 chars, phrased as the hero's question; say 2-3`,
     'answers, rotated), agenda {uses: <agenda>, params: {}, rules: []}, quests [quest ids], unit {stats {vitality, world, matter,',
     'will} (integers 6..18, sum 36..56), actions_per_round 1..3, deck_effects [3-4 effect ids], innate_effect null}.',
+    'Role profile: a wizard\'s highest stat is matter, a healer\'s world, a mercenary\'s vitality, a guard\'s and a thief\'s (trap_seeker,',
+    'wanderer) will; a wizard\'s deck is at least 70 % damage / control effects, a storyteller\'s (bard) at least 80 % support.',
     'quests[] (a quest_giver needs 1-3, a trader at least one with consume true): id ("quest_<race>_<words>"), name, need_text',
     '(what the hero must have, as a phrase), need (JsonLogic over player.archive — see Quest below; use only listed effect /',
     'skill ids), consume (true: a barter — the card is handed over), rewards [{kind: ' + REWARDS.join(' | ') + ', ...}]',
@@ -410,6 +446,7 @@ export function autoFixNpc(b, { m = models(), pick = null } = {}) {
     if (keep.length !== n.unit.deck_effects.length) fixed.push(`dropped unknown deck effects ${n.unit.deck_effects.filter(fx => !known.effects.has(fx)).join(', ')}`);
     n.unit.deck_effects = keep.length ? keep : (likeRole?.unit?.deck_effects || []).slice();
   }
+  if (known) applyRoleProfile(n.unit, { role: n.role, seed: n.id }, known.effects, fixed);   // 2026-12-23: role stat + deck profile
   const life = Math.round(STATS.reduce((a, k) => a + n.unit.stats[k], 0) / 10);
   if (n.unit.life !== life) { n.unit.life = life; fixed.push('unit.life = round(Σstats/10)'); }
   n.card = n.card || { name: n.name, tags: ['npc', n.role], resources: null };
@@ -510,6 +547,7 @@ export function autoFixMonster(b, { m = models(), pick = null } = {}) {
     d.deck_effects = keep;
     if (d.innate_effect && !known.effects.has(d.innate_effect)) { fixed.push(`dropped unknown innate effect ${d.innate_effect}`); d.innate_effect = null; delete d.innate_effect_text; }
   }
+  if (known) applyRoleProfile(d, { tags: mo.card.tags, seed: mo.id }, known.effects, fixed);   // 2026-12-23: a caster's deck profile
   const life = Math.round(sumStats(d.stats) / 10);
   if (d.life !== life) { d.life = life; fixed.push('life = round(Σstats/10)'); }
   mo.card.name = mo.name;
