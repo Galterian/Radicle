@@ -11,7 +11,7 @@
 #      (log /tmp/chaosd6-sync-now.log) — you can open http://127.0.0.1:7357 right after
 #   3. Sync: POST /api/profile/sync (the profile page's Sync button), then the status is polled until it settles
 #   4. the answer: "synced" exits 0; anything else prints the state, its message and the last sync log lines, exits 1
-set -uo pipefail
+set -o pipefail
 
 DIR="$HOME/chaosD6"; UPDATE=1; WAIT=90
 while [ $# -gt 0 ]; do
@@ -28,7 +28,7 @@ say() { printf '\n\033[1;33m== %s\033[0m\n' "$*"; }
 BASE="${CHAOSD6_INSTALL_BASE:-https://dimensions-4e9ae.web.app/install}"
 export PATH="$HOME/.local/bin:$PATH"
 [ -f "$HOME/.config/chaosd6/env" ] && . "$HOME/.config/chaosd6/env"
-command -v node >/dev/null || { export NVM_DIR="$HOME/.nvm"; set +u; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; set -u; }
+command -v node >/dev/null || { export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; }
 
 # ---- 1. update
 if [ "$UPDATE" = 1 ]; then
@@ -45,7 +45,7 @@ echo "game: $(git -C "$DIR" rev-parse --abbrev-ref HEAD 2>/dev/null) @ $(git -C 
 
 # ---- 2. the game's server (the profile API lives in ui-server.mjs)
 say "2/3 the game"
-find_ui() { for p in 7357 7358 7359 7360; do curl -fsS -m 3 "http://127.0.0.1:$p/api/profile/sync" >/dev/null 2>&1 && { echo "$p"; return 0; }; done; return 1; }
+find_ui() { for p in 7357 7358 7359 7360; do curl -fsS -m 3 "http://127.0.0.1:$p/api/profile/sync" 2>/dev/null | grep -q '"state"' && { echo "$p"; return 0; }; done; return 1; }
 PORT="$(find_ui)"
 if [ -z "$PORT" ]; then
   if command -v chaosd6-play >/dev/null; then setsid chaosd6-play > /tmp/chaosd6-sync-now.log 2>&1 < /dev/null &
