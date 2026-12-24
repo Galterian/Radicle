@@ -11594,6 +11594,9 @@ function rewardPick(m) {
   rewardOffers = rewardOffers.filter(x => x !== o);
   if (!o.done) {   // chosen when I took the quest: it is paid when I hand it in
     questPicks.set(o.qid, { id: m.id, tier: o.tier });
+    // 2026-12-24 (phone test): also on the quest's log entry — the log is saved, so the pick outlives an app kill / restore
+    const le = questLog.find(x => x.id === o.qid);
+    if (le) { le.pick = { id: m.id, tier: o.tier }; _autosave?.markDirty?.(); }
     console.log(`[${PEER_LABEL}] favour: the reward of ${o.name} is set — ${o.tier} ${d.name || m.id}`);
     return broadcastUI(handMsg({ notice: `🎁 ${o.giver || 'The quest giver'}: finish ${o.name} and the ${tierWord(o.tier)} ${d.name || m.id} is yours.` }));
   }
@@ -11626,17 +11629,17 @@ function bardSources(c, kind) {
     if (kind === 'effect') for (const t of armedVillageTraps(edits, v.id)) if (Number.isInteger(t.q)) put(t.effect_id, `a trap of this kind lies by ${v.team} (the wizard laid it — the one who springs it keeps the card)`, t.q, t.r);
   }
   if (kind === 'effect') {
-    const lw = liveWorldEdits(), gone = new Set(lw.map(e => e.id)), edOf = new Map(lw.map(e => [e.id, e]));
+    const lw = liveWorldEdits();   // a Map id → edit (an edit on a world trap's id = it sprang / was disarmed)
     for (let dq = -BARD_SCAN; dq <= BARD_SCAN; dq++) for (let dr = Math.max(-BARD_SCAN, -dq - BARD_SCAN); dr <= Math.min(BARD_SCAN, -dq + BARD_SCAN); dr++) {
       const q = at.q + dq, r = at.r + dr, dg = dungeonAt(MAP_SEED, q, r);
       if (dg) {
-        const ed = edOf.get(dg.id);
+        const ed = lw.get(dg.id);
         const tp = dungeonExplored(ed, hg.turn) ? null : dungeonTrap(dg, Number.isInteger(ed?.explored) ? ed.explored : 'first');
         if (tp) put(tp.effect_id, `the Library of the ${dg.source || 'dungeon'} holds it — explore it`, q, r);
         continue;
       }
       const wt = worldTrapAt(q, r);
-      if (wt && !gone.has(wt.id)) put(wt.effect_id, `a trap of this kind hides in the ${wt.building || 'building'} there`, q, r);
+      if (wt && !lw.has(wt.id)) put(wt.effect_id, `a trap of this kind hides in the ${wt.building || 'building'} there`, q, r);
     }
   }
   const out = [...best.values()].sort((a, b) => a.dist - b.dist || (a.id < b.id ? -1 : 1)).slice(0, kind === 'skill' ? BARD_SK_N : BARD_FX_N);
@@ -13091,7 +13094,7 @@ function questTick() {
 // that NPC can answer — chosen from its role, its quests, its village's gate and my standing — and my peer answers
 // from the NPC's own lines (no model; nothing the resolver reads). The exchange plays as two speech balloons on my
 // screen. "I bring …" hands a quest in at once when I carry its need and stand within 2.
-const TALK_RANGE = 3;
+const TALK_RANGE = (DIM_PRIVATE && Number(ENV.TEST_TALK_RANGE)) || 3;   // TEST_TALK_RANGE: private test games only (a desktop probe talks from afar)
 const talkN = new Map();   // npc peer id → lines said (rotates its lines)
 function talkCtx(npcPeerId) {
   const p = livePeers().find(x => x?.peer_id === npcPeerId);
@@ -13368,7 +13371,8 @@ function restoreKnownSelf() {
   const s0 = knowledge.self, s = s0 && s0.peer_id === PEER_ID_STRING ? s0 : null;
   if (!s && !(profileDim0?.standing || []).length) return;
   const ql = (Array.isArray(s?.quest_log) ? s.quest_log : []).filter(x => x?.id && questOf(x.id) && !questLog.some(e => e.id === x.id));
-  for (const x of ql) if (questLog.length < QUEST_LOG_MAX) questLog.push({ id: x.id, v: x.v || null, giver: String(x.giver || '').slice(0, 60) });
+  for (const x of ql) if (questLog.length < QUEST_LOG_MAX) questLog.push({ id: x.id, v: x.v || null, giver: String(x.giver || '').slice(0, 60),
+    ...(x.pick && chargeDefs()[x.pick.id] && /^(epic|legendary)$/.test(x.pick.tier) ? { pick: { id: x.pick.id, tier: x.pick.tier } } : {}) });   // the chosen reward (2026-12-24)
   {   // my deeds (2026-12-23), merged with any of this run (no doubles)
     const key = (d) => JSON.stringify(d);
     const ed = new Set(epicDeeds.map(key)); for (const d of Array.isArray(s?.epic_deeds) ? s.epic_deeds : []) if (d?.kind && !ed.has(key(d))) epicDeeds.push(d);
@@ -14040,7 +14044,7 @@ function talkAnswer(c, topic) {
     // the quest log (2026-12-05): a quest asked of me is on my top bar until I hand it in (≤ 4)
     const logged = !x.barter ? questLogAdd(x.id, c) : null;
     // 70 % / 90 % (user 2026-12-23: "the new quest should be with the chosen reward"): I choose its reward now
-    if (logged === 'added' && !hire && !engine && favour(c) && !questPicks.has(x.id) && entity.kind === 'character' && !IS_COMPANION) offerReward(x.id, x.q, c.p, c.v, c.rep, false);
+    if (logged === 'added' && !hire && !engine && favour(c) && !questPicks.has(x.id) && !questLog.find(e => e.id === x.id)?.pick && entity.kind === 'character' && !IS_COMPANION) offerReward(x.id, x.q, c.p, c.v, c.rep, false);
     if (logged === 'added') broadcastUI(handMsg());
     const full = logged === 'full' ? ` (Your quest log holds ${QUEST_LOG_MAX} quests already — hand one in to follow this one too.)` : '';
     const freeHire = hire && !x.ready && iRule(c.v);   // 2026-12-06: the ruler hires for free
@@ -16031,7 +16035,8 @@ function questLogBase() {
     const ready = questMet(q, { archive: items, deeds: questDeeds(v) }), goal = ready ? null : questGoal(q, v);
     const at = ready ? v : goal;
     const gdef = GAMEMODELS.npcs?.[q.giver];
-    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, team: v?.team || '', race: v?.race_name || '', q: at?.q ?? null, r: at?.r ?? null, ready, ...(goal ? { goal: goal.name } : {}), ...(gdef ? { guild: guildName(agendaGuildOf(gdef)), role: gdef.role || '' } : {}), ...(v ? { vq: v.q, vr: v.r } : {}) };
+    const pk = e.pick || questPicks.get(e.id), reward = pk ? `${tierWord(pk.tier)} ${chargeDefs()[pk.id]?.name || pk.id}` : '';
+    return { id: e.id, name: q.name || e.id, need: q.need_text || '', giver: e.giver, ...(reward ? { reward } : {}), team: v?.team || '', race: v?.race_name || '', q: at?.q ?? null, r: at?.r ?? null, ready, ...(goal ? { goal: goal.name } : {}), ...(!ready && !goal && questCardRef(q) ? { hint: `no trader near has it now — ask a storyteller 📚 "Where can I find ${questCardRef(q).kind === 'skill' ? 'a skill' : 'an effect'}?"; the card counts once it is in your archive (cards you win go there)` } : {}), ...(gdef ? { guild: guildName(agendaGuildOf(gdef)), role: gdef.role || '' } : {}), ...(v ? { vq: v.q, vr: v.r } : {}) };
   }).filter(Boolean);
 }
 // Where a quest's objective lies from here: { q, r, name } | null (UI only).
@@ -16047,9 +16052,33 @@ function questGoal(q, v) {
     const d = densNear(MAP_SEED, me.q, me.r, 60, { budgetMs: DEN_SCAN_BUDGET_MS }).find(x => { const st = denState(MAP_SEED, x, ed); return !st.broken && !st.cleared; });
     return d ? { q: d.q, r: d.r, name: d.source || 'a den' } : null;
   }
-  return null;
+  // 2026-12-24 (user: "I was at the location for the Dodge quest, nothing changes" — a card ask had no place, so the
+  // pill led to the giver): the nearest trader whose table holds the card now, else no place (the log says whom to ask)
+  const ref = questCardRef(q);
+  return ref ? questCardSource(ref) : null;
+}
+// the one card a quest asks for ({"==": [{"var": "id"}, "skill_x"]} in its need) → { kind, id } | null
+function questCardRef(q) {
+  const m = /\{"var":"id"\},"((skill|effect)_[A-Za-z0-9_]+)"/.exec(JSON.stringify(q?.need || {}));
+  return m ? { kind: m[2], id: m[1] } : null;
+}
+const _questSrcMemo = new Map();
+function questCardSource(ref) {
+  const me = entity.tile, k = `${ref.kind}:${ref.id}|${Math.floor(hg.turn / TRADER_PICK_TURNS)}|${Math.round(me.q / 5)},${Math.round(me.r / 5)}`;
+  if (_questSrcMemo.has(k)) return _questSrcMemo.get(k);
+  let out = null;
+  for (const v of villagesNear(MAP_SEED, me.q, me.r, BARD_RADIUS).slice(0, 24)) {
+    const tpl = villageTemplate(v), trader = (tpl?.residents || []).find(rs => npcHasRole(GAMEMODELS?.npcs?.[rs.npc], 'trader'));
+    if (!trader || !traderListFor(v.id).some(x => x.kind === ref.kind && x.id === ref.id)) continue;
+    out = { q: v.q, r: v.r, name: `the trader's table in ${v.team} (${TRADER_PICK_TURNS - (hg.turn % TRADER_PICK_TURNS)} more turns)` };
+    break;
+  }
+  if (_questSrcMemo.size > 50) _questSrcMemo.clear();
+  _questSrcMemo.set(k, out);
+  return out;
 }
 function completeQuest(q, qid, giver, v, opts = {}) {
+  const logPick = questLog.find(e => e.id === qid)?.pick || null;   // the reward chosen when I took it (kept in the saved log)
   if (questLog.some(e => e.id === qid)) { questLog = questLog.filter(e => e.id !== qid); console.log(`[${PEER_LABEL}] quest log: − ${q.name || qid} (handed in)`); setTimeout(() => broadcastUI(handMsg()), 0); }
   const d = q.rewards.filter(r => r.kind === 'reputation').reduce((a, r) => a + (Number(r.value) || 0), 0);
   // a repeatable quest (a barter) gets one edit per time: vq:<id>#<n> (questsDone / villageRep read the prefix)
@@ -16069,7 +16098,7 @@ function completeQuest(q, qid, giver, v, opts = {}) {
   // 70 % / 90 % with the giver's village and guild (2026-12-23): I choose an epic / legendary item of FAVOUR_OFFER_N (in
   // place of the quest's own epic reward)
   const repG = q.consume ? NaN : Math.max(TEST_FAVOUR_REP, Math.min(100, villageRep(MAP_SEED, v, PEER_ID_STRING, villageLedger(), MY_RACE) + guildRelBonus(GAMEMODELS?.npcs?.[giver?.npc_id])));
-  const chosen = questPicks.get(qid), cdef = chosen && chargeDefs()[chosen.id];
+  const chosen = questPicks.get(qid) || logPick, cdef = chosen && chargeDefs()[chosen.id];
   if (chosen) questPicks.delete(qid);
   const offered = cdef ? grantTier({ id: chosen.id, ...cdef }, chosen.tier, `reward of ${q.name || qid}`)
     : repG >= REP_FAVOUR && entity.kind === 'character' && !IS_COMPANION ? offerReward(qid, q, giver, v, repG) : '';
@@ -18263,7 +18292,7 @@ wss.on('connection', (ws) => {
       if (m.kind === 'gm_met') { noteMetGameModel(m); return; }   // a GameModels proposal I met (main.js gmProposalMet / gmProposalTick)
       if (m.kind === 'bot_driver') { ws.isBot = true; publishPublicState().catch(() => {}); }
       if (m.kind === 'parley_reply' && typeof m.id === 'string') parleyResolve(m.id, m.yes === true, 'player');   // Phase C popup answer
-      if (m.kind === 'talk' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(typeof m.topic === 'string' ? talkTo(m.npc, m.topic, { bot: m.bot === true }) : talkMenuMsg(m.npc, m.bot === true ? {} : comicExtra(m.npc)))); } catch (e) { console.warn(`[${PEER_LABEL}] talk: ${e.message}`); } }
+      if (m.kind === 'talk' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(typeof m.topic === 'string' ? talkTo(m.npc, m.topic, { bot: m.bot === true }) : talkMenuMsg(m.npc, m.bot === true ? {} : comicExtra(m.npc)))); } catch (e) { console.warn(`[${PEER_LABEL}] talk: ${e.message}`); try { ws.send(JSON.stringify(talkMenuMsg(m.npc, { answer: { topic: typeof m.topic === 'string' ? m.topic : null, text: '(They lose the thread — ask again.)' } }))); } catch {} } }   // 2026-12-24: never a silent card
       if (m.kind === 'quest_abandon' && typeof m.id === 'string') { const t = questAbandon(m.id); if (t) broadcastUI(handMsg({ notice: t })); }
       if (m.kind === 'trade_pick' && typeof m.npc === 'string') { try { ws.send(JSON.stringify(tradePick(m.npc, m.card))); } catch (e) { console.warn(`[${PEER_LABEL}] trader: ${e.message}`); } }   // 2026-12-23
       if (m.kind === 'favour_pick' && typeof m.mode === 'string') { try { favourPick(m); } catch (e) { console.warn(`[${PEER_LABEL}] favour pick: ${e.message}`); } }   // 2026-12-23

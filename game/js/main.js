@@ -1916,6 +1916,8 @@ function logEntries(kind) {
       html: `<div class="lb-name">${vision ? '🔮' : x.ready ? '✅' : '📜'} ${escHtml(x.name)}</div>
         <div class="lb-need">${vision ? `lies in the ${escHtml(x.where || 'building')}` : x.ready ? `✅ done (${escHtml(x.need)}) — walk into ${escHtml(x.team || 'the giver\'s village')}: it is handed in by itself, no talk needed` : escHtml(x.need)}</div>
         <div class="lb-who">${escHtml(x.giver || 'someone')}${x.team ? ` · ${escHtml(x.team)}` : ''}${x.guild ? `<span class="lb-guild">🏛 ${escHtml(x.guild)}</span>` : ''}</div>
+        ${x.reward ? `<div class="lb-need">🎁 your reward: ${escHtml(x.reward)}</div>` : ''}
+        ${x.hint && !x.ready ? `<div class="lb-need dim">💡 ${escHtml(x.hint)}</div>` : ''}
         <div class="lb-meta">${at ? `<span class="lb-dist">🧭 ${escHtml(x.goal && !x.ready ? `${x.goal}: ` : '')}${escHtml(whereWords(here, at))}</span>` : '<span class="lb-dist">no place — find what it asks</span>'}${home && at && (home.q !== at.q || home.r !== at.r) ? `<span class="lb-dist dim">giver ${escHtml(whereWords(here, home))}</span>` : ''}</div>` };
   });
   if (kind === 'agenda') return logAgendas().map(x => {
@@ -2365,6 +2367,7 @@ setInterval(updateVillagePill, 1000);
 // GUIDE_NEAR hexes, and a village I visited when it is the nearest one in its compass direction — and one 📜 pill per
 // quest in my log (peer quest_log, ≤ 10): "📜 Goldbridge (Empire) quest: Bring me Turn Life — south-west, 38 hexes".
 const GUIDE_NEAR = 30, GUIDE_VILLAGES = 4;
+const DBL_TAP_PX = 36;   // a phone double tap: the second tap within this many CSS px of the first (see the map tap handler)
 const visitedKey = () => `chaosd6.visitedVillages.${state.map?.seed || ''}`;
 function visitedVillages() { try { return new Set(JSON.parse(localStorage.getItem(visitedKey()) || '[]')); } catch { return new Set(); } }
 function markVisited(id) { const s = visitedVillages(); if (s.has(id)) return; s.add(id); try { localStorage.setItem(visitedKey(), JSON.stringify([...s].slice(-200))); } catch {} }
@@ -2446,7 +2449,8 @@ function walkTowardsVillage(to = null) {
     logUI(`🏘 walking towards ${v.team} (${v.race_name}) — ${compass(a, v)}, ${n} hexes${k < n ? `; the map ends ${n - k} hexes short, click again further on` : ''}`, 'phase');
     return;
   }
-  logUI(`🏘 ${v.team} lies ${compass(a, v)}, ${n} hexes — no known way there yet`, 'phase');
+  state.ui.chasePeerId = null; state.ui.pathPlan = null; state.ui.destinationTile = null;   // the newest wish replaces the old journey (2026-12-24)
+  logUI(`🏘 ${v.team} lies ${compass(a, v)}, ${n} hexes — no known way there yet (the old journey is off)`, 'phase');
 }
 // Unattended characters (rule_unattended_character, user 2026-11-16): "make some visual leader flag and the
 // unattended characters that those player is leading a status of 'follow <this leader character>'".
@@ -5753,9 +5757,13 @@ function wireInput() {
         const t0 = renderer.pickHex(ev.clientX - rect0.left, ev.clientY - rect0.top, knownHex);
         const unit0 = t0 ? entityAtPixel(ev.clientX - rect0.left, ev.clientY - rect0.top) : null;
         const now = Date.now(), prev = state.ui.lastTap;
-        state.ui.lastTap = t0 ? { at: now, q: t0.q, r: t0.r, unit: unit0?.peer_id || null } : null;
+        state.ui.lastTap = { at: now, q: t0?.q, r: t0?.r, unit: unit0?.peer_id || null, x: ev.clientX, y: ev.clientY };   // (an unexplored hex too: t0 null)
         // Same hex, or the same unit (a tall sprite's head and feet sit on different hexes).
-        if (prev && t0 && now - prev.at < 450 && ((prev.q === t0.q && prev.r === t0.r) || (unit0 && prev.unit === unit0.peer_id))) {
+        // 2026-12-24 (user: "on a journey towards a pin, going somewhere else should override it"): zoomed out, the
+        // finger's second tap often fell on the next hex, so neither tap staged anything and the pin journey went on —
+        // a second tap within DBL_TAP_PX of the first counts too (it stages on the second tap's hex).
+        const near = prev && Number.isFinite(prev.x) && Math.hypot(ev.clientX - prev.x, ev.clientY - prev.y) <= DBL_TAP_PX;
+        if (prev && now - prev.at < 450 && ((t0 && prev.q === t0.q && prev.r === t0.r) || (unit0 && prev.unit === unit0.peer_id) || (near && !unit0 && !prev.unit))) {
           state.ui.lastTap = null;
           // Double tap on an enemy: go for it — Attack when adjacent, else walk (EM, or the picked Move) along a
           // route that ends on it, re-aimed every action as it moves, then Attack (Move / EM into it without A).
@@ -5833,7 +5841,13 @@ function wireInput() {
     const px = ev.clientX - rect.left, py = ev.clientY - rect.top;
     const t = renderer.pickHex(px, py, knownHex);
     uilog('rightclick', { tile: t });
-    if (!t) return;
+    if (!t) {
+      // 2026-12-24: a hex I have not seen yet — walk towards it as far as the map is known (as a pin does), so the
+      // gesture still replaces the journey I was on
+      const far = renderer.pickHex(px, py);
+      if (far) { state.ui.chasePeerId = null; walkTowardsVillage({ q: far.q, r: far.r, team: `(${far.q},${far.r})`, race_name: 'unexplored' }); renderDeck(); }
+      return;
+    }
     state.ui.chasePeerId = null;   // any other move / target gesture ends a chase
     const me = state.entities.find(p => p.peer_id === driverId());   // Possess: the creature I play
     if (!me || typeof me.tile_q !== 'number') return;
