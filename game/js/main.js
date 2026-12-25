@@ -4647,7 +4647,7 @@ function connect() {
             const prettyId = id => String(id || '').replace(/^(effect|skill|class)_/, '').replace(/_/g, ' ');
             // + what broke it, small and grey (user 2026-12-25): "max(⚃,⚄) ≥ 5" — the highest die against the power
             const whyBroke = (b) => (Array.isArray(b.dice) && b.dice.length && Number.isFinite(b.power) ? ` <span class="pb-why">max(${b.dice.map(dieSvg).join(',')}) ≥ ${b.power}</span>` : '');
-            for (const b of a.broke || []) pills.push({ cls: 'break', html: whyBroke(b), text: `💥 ${b.result === 'taken' ? 'took' : 'broke'} ${b.kind === 'class' ? (b.result === 'class_destroyed' ? `the ${prettyId(b.id)} class` : `${prettyId(b.id)}'s ${b.stat} colour`) : b.kind === 'perm' ? prettyId(b.id) : b.kind === 'building' ? `the ${b.label || 'building'}` : `${b.kind} token`}` });
+            for (const b of a.broke || []) pills.push({ cls: 'break', html: whyBroke(b), text: `💥 ${b.result === 'taken' ? 'took' : 'broke'} ${b.kind === 'class' ? (b.result === 'class_destroyed' ? `the ${prettyId(b.id)} class` : `${prettyId(b.id)}'s ${b.stat} colour`) : b.kind === 'perm' ? prettyId(b.id) : b.kind === 'counter' ? 'the counter spell' : b.kind === 'building' ? `the ${b.label || 'building'}` : `${b.kind} token`}` });
             if (a.combo) pills.push({ cls: 'combo', text: `✦ combo ${a.combo} ✓` });
             else if (a.combo_step) pills.push({ cls: 'combo-step', text: `✦ ${a.combo_step.k}/${a.combo_step.of} combo` });
             if (!a.bonus) foldCastIntoLog(env, a);

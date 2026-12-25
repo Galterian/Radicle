@@ -8206,9 +8206,16 @@ async function doResolution() {
           const ds = els.map(x => oc.kept[x.i]).filter(v => Number.isInteger(v) && v > 0), main = legs.find(l => l.kind === 'main')?.sum ?? 0;
           const extra = main - ds.reduce((s, v) => s + v, 0);   // the Elementalist's die
           if (ds.length) how = `≈(${ds.map(v => '⚀⚁⚂⚃⚄⚅'[v - 1] || v).join('+')}${extra > 0 ? `+${extra}` : ''})/10`;
-        } else if (rl?.damage === 'delta' && els.length) how = `≈(${els.map(x => `${effCtx.statFor(actor, x.el)}−${effCtx.statFor(defId, x.el)}`).join(' + ')})/10`;
+        } else if (rl?.damage === 'delta' && els.length) {
+          // a Counter Spell on this caster (counterPen) is its own minus term: "16−8−8" = my stat − theirs − the counter
+          const csOf = (el) => counterPen.get(actor)?.[el] || 0;
+          how = `≈(${els.map(x => csOf(x.el) ? `${statOf(actor, ELEM_TO_STAT[x.el]) - elemPenOf(actor, x.el)}−${effCtx.statFor(defId, x.el)}−${csOf(x.el)}` : `${effCtx.statFor(actor, x.el)}−${effCtx.statFor(defId, x.el)}`).join(' + ')})/10`;
+        }
       }
       if (dmg > 0) addDmg(defId, actor, dmg, 'effect', effName, '', how);
+      // damage got through a Counter Spell on one of this cast's elements: the caster's 💥 pill says it broke it
+      // (user 2026-12-26, display only — the counter took its value off as before)
+      if (dmg > 0 && (eff.elements || []).some(el => counterPen.get(actor)?.[el])) { const l = damage.get(defId), e = l?.[l.length - 1]; if (e && e.attacker === actor && e.source === 'effect') e.cs_broke = true; }
       if (dmg > 0 && hit.selfDamageEqual) addDmg(actor, actor, dmg, 'effect', `${effName} (it hurts its caster too)`);
       if (dmg > 0 && hit.healDealt) oc.heals.push({ on: actor, amount: dmg });
       if (spent && defId === PEER_ID_STRING && shieldSkill && !brokenShield.includes(shieldSkill)) brokenShield.push(shieldSkill);   // the spent shield's id(s)
@@ -9806,6 +9813,7 @@ async function doResolution() {
   const brokenChannels = (actorId) => channelsBroken.filter(cb => cb.owner === actorId && !cb.why).map(cb => cb.effect_id);
   // What my Rule 24 emission broke this action (perm / token / class colour) — a vanishing "break" pill.
   const brokeBy = (actorId) => [...destroyOutcomes.filter(d => d.actor === actorId && (d.result === 'destroyed' || d.result === 'taken')).map(d => ({ kind: d.kind, id: d.id, owner: d.owner, result: d.result, ...(d.label ? { label: d.label } : {}), ...(d.dice?.length && d.kind !== 'building' ? { dice: d.dice } : {}), ...(Number.isFinite(d.power) ? { power: d.power } : {}) })),
+    ...([...damage.values()].some(l => l.some(d => d.attacker === actorId && d.cs_broke)) ? [{ kind: 'counter', id: 'skill_counter_spell', result: 'destroyed' }] : []),
     ...classOutcomes.filter(c => c.actor === actorId && c.ok && c.owner !== actorId).map(c => ({ kind: 'class', id: c.class_id, owner: c.owner, stat: c.stat, result: c.kind, ...(c.dice?.length ? { dice: c.dice, power: 6 } : {}) }))];   // (a class strike needs a 6)
   for (const r of revealsThisTurn) {
     const actor = view.get(r.actor);
