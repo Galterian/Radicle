@@ -474,6 +474,7 @@ function tileStatOf(e, key) {
 const JOURNEY_MAX_BLOCKS = 4;   // lost steps in a row before a journey gives up (each planning re-routes around the blocker)
 function cancelPathJourney(reason) {
   state.ui.chasePeerId = null;
+  state.ui.journeyGoal = null;
   state.ui.journeyBlocks = 0;
   if (!state.ui.destinationTile && !state.ui.pathPlan) return;
   state.ui.destinationTile = null;
@@ -575,6 +576,12 @@ function resumeJourney() {
     // path.
     state.ui.pathPlan = null;
     state.ui.destinationTile = null;
+    const g = state.ui.journeyGoal;
+    if (g && !state.ui.regoal && hexDistanceQR({ q: me.tile_q, r: me.tile_r }, g) > 2) {   // a pin's walk goes on (2026-12-25)
+      state.ui.regoal = true;
+      try { walkTowardsVillage({ ...g }); if (state.ui.pathPlan) return resumeJourney(); } finally { state.ui.regoal = false; }
+    }
+    state.ui.journeyGoal = null;
     logUI(`journey complete at (${dest.q},${dest.r})`, 'phase');
     return false;
   }
@@ -604,7 +611,9 @@ function resumeJourney() {
     logUI(`journey ended — next to (${dest.q},${dest.r}), which nobody can stand on`, 'phase');
     return false;
   }
-  const path = findPath({ q: me.tile_q, r: me.tile_r }, dest, blocked, knownHex);
+  // a step into the unknown (a pin's walk past the known map): straight onto that neighbour
+  const path = !knownHex(dest.q, dest.r) && hexDistanceQR({ q: me.tile_q, r: me.tile_r }, dest) === 1 && !blocked(dest.q, dest.r)
+    ? [{ q: dest.q, r: dest.r }] : findPath({ q: me.tile_q, r: me.tile_r }, dest, blocked, knownHex);
   if (!path.length) {
     cancelPathJourney('blocked');
     return false;
@@ -1924,8 +1933,8 @@ function logEntries(kind) {
     const at = placeOf(x), left = Number.isInteger(x.until) ? x.until - turn : null, home = Number.isInteger(x.vq) ? { q: x.vq, r: x.vr } : null;
     const to = at && { ...at, team: x.goal || x.team || x.name, race_name: x.race || '' };
     return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `agenda${left != null && left <= 30 ? ' urgent' : left != null && left <= 100 ? ' soon' : ''}`,
-      mk: { icon: '🤝', label: String(x.giver || short(x.team) || x.name).split(',')[0], d: `${whereShort(here, at)}${left != null && left <= 100 ? ` · ⏳${Math.max(0, left)}` : ''}`, title: `${x.name} — ${x.giver || 'a villager'}` },
-      pill: { cls: 'quest', text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${short(x.team)})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}${left != null && left <= 30 ? ` · ⏳ ${Math.max(0, left)}` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${left != null ? ` — ${Math.max(0, left)} rounds left` : ''}${at ? ' — click: walk there' : ''}` },
+      mk: { icon: '🤝', label: String(x.giver || short(x.team) || x.name).split(',')[0], d: `${whereShort(here, at)}${left != null ? ` · ⏳${Math.max(0, left)}` : ''}`, title: `${x.name} — ${x.giver || 'a villager'}` },
+      pill: { cls: 'quest', text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${short(x.team)})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}${left != null ? ` · ⏳ ${Math.max(0, left)} rounds left` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${left != null ? ` — ${Math.max(0, left)} rounds left` : ''}${at ? ' — click: walk there' : ''}` },
       html: `<div class="lb-name">🤝 ${escHtml(x.name)}</div>
         <div class="lb-need">${escHtml(x.need)} <span class="dim">— kept by itself the moment it is done, wherever you are</span></div>
         <div class="lb-who">${escHtml(x.giver || 'a villager')}${x.team ? ` · ${escHtml(x.team)}` : ''}${x.guild ? `<span class="lb-guild">🏛 ${escHtml(x.guild)}</span>` : ''}</div>
@@ -2106,7 +2115,7 @@ function renderLogPopup() {
     const at = es.find(e => e.key === logSel)?.at || null;
     openLogPopup(null);
     if (at && Number.isInteger(at.q)) rendererRef?.centreOn?.(at.q, at.r); else rendererRef?.recentre?.();
-    rendererRef?.setZoom?.(0.6);
+    rendererRef?.setZoom?.(rendererRef?.bandZoom?.('painted') ?? 0.6);   // 2026-12-25: the painted band first (renderer zoom bands)
   };
   map.addEventListener('wheel', (ev) => { if (ev.deltaY < 0) { ev.preventDefault(); toTiles(); } }, { passive: false });
   const pinchAt = { d: 0 };
@@ -2409,7 +2418,7 @@ function updateGuidePills() {
   for (const x of (state.questLog || []).slice(0, 6)) {
     const at = Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : null;
     if (x.kind === 'agenda') {   // an NPC's agenda I promised (2026-12-20, peer agendaLogForUI)
-      items.push({ cls: 'quest', key: `q:${x.id}`, text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${x.team.replace(/ (Village|Outpost)$/, '')})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${where(at)}` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.goal || x.team || x.name, race_name: x.race || '' } : null });
+      items.push({ cls: 'quest', key: `q:${x.id}`, text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${x.team.replace(/ (Village|Outpost)$/, '')})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${where(at)}` : ''}${Number.isInteger(x.until) ? ` · ⏳ ${Math.max(0, x.until - (state.turn || 0))} rounds left` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.goal || x.team || x.name, race_name: x.race || '' } : null });
       continue;
     }
     if (x.kind === 'effect') {   // Vision (2026-12-06): where an effect card lies
@@ -2437,6 +2446,11 @@ function walkTowardsVillage(to = null) {
   v.team ||= 'the quest village'; v.race_name ||= '?';
   const a = { q: me.tile_q, r: me.tile_r }, gate = v.wall?.outer || { q: v.q, r: v.r };   // the gate guard's post, else the centre
   const n = hexDistanceQR(a, gate), blocked = blockedTilesExcluding(me.peer_id);
+  // 2026-12-25 (user: "my hero stops accepting the journey direction and does not move"): the walk went only as far as
+  // the known map — at its edge the journey ended and every new "walk there" found nothing farther. The goal is kept
+  // now (resumeJourney re-plans at each arrival) and past the known map the hero steps into the unknown towards it.
+  state.ui.journeyGoal = n > 2 ? { q: gate.q, r: gate.r, team: v.team, race_name: v.race_name } : null;
+  let tries = 0;
   for (let k = n; k >= 1; k--) {   // cube lerp a → gate, the farthest known, reachable hex first
     const t = k / n, x = a.q + (gate.q - a.q) * t, z = a.r + (gate.r - a.r) * t, y = -x - z;
     let rx = Math.round(x), rz = Math.round(z); const ry = Math.round(y);
@@ -2444,13 +2458,19 @@ function walkTowardsVillage(to = null) {
     if (dx > dy && dx > dz) rx = -ry - rz; else if (!(dy > dz)) rz = -rx - ry;
     if (!knownHex(rx, rz)) continue;
     const path = findPath(a, { q: rx, r: rz }, blocked, knownHex);
-    if (!path.length) continue;
+    if (!path.length) { if (++tries >= 6) break; continue; }   // (each a full A*: on the phone a pin 50 hexes off cost seconds)
     state.ui.chasePeerId = null; state.ui.destinationTile = { q: rx, r: rz }; state.ui.pathPlan = path; state.ui.selectedTarget = path[0];
     logUI(`🏘 walking towards ${v.team} (${v.race_name}) — ${compass(a, v)}, ${n} hexes${k < n ? `; the map ends ${n - k} hexes short, click again further on` : ''}`, 'phase');
     return;
   }
-  state.ui.chasePeerId = null; state.ui.pathPlan = null; state.ui.destinationTile = null;   // the newest wish replaces the old journey (2026-12-24)
-  logUI(`🏘 ${v.team} lies ${compass(a, v)}, ${n} hexes — no known way there yet (the old journey is off)`, 'phase');
+  const step = n > 0 ? stepToward(a, gate, (q, r) => !blocked(q, r)) : a;
+  if (step.q !== a.q || step.r !== a.r) {
+    state.ui.chasePeerId = null; state.ui.destinationTile = { q: step.q, r: step.r }; state.ui.pathPlan = [step]; state.ui.selectedTarget = step;
+    logUI(`🏘 walking towards ${v.team} (${v.race_name}) — ${compass(a, v)}, ${n} hexes, into the unknown`, 'phase');
+    return;
+  }
+  state.ui.chasePeerId = null; state.ui.pathPlan = null; state.ui.destinationTile = null; state.ui.journeyGoal = null;   // the newest wish replaces the old journey (2026-12-24)
+  logUI(`🏘 ${v.team} lies ${compass(a, v)}, ${n} hexes — no way there from here (the old journey is off)`, 'phase');
 }
 // Unattended characters (rule_unattended_character, user 2026-11-16): "make some visual leader flag and the
 // unattended characters that those player is leading a status of 'follow <this leader character>'".
@@ -5849,6 +5869,7 @@ function wireInput() {
       return;
     }
     state.ui.chasePeerId = null;   // any other move / target gesture ends a chase
+    state.ui.journeyGoal = null;   // … and a pin journey's goal (2026-12-24: the newest wish wins)
     const me = state.entities.find(p => p.peer_id === driverId());   // Possess: the creature I play
     if (!me || typeof me.tile_q !== 'number') return;
 

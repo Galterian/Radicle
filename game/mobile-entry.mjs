@@ -242,14 +242,18 @@ if (isMainThread && (!process.env.CHARACTER_ID || process.env.CHARACTER_ID === '
         process.env.MAP_SEED ||= seedForNewDimension(process.env.DIM_ID || 'dim-ashfall-micro');
         // TEST_START_VILLAGE=inside (a private test's launch test_near, 2026-12-23, API only): the hero (and so its team
         // and the test monsters around it) starts by the centre of the spawn cell's village, as the desktop TEST_NEAR_VILLAGE
-        if (process.env.DIM_PRIVATE === '1' && process.env.TEST_START_VILLAGE === 'inside') {
+        if (process.env.DIM_PRIVATE === '1' && /^(inside|outpost)$/.test(process.env.TEST_START_VILLAGE || '')) {   // outpost (2026-12-25): by the nearest outpost with a walled village within 150 hexes
           try {
             const vj = await import('./js/villages.js'), fsx = await import('node:fs'), px = await import('node:path'), { fileURLToPath: f2p } = await import('node:url');
             const here = px.dirname(f2p(import.meta.url));
             const f = [px.join(here, 'assets', 'gamemodels', 'catalog.json'), px.join(here, '..', 'assets', 'gamemodels', 'catalog.json')].find(x => fsx.existsSync(x));
             if (f && !vj.villageCatalogReady()) vj.setVillageCatalog(JSON.parse(fsx.readFileSync(f, 'utf8')));
-            const v = vj.villageCatalogReady() ? vj.villageOfCell(process.env.MAP_SEED, 0, 0) : null;
-            if (v) { process.env.START_TILE = JSON.stringify({ q: v.q + 1, r: v.r + 1 }); console.log(`[test] the hero starts in ${v.team} at (${v.q + 1},${v.r + 1})`); }
+            const seed = process.env.MAP_SEED, outp = process.env.TEST_START_VILLAGE === 'outpost';
+            const walled = (o) => !!o.wall && !vj.isOutpostTemplate(vj.villageTemplate(o));
+            const v = !vj.villageCatalogReady() ? null : !outp ? vj.villageOfCell(seed, 0, 0)
+              : vj.villagesNear(seed, 0, 0, 600).find(o => vj.isOutpostTemplate(vj.villageTemplate(o)) && vj.villagesNear(seed, o.q, o.r, 150).some(x => x.id !== o.id && walled(x))) || null;
+            const st = v && (outp ? { q: v.q + 3, r: v.r } : { q: v.q + 1, r: v.r + 1 });
+            if (v) { process.env.START_TILE = JSON.stringify(st); console.log(`[test] the hero starts in ${v.team} at (${st.q},${st.r})`); }
           } catch (e) { console.warn(`[test] TEST_START_VILLAGE: ${e.message}`); }
         }
       }

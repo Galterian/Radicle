@@ -166,6 +166,8 @@ export function netSummaryLine(s = netSnapshot()) {
     const l = s.layers[L]; if (!l) continue;
     if (!l.out.msgs && !l.in.msgs && L !== 'gun') continue;
     let p = `${L} ${l.out.min_msgs}↑/${l.in.min_msgs}↓ msg/min ${kb(l.out.min_bytes)}/${kb(l.in.min_bytes)} KB/min`;
+    // the biggest inbound kinds (2026-12-25, no-reveal program: which traffic fills the pipe)
+    if (L === 'libp2p' || L === 'bus') { const top = Object.entries(l.kinds).map(([k, v]) => [k, v.in?.min_bytes || 0]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5); if (top.length) p += ` [in ${top.map(([k, v]) => `${k} ${kb(v)}`).join(', ')}]`; }
     if (L === 'gun') {
       const w = s.gun_wire;
       const wr = Object.entries(s.gun_writes).map(([k, v]) => `${k} ${v.min}`).join(' ');

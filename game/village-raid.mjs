@@ -7,6 +7,8 @@
 //                   written by the village's spawner hero (the one that keeps its units walking) when the GateKeeper
 //                   prepares raid n — a later edit of the same id (the allies called at the march) replaces it
 //   vrj:<vid>:<n>   { v, n, turn } — a hero's own: it joined (the GateKeeper's "Join the raid on …?")
+//   vraa:<vid>:<n>:<label> { v, n, label, v2, turn } — a joined hero's own: it asked that unit (of village v2) along
+//                   ("Join our raid on …?", 2026-12-25) — the unit marches as an ally of raid n
 //   vrde:<vid>:<n>  { v, n, turn, result: success | failed | timeout } — the raid is over
 //   vraid:<vid>:<n> { v, n, d: +10 } — a hero's own: it joined, survived the success → its relationship +10 (villageRep)
 //   vally:<vid>:<n> { v, v2, d: −10 } — the trader + diplomat called village v2 in: the two villages −10 (diplomacyLedger)
@@ -56,8 +58,21 @@ export function raidOfUnit(edits, label) {
     if ((o.rec.party || []).includes(label)) return { ...o, vid, ally: false };
     const al = o.rec.allies;
     if (al && (al.labels || []).includes(label)) return { ...o, vid, ally: true };
+    // a unit a joined hero asked along (2026-12-25): only while that hero is in the raid
+    if ((edits || []).some(e => e?.id === `vraa:${vid}:${o.n}:${label}` && e.by && o.joiners.has(e.by))) return { ...o, vid, ally: true, asked: true };
   }
   return null;
+}
+// The unit that heads a village's raids (2026-12-25, outposts raid too): its gate post (the GateKeeper); an outpost has
+// none — its fighter, else its quest giver, else its first resident. → the resident { label, npc, … } | null
+export function raidHead(seed, v) {
+  const res = villageResidents(seed, v), cat = villageCatalog();
+  return res.find(r => r.post === 'gate') || res.find(r => cat?.npcs?.[r.npc]?.role === 'fighter') || res.find(r => cat?.npcs?.[r.npc]?.role === 'quest_giver') || res[0] || null;
+}
+// "I'll join you on the raid to …" — the target's words (a village by its name, a den / lair / hive as "the …")
+export function raidJoinLine(t) {
+  const n = String(t?.name || (t?.kind === 'den' ? 'the den' : 'that village'));
+  return `I'll join you on the raid to ${t?.kind === 'den' && !/^the /i.test(n) ? `the ${n}` : n}!`;
 }
 // Is the cooldown over and no raid open? → true, or the reason why not.
 export function raidSlotFree(raids, turn, cfg) {
@@ -134,7 +149,7 @@ export function raidSuccess(seed, rec, edits) {
   const t = rec?.target;
   if (!t) return false;
   if (t.kind === 'den') { const b = denState(seed, { q: t.q, r: t.r }, edits).broken; return !!b && (b.turn ?? 0) >= (rec.turn ?? 0); }
-  const o = villageById(seed, t.id), gate = o && villageResidents(seed, o).find(x => x.post === 'gate');
+  const o = villageById(seed, t.id), gate = o && raidHead(seed, o);   // its GateKeeper (an outpost: its fighter — 2026-12-25)
   if (!gate) return false;
   return (edits || []).some(e => typeof e?.id === 'string' && e.id.startsWith('vgone:') && homeLabel(e.id.slice(6)) === gate.label && (e.turn ?? 0) >= (rec.turn ?? 0));
 }

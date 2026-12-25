@@ -238,7 +238,8 @@ export async function planOf(body, file, deps = {}) {
     // test_rep (2026-12-23, API only — no menu control): a standing floor for the 70 % / 90 % favours in this test game
     const rep = /^\d{1,3}$/.test(String(body?.test_rep ?? '')) ? { TEST_FAVOUR_REP: String(Math.min(100, Number(body.test_rep))) } : {};
     // test_near 'inside' (same day, API only): the hero starts by the centre of the spawn village (mobile-entry)
-    if (body?.test_near === 'inside') rep.TEST_START_VILLAGE = 'inside';
+    if (body?.test_near === 'inside' || body?.test_near === 'outpost') rep.TEST_START_VILLAGE = body.test_near;
+  if (body?.test_raid === 'village') Object.assign(rep, { TEST_RAID_TARGET: 'village', RAID_WAIT_TURNS: '6', RAID_COOLDOWN_TURNS: '10' });   // 2026-12-25: a village-target raid soon
     return { private: true, dimName, dimId: jp.privateDimId(dimName), env: { ...jp.PRIVATE_TEST_ENV, TEST_MODE: mode, ...rep } };
   };
   // proposals: "with other teams' proposals" (profile-ui.js; mobile-entry compiles them into the game's catalog)

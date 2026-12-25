@@ -429,14 +429,15 @@ export function checkGameModels(m, { known = null, assetFile = null } = {}) {
     for (const k of ['building_broken', 'villager_attacked', 'trespass']) if (!(Number.isFinite(rp[k]) && rp[k] <= 0)) e(id, `reputation.${k}: a drop (≤ 0)`);
     if (!(Number.isFinite(rp.threat_radius) && rp.threat_radius > 0)) e(id, 'reputation.threat_radius: hexes around the centre where a hostile village attacks');
     for (const q of v.quests || []) if (m.quest[q]?.race !== v.race) e(id, `quest ${q} missing or of another race`);
-    // the GateKeeper's raid (2026-11-29): a full village only; integer knobs in range, the party roles known (the leader first)
+    // the GateKeeper's raid (2026-11-29); an outpost's, its fighter leading (2026-12-25, village-raid.mjs raidHead): integer
+    // knobs in range, the party roles known (the leader first; a fighter only in an outpost's party — villages have none)
     if (v.raid !== undefined) {
       const rd = v.raid;
-      if (v.size) e(id, 'raid: a full village only (an outpost has no GateKeeper)');
+      if (v.size && !(v.residents || []).some(r => m.npc[r.npc]?.role === 'fighter')) e(id, 'raid: an outpost raids only with a fighter to lead it');
       if (!rd || typeof rd !== 'object' || Array.isArray(rd)) e(id, 'raid must be an object');
       else {
         for (const [k, x] of Object.entries(rd)) {
-          if (k === 'party_roles') { if (!(Array.isArray(x) && x.length && x.every(r => ROLES.includes(r) && !['siege', 'dragon', 'fighter'].includes(r)) && new Set(x).size === x.length)) e(id, 'raid.party_roles: roles (no siege / dragon / fighter), none twice'); }
+          if (k === 'party_roles') { if (!(Array.isArray(x) && x.length && x.every(r => ROLES.includes(r) && !['siege', 'dragon', ...(v.size ? [] : ['fighter'])].includes(r)) && new Set(x).size === x.length)) e(id, `raid.party_roles: roles (no siege / dragon${v.size ? '' : ' / fighter'}), none twice`); }
           else if (!RAID_KEYS[k]) e(id, `raid.${k}: unknown (${[...Object.keys(RAID_KEYS), 'party_roles'].join(', ')})`);
           else if (!(Number.isInteger(x) && x >= RAID_KEYS[k][0] && x <= RAID_KEYS[k][1])) e(id, `raid.${k}: an integer ${RAID_KEYS[k][0]}..${RAID_KEYS[k][1]}`);
         }

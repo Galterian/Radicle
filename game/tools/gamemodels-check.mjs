@@ -465,7 +465,8 @@ assert.equal(compass({ q: 0, r: 0 }, { q: -3, r: 6 }), 'south'); assert.equal(co
   planted(c => { c.village.vil_empire.raid = { ...c.village.vil_empire.raid, nope: 1 }; }, /raid\.nope: unknown/);
   planted(c => { c.village.vil_empire.raid = { ...c.village.vil_empire.raid, max_party: 6, party_roles: ['smith'] }; }, /fewer party_roles than max_party/);
   const outpost = Object.keys(m.village).find(id => m.village[id].size);
-  if (outpost) planted(c => { c.village[outpost].raid = { max_party: 6 }; }, /a full village only/);
+  if (outpost) planted(c => { c.village[outpost].raid = { max_party: 2, party_roles: ['fighter', 'dragon'] }; }, /no siege \/ dragon\)/);   // an outpost raids (2026-12-25), never with its dragon
+  if (outpost) planted(c => { c.village[outpost].residents = c.village[outpost].residents.filter(r => c.npc[r.npc]?.role !== 'fighter'); c.village[outpost].raid = { max_party: 1, party_roles: ['quest_giver'] }; }, /only with a fighter/);
   assert.ok(Object.values(cat.villages).filter(t => !t.size).every(t => t.raid), 'every full village has its raid block');
   // layout ~v4 (2026-12-07 "increase the city radius by 1"): a walled village's ring 5, disc 4, cleared 6; ~v3 keeps 4
   const v4 = villageOfCell('grow0~v4', 0, 0), v3 = villageOfCell('grow0~v3', 0, 0);

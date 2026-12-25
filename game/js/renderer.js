@@ -105,6 +105,7 @@ function drawSpeechBalloons(ctx, balloons) {
 import { loadFeatures, featureAt, featureImage, onFeaturesChanged, isVacantHex, LAB_WALL_PATHS } from './features.js';
 import { buildingBonusAt } from './building-bonus.js';
 import { loadBigFeatures, bigFeatureAt, bigFeatureImage, onBigFeaturesChanged } from './bigfeature.js';
+import { denAt } from './dens.js';
 
 const ALLIANCE_COLOR = {
   'player':   '#6ad9ff',
@@ -267,7 +268,27 @@ const ease = t => t < 0 ? 0 : t > 1 ? 1 : (t * t * (3 - 2 * t));
 // slides over MOVE_DURATION_MS, so a light follow keeps the world scrolling
 // smoothly instead of pinning the hero dead-centre with a hard lock.
 const CAM_FOLLOW = 0.12;
-const ZOOM_MIN = 0.35, ZOOM_MAX = 1.6;
+// Zoom bands (user 2026-12-25: "two more levels of zooming in, like a drawn picture of the buildings and terrain type …
+// then the tileset at most zoomed in"): below TILE_ZOOM_MIN the sprite tileset gives way to a SKETCH (shaded hexes,
+// thin outlines, small building pictures), and farther out to a PAINTED map (flat biome colours, soft edges, building
+// glyphs, unit dots). Each band crossfades into the next (BAND_FADE). ZOOM_MIN is the painted band's farthest — zooming
+// out past it still opens the Map (zoomPastMin). BAND_ZOOM: a zoom inside each band (the Map's zoom-in lands on painted).
+const ZOOM_MIN = 0.06, ZOOM_MAX = 1.6, TILE_ZOOM_MIN = 0.35, SKETCH_LO = 0.15;
+const BAND_FADE = { tiles: 0.05, painted: 0.03 };
+export const BAND_ZOOM = { painted: 0.09, sketch: 0.22, tiles: 0.6 };
+// the painted band's palette: brighter, paint-like biome colours (biome.js BIOME_FILL is the dark tile fallback)
+const PAINT_FILL = {
+  grass: '#5f8f45', high_grass: '#4f7f3a', grass_coast: '#7a9a55', dirt: '#8a7448', high_dirt: '#76623c', desert: '#d8bd7a',
+  desert_cliffs: '#a8834e', snow: '#eef4f6', snow_coast: '#d3dfe4', rock: '#8a8f96', rock_coast: '#9a9ea3', rock_cliffs: '#6a6f76',
+  mountains: '#7c7f86', jungle: '#2f6a2a', marsh: '#5f7a48', water: '#3a78a8', lava: '#c2441c', caverns: '#2c2a36',
+};
+// '#rrggbb' lighter (k > 0) / darker (k < 0) by |k| (0..1)
+function shadeHex(hex, k) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return hex || '#333';
+  const n = parseInt(m[1], 16), ch = (v) => Math.round(k >= 0 ? v + (255 - v) * k : v * (1 + k));
+  return `rgb(${ch(n >> 16)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
+}
 
 // A village wall built the WBC3 way (user 2026-11-24: no holes): horizontal pieces along the two flat rows, vertical
 // pieces stacked down the slanted sides as a screen staircase (the WBC3 tiles only run left-right or up-down), a joint
@@ -577,6 +598,7 @@ export function createRenderer(canvas, state) {
     if (pastMin.n >= 3) { pastMin = { n: 0, at: 0 }; try { state.ui?.onZoomPastMin?.(); } catch { /* the UI's */ } }
   }
   function setZoom(z) { zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)); render(); }
+  const bandZoom = (name) => BAND_ZOOM[name] ?? BAND_ZOOM.painted;
   function recentre() { cam.manual = false; render(); }
   // Look at a hex (a roster portrait click): the camera stops following my hero until recentre() (key C / ⌖).
   function centreOn(q, r) { const p = hexToPixel(q, r); cam.x = p.x; cam.y = p.y; cam.set = true; cam.manual = true; render(); }
@@ -637,6 +659,130 @@ export function createRenderer(canvas, state) {
     };
     canvas.addEventListener('touchend', touchEnd);
     canvas.addEventListener('touchcancel', touchEnd);
+  }
+
+  // ---- the zoom bands' chunk canvases (2026-12-25) ----
+  // The known world cut into BAND_CH × BAND_CH world-pixel chunks; each band draws a chunk once into a small offscreen
+  // canvas (BAND_RES of world scale) and reuses it while (seed, mapVersion, catalogEpoch) holds. A stale chunk is drawn
+  // as it was until its rebuild — at most BAND_BUILDS chunks a frame, the rest on the next frames (never a long frame).
+  const BAND_CH = 1024, BAND_M = HEX_SIZE * 3, BAND_RES = { painted: 0.12, sketch: 0.3 }, BAND_KEEP = { painted: 220, sketch: 90 }, BAND_BUILDS = 3;
+  const bandCache = { painted: new Map(), sketch: new Map() };
+  let bandIndex = { sig: '', chunks: new Map() }, bandRaf = 0;
+  function bandChunks() {
+    const sig = `${state.map.seed}|${state.mapVersion}|${catalogEpoch}`;
+    if (bandIndex.sig === sig) return bandIndex;
+    const tc = tilesFor(state.map, state.mapVersion), chunks = new Map();
+    const at = (x, y) => {
+      const cx = Math.floor(x / BAND_CH), cy = Math.floor(y / BAND_CH), k = `${cx},${cy}`;
+      let c = chunks.get(k);
+      if (!c) chunks.set(k, c = { cx, cy, tiles: [], feats: [], dens: [] });
+      return c;
+    };
+    for (const t of tc.tiles) { const c = at(t.x, t.y); c.tiles.push(t); if (denAt(state.map.seed, t.q, t.r)) c.dens.push(t); }
+    for (const it of tc.features) at(it.x, it.y).feats.push(it);
+    bandIndex = { sig, chunks };
+    return bandIndex;
+  }
+  function hexPathOn(g, x, y, k = 1) {
+    const cs = hexCorners(x, y);
+    g.beginPath();
+    cs.forEach((c, i) => { const px = x + (c.x - x) * k, py = y + (c.y - y) * k; if (i === 0) g.moveTo(px, py); else g.lineTo(px, py); });
+    g.closePath();
+  }
+  // a building as a painted glyph: walls a stone hex, a tower a round keep, a landmark a grey blot, the rest a house
+  function bandGlyph(g, it, sketch) {
+    const f = it.f, x = it.native?.cx ?? it.x, y = it.native?.cy ?? it.y, big = Math.sqrt((f.hexes || [0]).length);
+    if (f.kind === 'wall' || f.village?.wall) {
+      g.fillStyle = f.village ? '#5a4a36' : '#3c3a38';
+      hexPathOn(g, it.x, it.y, f.village ? 0.62 : 0.8); g.fill();
+      return;
+    }
+    if (f.landmark) { g.fillStyle = 'rgba(70,70,76,0.85)'; g.beginPath(); g.ellipse(x, y, HEX_SIZE * 0.7 * big, HEX_SIZE * 0.45 * big, 0, 0, Math.PI * 2); g.fill(); return; }
+    const w = HEX_SIZE * 0.9 * big, h = HEX_SIZE * 0.55 * big;
+    g.lineWidth = sketch ? 3 : 5; g.strokeStyle = 'rgba(20,16,12,0.75)';
+    if (f.tower || f.kind === 'tower') {
+      g.fillStyle = '#b9b3a6'; g.beginPath(); g.arc(x, y - h * 0.2, w * 0.38, 0, Math.PI * 2); g.fill(); g.stroke();
+      return;
+    }
+    g.fillStyle = f.village ? '#d9c08a' : '#c8a36a';
+    g.fillRect(x - w / 2, y - h * 0.5, w, h); g.strokeRect(x - w / 2, y - h * 0.5, w, h);
+    g.fillStyle = f.village ? '#a8442e' : '#8a3b2a';
+    g.beginPath(); g.moveTo(x - w * 0.62, y - h * 0.5); g.lineTo(x, y - h * 1.35); g.lineTo(x + w * 0.62, y - h * 0.5); g.closePath(); g.fill(); g.stroke();
+  }
+  function buildBandChunk(band, ch) {
+    const res = BAND_RES[band], size = Math.ceil((BAND_CH + 2 * BAND_M) * res), sketch = band === 'sketch';
+    const cv = document.createElement('canvas'); cv.width = size; cv.height = size;
+    const g = cv.getContext('2d');
+    g.setTransform(res, 0, 0, res, res * (BAND_M - ch.cx * BAND_CH), res * (BAND_M - ch.cy * BAND_CH));
+    for (const t of ch.tiles) {
+      if (sketch) {
+        // light per-hex shading from the hex's deterministic variant (the tile cache's hash)
+        g.fillStyle = shadeHex(PAINT_FILL[t.type] || t.fill, ((t.variant % 7) - 3) * 0.035 - 0.12);
+        hexPathOn(g, t.x, t.y, 1.02); g.fill();
+        g.lineWidth = 2; g.strokeStyle = 'rgba(0,0,0,0.22)'; hexPathOn(g, t.x, t.y, 1); g.stroke();
+      } else {
+        g.fillStyle = PAINT_FILL[t.type] || t.fill;
+        hexPathOn(g, t.x, t.y, 1.14); g.fill();   // a little past the edge: neighbours blend, no outlines
+      }
+    }
+    for (const t of ch.dens) {
+      g.fillStyle = 'rgba(22,10,14,0.9)'; g.beginPath(); g.arc(t.x, t.y, HEX_SIZE * 0.55, 0, Math.PI * 2); g.fill();
+      g.lineWidth = sketch ? 3 : 6; g.strokeStyle = '#7a2230'; g.stroke();
+    }
+    for (const it of ch.feats) {
+      const wallish = it.f.kind === 'wall' || !!it.f.village?.wall;
+      const tex = sketch && it.f.path && !wallish ? featureImage(it.f.path) : null;   // (only an image already loaded)
+      if (tex?.img && tex.img.naturalWidth) {
+        const big = Math.sqrt((it.f.hexes || [0]).length), w = HEX_SIZE * 1.5 * big, h = w * tex.img.naturalHeight / tex.img.naturalWidth;
+        const x = it.native?.cx ?? it.x, y = it.native?.bottom ?? it.y + HEX_SIZE * 0.4;
+        g.drawImage(tex.img, x - w / 2, y - h, w, h);
+      } else bandGlyph(g, it, sketch);
+    }
+    return cv;
+  }
+  // Draw a band over the view (the world transform on) at `alpha`.
+  function drawBand(band, alpha) {
+    if (alpha <= 0.01) return;
+    const { sig, chunks } = bandChunks(), cache = bandCache[band];
+    const hw = viewW / (2 * zoom) + BAND_M, hh = viewH / (2 * zoom) + BAND_M;
+    const x0 = Math.floor((cam.x - hw) / BAND_CH), x1 = Math.floor((cam.x + hw) / BAND_CH);
+    const y0 = Math.floor((cam.y - hh) / BAND_CH), y1 = Math.floor((cam.y + hh) / BAND_CH);
+    let built = 0, pending = false;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.imageSmoothingEnabled = true;
+    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
+      const k = `${cx},${cy}`, ch = chunks.get(k);
+      if (!ch) continue;
+      let e = cache.get(k);
+      if (!e || e.sig !== sig) {
+        if (built < BAND_BUILDS) { e = { sig, cv: buildBandChunk(band, ch) }; cache.delete(k); cache.set(k, e); built++; }
+        else pending = true;
+      }
+      if (e) ctx.drawImage(e.cv, cx * BAND_CH - BAND_M, cy * BAND_CH - BAND_M, BAND_CH + 2 * BAND_M, BAND_CH + 2 * BAND_M);
+    }
+    ctx.restore();
+    while (cache.size > BAND_KEEP[band]) cache.delete(cache.keys().next().value);   // the oldest built first
+    if (pending && !bandRaf) bandRaf = requestAnimationFrame(() => { bandRaf = 0; render(); });
+  }
+  // Units in a band: a dot each in its colour (my hero gold-rimmed), constant on screen; foes out of sight stay hidden.
+  function drawBandUnits(positions, sightSet, alpha = 1) {
+    if (alpha <= 0.01) return;
+    const mySide = sideOf(state.entities.find(x => x.isSelf)?.alliance || 'player');
+    const r0 = 4.5 / zoom;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, alpha);
+    for (const e of state.entities) {
+      const mine = e.isSelf, ownedByMe = e.owner_peer_id && state.myPeerId && e.owner_peer_id === state.myPeerId;
+      if (sightSet && !mine && !ownedByMe && sideOf(e.alliance) !== mySide && Number.isInteger(e.tile_q) && !sightSet.has(`${e.tile_q},${e.tile_r}`)) continue;
+      const p = positions.get(e.peerId);
+      if (!p) continue;
+      const color = e.life <= 0 ? '#777' : e.villageId ? ((e.follower && e.ownedByMe) || state.ui?.villageAllies?.has(e.villageId) ? ALLY_GREEN : villageColour(state.map.seed, e.villageId) || '#ccc') : ALLIANCE_COLOR[e.alliance] || '#ccc';
+      ctx.beginPath(); ctx.arc(p.x, p.y, mine ? r0 * 1.5 : r0, 0, Math.PI * 2);
+      ctx.fillStyle = color; ctx.fill();
+      ctx.lineWidth = (mine ? 2.5 : 1.2) / zoom; ctx.strokeStyle = mine ? '#ffe66e' : 'rgba(0,0,0,0.8)'; ctx.stroke();
+    }
+    ctx.restore();
   }
 
   function interpAt(mv, now) {
@@ -757,6 +903,15 @@ export function createRenderer(canvas, state) {
     const positions = entityPositions(now);
     followCamera(positions, now);
     applyCamera();
+    if (zoom < TILE_ZOOM_MIN - BAND_FADE.tiles) {
+      const sightSet0 = state.ui?.sightSet || null;
+      ctx.fillStyle = '#0b0d12'; ctx.fillRect(cam.x - viewW / (2 * zoom), cam.y - viewH / (2 * zoom), viewW / zoom, viewH / zoom);
+      const pa = zoom >= SKETCH_LO + BAND_FADE.painted ? 0 : zoom <= SKETCH_LO ? 1 : (SKETCH_LO + BAND_FADE.painted - zoom) / BAND_FADE.painted;
+      if (pa < 1) drawBand('sketch', 1);
+      drawBand('painted', pa);
+      drawBandUnits(positions, sightSet0);
+      return;
+    }
 
     // Known tiles, coloured by the seed-derived terrain; then the fog line —
     // the unknown hexes touching the known world, drawn as faint dashed
@@ -1653,6 +1808,14 @@ export function createRenderer(canvas, state) {
       }
       toasts.length = live;
     }
+    // the tiles fade in over the sketch (zoom TILE_ZOOM_MIN − BAND_FADE.tiles … TILE_ZOOM_MIN, 2026-12-25)
+    if (zoom < TILE_ZOOM_MIN) {
+      const a = (TILE_ZOOM_MIN - zoom) / BAND_FADE.tiles;
+      applyCamera();
+      drawBand('sketch', a);
+      drawBandUnits(positions, state.ui?.sightSet || null, a);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
   }
 
   window.addEventListener('resize', () => { layout(); render(); });
@@ -1662,5 +1825,5 @@ export function createRenderer(canvas, state) {
   // loop if any entity is mid-slide.
   const renderPublic = () => { render(); scheduleIfAnimating(); };
 
-  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, setZoom, wasDrag, recentre, centreOn, isPanned: () => cam.manual, trigger };
+  return { render: renderPublic, tilePx, toWorld, pickHex, zoom: () => zoom, setZoom, bandZoom, wasDrag, recentre, centreOn, isPanned: () => cam.manual, trigger };
 }
