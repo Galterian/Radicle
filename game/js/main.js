@@ -1106,6 +1106,15 @@ function onEnvelopeFold(env, viaMesh) {
   }
 }
 
+// A die as a small inline SVG (fonts lack ⚀–⚅): a pale face, the pips in a muted colour per value — as the floating
+// damage breakdown draws them (renderer.js; user 2026-12-25).
+const PIP_COLOURS = ['#b23a3a', '#4a6fa8', '#3f8457', '#a88a2c', '#b8692e', '#8e2f3a'];
+function dieSvg(v) {
+  const n = Math.max(1, Math.min(6, v | 0)), pip = { 1: [4], 2: [2, 6], 3: [2, 4, 6], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] }[n];
+  const dots = pip.map(i => `<circle cx="${3 + (i % 3) * 3.5}" cy="${3 + Math.floor(i / 3) * 3.5}" r="${n === 1 ? 2.2 : 1.4}" fill="${PIP_COLOURS[n - 1]}"/>`).join('');
+  return `<svg class="die" width="13" height="13" viewBox="0 0 13 13" aria-label="${n}"><rect x="0.5" y="0.5" width="12" height="12" rx="1.5" fill="#e9e6e1" stroke="#0009"/>${dots}</svg>`;
+}
+
 // What the action emitted, on the actor's own row of the log: the element
 // icon, ✓ / ✖ (failed point-buy, blocked cast), step/of, the dice thrown
 // (🎲4,2 — a failed buy shows the stat it missed: 🎲6>3) and combo progress.
@@ -3020,7 +3029,7 @@ function renderElementEmitOverlay() {
       node.dataset.peerId = pid;
       node.dataset.key = `${badge.element}|${badge.startAt}`;
       const src = el?.iconPath ? assetUrl(el.iconPath) : '';
-      const pills = (badge.pills || []).map(p => `<span class="ee-pill ${p.cls}">${escHtml(p.text)}</span>`).join('');
+      const pills = (badge.pills || []).map(p => `<span class="ee-pill ${p.cls}">${escHtml(p.text)}${p.html || ''}</span>`).join('');
       node.innerHTML = `
         ${pills ? `<div class="ee-pills">${pills}</div>` : ''}
         ${el ? `${src ? `<img class="ee-icon" src="${escHtml(src)}" alt="">` : '<span class="ee-glyph">◉</span>'}
@@ -4538,6 +4547,7 @@ function connect() {
                 toR: tgt.tile_r,
                 amount: d.amount,
                 vs,
+                how: typeof d.how === 'string' ? d.how.slice(0, 80) : '',   // effect damage: how it was summed (2026-12-25, informative)
                 startAt: performance.now() + dmgDelay,
                 duration: 2200,
               });
@@ -4635,7 +4645,9 @@ function connect() {
             for (const id of a.channel_broken || []) pills.push({ cls: 'fail', text: `✖ ${String(id).replace(/^effect_/, '').replace(/_/g, ' ')} channel` });
             // A permanent / token / class colour this emission destroyed (user ruling 2026-11-12).
             const prettyId = id => String(id || '').replace(/^(effect|skill|class)_/, '').replace(/_/g, ' ');
-            for (const b of a.broke || []) pills.push({ cls: 'break', text: `💥 ${b.result === 'taken' ? 'took' : 'broke'} ${b.kind === 'class' ? (b.result === 'class_destroyed' ? `the ${prettyId(b.id)} class` : `${prettyId(b.id)}'s ${b.stat} colour`) : b.kind === 'perm' ? prettyId(b.id) : b.kind === 'building' ? `the ${b.label || 'building'}` : `${b.kind} token`}` });
+            // + what broke it, small and grey (user 2026-12-25): "max(⚃,⚄) ≥ 5" — the highest die against the power
+            const whyBroke = (b) => (Array.isArray(b.dice) && b.dice.length && Number.isFinite(b.power) ? ` <span class="pb-why">max(${b.dice.map(dieSvg).join(',')}) ≥ ${b.power}</span>` : '');
+            for (const b of a.broke || []) pills.push({ cls: 'break', html: whyBroke(b), text: `💥 ${b.result === 'taken' ? 'took' : 'broke'} ${b.kind === 'class' ? (b.result === 'class_destroyed' ? `the ${prettyId(b.id)} class` : `${prettyId(b.id)}'s ${b.stat} colour`) : b.kind === 'perm' ? prettyId(b.id) : b.kind === 'building' ? `the ${b.label || 'building'}` : `${b.kind} token`}` });
             if (a.combo) pills.push({ cls: 'combo', text: `✦ combo ${a.combo} ✓` });
             else if (a.combo_step) pills.push({ cls: 'combo-step', text: `✦ ${a.combo_step.k}/${a.combo_step.of} combo` });
             if (!a.bonus) foldCastIntoLog(env, a);
@@ -4781,6 +4793,15 @@ function connect() {
         if (state.ui.objectCard?.talk === m.npc) showObjectCard(talkCardOf(state.ui.talk), NaN, NaN, true);
       }
       if (m.kind === 'comic' && m.comic) comicOpen(m.comic);   // the comic of an agenda I completed (2026-12-20)
+      if (m.kind === 'pb_float' && Array.isArray(m.items)) {   // my point-buys over my hero: "≈max(⚃,⚄)" (2026-12-25, informative)
+        const me = state.entities.find(e => e.peer_id === state.myPeerId);
+        if (me && Number.isInteger(me.tile_q)) m.items.slice(0, 4).forEach((x, i) => {
+          const ds = (x.dice || []).filter(v => Number.isInteger(v) && v >= 1 && v <= 6).map(v => '⚀⚁⚂⚃⚄⚅'[v - 1]);
+          if (!ds.length) return;
+          const how = `max(${ds.join(',')})${x.ok === false ? ` ✖${Number.isFinite(x.over) ? ` Σ>${x.over}` : ''}` : ''}${Number.isFinite(x.vs) ? ` vs ${x.vs}` : ''}`;
+          state.ui.floatingDmgs.push({ fromQ: me.tile_q, fromR: me.tile_r, toQ: me.tile_q, toR: me.tile_r, amount: null, how, lift: 18 + 16 * i, startAt: performance.now() + 300 * i, duration: 2600 });
+        });
+      }
       if (m.kind === 'talk' && m.stash) stashPopup(m);
       if (m.kind === 'talk' && m.pick?.npc) {   // 2026-12-23: my ambusher / thief waits for the unit (or building) I tap next
         state.ui.pickArm = { ...m.pick, at: Date.now() };

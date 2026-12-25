@@ -1647,7 +1647,7 @@ export function createRenderer(canvas, state) {
         const to   = tilePx(f.toQ, f.toR);
         // Slow travel + a gentle lift so the number drifts upward as it moves.
         const x = from.x + (to.x - from.x) * k;
-        const y = from.y + (to.y - from.y) * k - 16 * t;
+        const y = from.y + (to.y - from.y) * k - 16 * t - (f.lift || 0);   // lift: my point-buy line sits above my hero
         const alpha = t < 0.75 ? 1 : (1 - (t - 0.75) / 0.25);
         ctx.save();
         ctx.globalAlpha = Math.max(0, alpha);
@@ -1656,9 +1656,46 @@ export function createRenderer(canvas, state) {
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0,0,0,0.75)';
         ctx.fillStyle = '#ff8888';
-        const text = `-${f.amount}❤${f.vs ? `  (${f.vs})` : ''}`;   // "-1❤  (B > A)": the actions behind an action hit, two spaces before the bracket (user 2026-12-07)
-        ctx.strokeText(text, x, y);
-        ctx.fillText(text, x, y);
+        const text = f.amount == null ? '' : `-${f.amount}❤${f.vs ? `  (${f.vs})` : ''}`;   // amount null: a point-buy line only   // "-1❤  (B > A)": the actions behind an action hit, two spaces before the bracket (user 2026-12-07)
+        if (f.how) {   // effect damage: "  ≈(⚃+⚄)/10" in italics after the number (user 2026-12-25)
+          const how = text ? `  ${f.how}` : f.how, w1 = text ? ctx.measureText(text).width : 0;
+          ctx.font = 'italic 13px ui-sans-serif, system-ui';
+          // the dice are drawn (fonts lack ⚀–⚅, italic ones most of all): a flat 13 px face with its pips, one colour
+          // per value (user 2026-12-25: "more visible what is the value"; flat, not 3-D), text between them
+          // the text part grey and quiet, "/10" smaller still (user 2026-12-25: "not so obtrusive")
+          const parts = how.split(/([⚀-⚅]|\/10)/u).filter(Boolean), DIE = 13, GAP = 2;
+          const fontOf = (s) => (s === '/10' ? 'italic 7px ui-sans-serif, system-ui' : 'italic 12px ui-sans-serif, system-ui');
+          const wOf = (s) => (/^[⚀-⚅]$/u.test(s) ? DIE + 2 * GAP : (ctx.font = fontOf(s), ctx.measureText(s).width));
+          const x0 = x - (w1 + parts.reduce((s, p) => s + wOf(p), 0)) / 2;
+          ctx.textAlign = 'left';
+          let cx = x0 + w1;
+          for (const p of parts) {
+            const n = '⚀⚁⚂⚃⚄⚅'.indexOf(p) + 1;
+            if (n > 0) {
+              const dx = cx + GAP, dy = y - DIE + 2, fs = ctx.fillStyle, ss = ctx.strokeStyle;
+              // one pale face, the pips coloured per value in muted tones (user 2026-12-25: "only the dots … not so
+              // screaming"): 1 red, 2 blue, 3 green, 4 ochre, 5 orange, 6 dark red
+              const cf = '#e9e6e1', cp = ['#b23a3a', '#4a6fa8', '#3f8457', '#a88a2c', '#b8692e', '#8e2f3a'][n - 1];
+              ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.fillStyle = cf;
+              ctx.fillRect(dx, dy, DIE, DIE); ctx.strokeRect(dx, dy, DIE, DIE);
+              const pip = { 1: [4], 2: [2, 6], 3: [2, 4, 6], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] }[n];
+              ctx.fillStyle = cp;
+              for (const i of pip) { ctx.beginPath(); ctx.arc(dx + 3 + (i % 3) * 3.5, dy + 3 + Math.floor(i / 3) * 3.5, n === 1 ? 2.2 : 1.4, 0, Math.PI * 2); ctx.fill(); }
+              ctx.fillStyle = fs; ctx.strokeStyle = ss; ctx.lineWidth = 3;
+            } else {
+              const fs = ctx.fillStyle, ss = ctx.strokeStyle;
+              ctx.font = fontOf(p); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.fillStyle = '#b4b4b4';
+              ctx.strokeText(p, cx, y); ctx.fillText(p, cx, y);
+              ctx.fillStyle = fs; ctx.strokeStyle = ss; ctx.lineWidth = 3;
+            }
+            cx += wOf(p);
+          }
+          ctx.font = 'bold 14px ui-sans-serif, system-ui';
+          ctx.strokeText(text, x0, y); ctx.fillText(text, x0, y);
+        } else {
+          ctx.strokeText(text, x, y);
+          ctx.fillText(text, x, y);
+        }
         ctx.restore();
       }
       floats.length = liveWriteIdx;

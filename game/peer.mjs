@@ -7368,7 +7368,7 @@ async function doResolution() {
   const senseFired = new Set();          // Super Sense holders who already evaded their one point this action
   // `why` (display only — the death banner names it; never hashed): 'Attack', 'fire token', 'trap Fireball'…
   // `vs` (display only, never hashed): the two actions behind an action hit, 'A > EM' (user 2026-12-07)
-  const addDmg = (victim, attacker, amount, source = 'action', why = '', vs = '') => {
+  const addDmg = (victim, attacker, amount, source = 'action', why = '', vs = '', how = '') => {
     // Natural Love / Awe / Fear / Anger: an afflicted attacker's damage does not land (no point taken, nothing spent).
     if (amount > 0 && natBlocked(attacker, victim)) return;
     const list = damage.get(victim) || [];
@@ -7385,7 +7385,7 @@ async function doResolution() {
       if (di.spend) channelsBroken.push({ owner: victim, effect_id: pid, why: `${was - amount} point(s) of damage evaded` });
       if ((victim === PEER_ID_STRING || attacker === PEER_ID_STRING) && amount !== was) log(`[${PEER_LABEL}] ${pid}: ${victim.slice(0, 8)} evades ${was - amount} point(s) of ${attacker.slice(0, 8)}'s ${source} damage`);
     }
-    list.push({ attacker, amount, source, ...(why ? { why } : {}), ...(vs ? { vs } : {}) });
+    list.push({ attacker, amount, source, ...(why ? { why } : {}), ...(vs ? { vs } : {}), ...(how ? { how } : {}) });
     damage.set(victim, list);
     // Contagion (City-Heart Relic, 2026-12-07): the holder's reflect rider sends the damage back; reflected damage is never reflected again
     const refl = amount > 0 && source !== 'reflect' && attacker && attacker !== victim && view.has(attacker) ? ridersOf(view.get(victim)?.relic_riders_csv).reflect : 0;
@@ -8197,11 +8197,22 @@ async function doResolution() {
       const effName = data.effects[eff.effect_id]?.name || eff.effect_id;
       if (dmg > 0 && natBlocked(actor, defId)) dmg = 0;
       if (dmg > 0) dmg = skillHook('defend_in', null, skCtx, { code: 'effect', defender: defId, dmg, byActor });   // SKR-06 Sanctuary: no effect damage either
-      if (dmg > 0) addDmg(defId, actor, dmg, 'effect', effName);
+      // how it was summed, for the floating number only (user 2026-12-25 — informative, no rule reads it): point-buy
+      // "≈(⚃+⚄)/10" = the banked die of each element (its highest die), delta "≈(12−8 + 9−7)/10" = my stat − theirs per element
+      let how = '';
+      if (dmg > 0) {
+        const rl = EFFECT_RULES[eff.effect_id], els = (eff.elements || []).map((el, i) => ({ el, i })).filter(x => !effCtx.shieldedAgainst(defId, x.el));
+        if (rl?.damage === 'pointbuy' && Array.isArray(oc.kept)) {
+          const ds = els.map(x => oc.kept[x.i]).filter(v => Number.isInteger(v) && v > 0), main = legs.find(l => l.kind === 'main')?.sum ?? 0;
+          const extra = main - ds.reduce((s, v) => s + v, 0);   // the Elementalist's die
+          if (ds.length) how = `≈(${ds.map(v => '⚀⚁⚂⚃⚄⚅'[v - 1] || v).join('+')}${extra > 0 ? `+${extra}` : ''})/10`;
+        } else if (rl?.damage === 'delta' && els.length) how = `≈(${els.map(x => `${effCtx.statFor(actor, x.el)}−${effCtx.statFor(defId, x.el)}`).join(' + ')})/10`;
+      }
+      if (dmg > 0) addDmg(defId, actor, dmg, 'effect', effName, '', how);
       if (dmg > 0 && hit.selfDamageEqual) addDmg(actor, actor, dmg, 'effect', `${effName} (it hurts its caster too)`);
       if (dmg > 0 && hit.healDealt) oc.heals.push({ on: actor, amount: dmg });
       if (spent && defId === PEER_ID_STRING && shieldSkill && !brokenShield.includes(shieldSkill)) brokenShield.push(shieldSkill);   // the spent shield's id(s)
-      if (actor === PEER_ID_STRING || defId === PEER_ID_STRING) log(`[${PEER_LABEL}] cast ${eff.effect_id} [${eff.elements.join('+')}] ${actor.slice(0, 8)} → ${defId.slice(0, 8)}: ${legs.map(l => `${l.kind} Σ${l.sum}`).join(' + ')}${spent ? ` (shield −${spent})` : ''}${zoned ? ' (no-damage zone)' : ''} → ${dmg} dmg`);
+      if (actor === PEER_ID_STRING || defId === PEER_ID_STRING) log(`[${PEER_LABEL}] cast ${eff.effect_id} [${eff.elements.join('+')}] ${actor.slice(0, 8)} → ${defId.slice(0, 8)}: ${legs.map(l => `${l.kind} Σ${l.sum}`).join(' + ')}${spent ? ` (shield −${spent})` : ''}${zoned ? ' (no-damage zone)' : ''} → ${dmg} dmg${how ? ` ${how}` : ''}`);
     }
   }
   // Siege ammunition in flight (user 2026-11-25, js/siege.js): every engine's shots (its snapshot siege_shots_json)
@@ -8528,6 +8539,16 @@ async function doResolution() {
     }
   }
   const real = runRound(revealsThisTurn, false);
+  // My point-buys this action float over my hero (user 2026-12-25: "each time I make point buy on anything … ≈max(<dice1>,
+  // <dice2>..)"): a cast's emission, a Rule 24 strike on a permanent (its power after "vs"), a class recast / untap.
+  // Informative only — to my screen, nothing reads it back.
+  if (IS_HUMAN && hasWatcher()) try {
+    const pbs = [];
+    for (const o of real.effectOutcomes || []) if (o.actor === PEER_ID_STRING) for (const x of o.oc?.rolls || []) if (x.dice?.length) pbs.push({ dice: x.dice, ok: x.ok !== false, ...(x.ok === false ? { over: x.stat } : {}) });
+    for (const d of real.destroyOutcomes || []) if (d.actor === PEER_ID_STRING && d.kind !== 'building' && d.dice?.length) pbs.push({ dice: d.dice, ok: d.result !== 'retry', ...(Number.isFinite(d.power) ? { vs: d.power } : {}) });
+    for (const d of real.classOutcomes || []) if (d.actor === PEER_ID_STRING && d.dice?.length) pbs.push({ dice: d.dice, ok: d.ok !== false });
+    if (pbs.length) broadcastUI({ kind: 'pb_float', items: pbs.slice(0, 4) });
+  } catch (e) { console.warn(`[${PEER_LABEL}] point-buy float: ${e.message}`); }
   try { noteVillageHits(real); } catch (e) { console.warn(`[${PEER_LABEL}] village hits: ${e.message}`); }
   const viewReal = viewSnap(), bonusDmgReal = bonusDmgToMe;
   // SKR-07 Disruption Move: my emission was voided (I played an Empty Move) — nothing went out; my cast is interrupted
@@ -9784,8 +9805,8 @@ async function doResolution() {
   };
   const brokenChannels = (actorId) => channelsBroken.filter(cb => cb.owner === actorId && !cb.why).map(cb => cb.effect_id);
   // What my Rule 24 emission broke this action (perm / token / class colour) — a vanishing "break" pill.
-  const brokeBy = (actorId) => [...destroyOutcomes.filter(d => d.actor === actorId && (d.result === 'destroyed' || d.result === 'taken')).map(d => ({ kind: d.kind, id: d.id, owner: d.owner, result: d.result, ...(d.label ? { label: d.label } : {}) })),
-    ...classOutcomes.filter(c => c.actor === actorId && c.ok && c.owner !== actorId).map(c => ({ kind: 'class', id: c.class_id, owner: c.owner, stat: c.stat, result: c.kind }))];
+  const brokeBy = (actorId) => [...destroyOutcomes.filter(d => d.actor === actorId && (d.result === 'destroyed' || d.result === 'taken')).map(d => ({ kind: d.kind, id: d.id, owner: d.owner, result: d.result, ...(d.label ? { label: d.label } : {}), ...(d.dice?.length && d.kind !== 'building' ? { dice: d.dice } : {}), ...(Number.isFinite(d.power) ? { power: d.power } : {}) })),
+    ...classOutcomes.filter(c => c.actor === actorId && c.ok && c.owner !== actorId).map(c => ({ kind: 'class', id: c.class_id, owner: c.owner, stat: c.stat, result: c.kind, ...(c.dice?.length ? { dice: c.dice, power: 6 } : {}) }))];   // (a class strike needs a 6)
   for (const r of revealsThisTurn) {
     const actor = view.get(r.actor);
     if (!actor) continue;
@@ -9809,7 +9830,7 @@ async function doResolution() {
     ...(OWNER_DECIDES ? { lag: lagNow } : {}),
     state_hash: relayAbstain || fxRes?.abstain || skRes?.abstain || clRes?.abstain || clVer.abstain /* phase 6: class version gate */ || fxVer.abstain /* F9: effect version gate */ || skVer.abstain /* SV: skill version gate */ ? '' : stateHash,   // S4: abstain also = a foreign skill I could not load; CH: … or a foreign class
     region: regionState,
-    damage_applied: [...damage.entries()].flatMap(([t, list]) => list.map(d => ({ target: t, amount: d.amount, attacker: d.attacker, source: d.source || 'action', bonus: !!d.bonus, ...(d.vs ? { vs: d.vs } : {}) }))),
+    damage_applied: [...damage.entries()].flatMap(([t, list]) => list.map(d => ({ target: t, amount: d.amount, attacker: d.attacker, source: d.source || 'action', bonus: !!d.bonus, ...(d.vs ? { vs: d.vs } : {}), ...(d.how ? { how: d.how } : {}) }))),
     bonus_rounds: bonusRuns.length,
     vanished: vanishedThisAction.splice(0),
     ...(STATE_HASH_LEAN ? {} : { journey_results: [...journeyResults.entries()].map(([actor, j]) => ({ actor, ...j })), actions: actionSummary }),
