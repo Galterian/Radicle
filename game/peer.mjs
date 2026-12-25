@@ -6901,6 +6901,13 @@ async function doResolution() {
       }
     }
   }
+  // My own step refused (2026-12-25, phone: the hero aimed at (-8,6) a dozen times, the screen thought it free and
+  // nothing said why): the reason goes to my log and my screen.
+  if (!quiet && vetoed.has(PEER_ID_STRING)) {
+    const it = moveIntents.find(x => x.actor === PEER_ID_STRING), why = vetoed.get(PEER_ID_STRING);
+    log(`[${PEER_LABEL}] my step${it ? ` to (${it.dest.q},${it.dest.r})` : ''} T${hg.turn}.R${hg.round + 1} is refused — ${why}`);
+    if (IS_HUMAN) broadcastUI(handMsg({ notice: `🚧 Your step${it ? ` to (${it.dest.q},${it.dest.r})` : ''} is blocked — ${why}. Your journey goes around it.` }));
+  }
   if (TEST_MOVE_LOG && hg.action <= TEST_MOVE_LOG) for (const it of moveIntents) log(`[${PEER_LABEL}] move log T${hg.turn}.R${hg.round + 1}: ${it.actor} ${it.action} → (${it.dest.q},${it.dest.r}) ${vetoed.get(it.actor) || 'ok'}; holders there ${JSON.stringify(occupiedNow.get(`${it.dest.q},${it.dest.r}`) || [])}; acting ${actingNow.size}; obstacle ${!!obstacleAt(it.dest.q, it.dest.r)}`);
 
   // SKR-04 Overrun swap (paper text, ruling 2026-11-16): the attacker and its adjacent target trade hexes after the moves —
@@ -11712,6 +11719,23 @@ const _bardMemo = new Map();
 function bardSources(c, kind) {
   const at = Number.isInteger(c.p.tile_q) ? _tq(c.p) : c.me, mk = `${kind}|${at.q},${at.r}|${Math.floor(hg.turn / 10)}`;
   if (_bardMemo.has(mk)) return _bardMemo.get(mk);
+  if (kind === 'charge') {   // 2026-12-25: a weapon / equipment / special / perk technique — which village's Smith makes it
+    const defs = chargeDefs(), best = new Map();
+    for (const v of villagesNear(MAP_SEED, at.q, at.r, BARD_RADIUS).slice(0, 24)) {
+      const sm = (villageTemplate(v)?.residents || []).find(rs => npcHasRole(GAMEMODELS?.npcs?.[rs.npc], 'smith'));
+      if (!sm) continue;
+      const def = GAMEMODELS.npcs[sm.npc], pool = Array.isArray(def.charges) && def.charges.length ? def.charges : Object.keys(defs);
+      const live = livePeers().find(p => p?.village_id === v.id && p.npc_id === sm.npc && Number.isInteger(p.tile_q));
+      const tq = live ? _tq(live) : { q: v.q, r: v.r }, nm = live?.name || def.name || 'the Smith', d = _hd(at, tq);
+      for (const id of smithStock(pool, defs, `${MAP_SEED}:smith:${v.id}`, sha256Hex)) {
+        const o = best.get(id), x = defs[id];
+        if (!o || d < o.dist) best.set(id, { kind: 'charge', id, name: `${x.name || id}${x.category ? ` (${x.category})` : ''}`, where: `${nm}, the Smith of ${v.team}, makes it — charge it there for a skill card`, q: tq.q, r: tq.r, dist: d });
+      }
+    }
+    const out = [...best.values()].sort((a, b) => a.dist - b.dist || (a.id < b.id ? -1 : 1)).slice(0, BARD_FX_N);
+    _bardMemo.clear(); _bardMemo.set(mk, out);
+    return out;
+  }
   const best = new Map(), edits = ledgerEdits(villageLedger());
   const put = (id, where, q, r) => { if (!(kind === 'skill' ? data.skills[id] : data.effects[id])) return; const d = _hd(at, { q, r }); const o = best.get(id); if (!o || d < o.dist) best.set(id, { kind, id, name: cardRefName({ kind, id }), where, q, r, dist: d }); };
   for (const v of villagesNear(MAP_SEED, at.q, at.r, BARD_RADIUS).slice(0, 24)) {
@@ -11766,6 +11790,7 @@ function favour2Topics(c) {
     const w = favourWait('bard', c);
     t.push({ id: 'fav_where_fx', ask: `📚 Where can I find an effect? (pick one: it goes on your map — once per ${FAVOUR_PICK_TURNS} turns)`, ...(w ? { disabled: `again in ${w} turns` } : { ready: true }) });
     t.push({ id: 'fav_where_sk', ask: `📚 Where can I find a skill? (pick one: it goes on your map)`, ...(w ? { disabled: `again in ${w} turns` } : { ready: true }) });
+    if (Object.keys(chargeDefs()).length) t.push({ id: 'fav_where_it', ask: `📚 Where can I find a weapon, equipment, special or perk technique? (pick one: it goes on your map)`, ...(w ? { disabled: `again in ${w} turns` } : { ready: true }) });
   }
   if (isThiefMine(c)) { const w = favourWait('thief', c); t.push({ id: 'fav_thief_task', ask: `🗝 Find me a card to steal (who carries it — once per ${FAVOUR_PICK_TURNS} turns)…`, ...(w ? { disabled: `again in ${w} turns` } : { ready: true }) }); }
   return t;
@@ -11786,7 +11811,7 @@ function favour2Answer(c, topic) {
     publishPublicState().catch(() => {}); _autosave?.markDirty?.();
     return { text: `${chargeLabel(it)} — as good as the day it was made. (You give ${pay.card.name || 'a skill card'}.)`, done: topic };
   }
-  if (!/^fav_(forge|where_fx|where_sk|thief_task)$/.test(topic)) return null;
+  if (!/^fav_(forge|where_fx|where_sk|where_it|thief_task)$/.test(topic)) return null;
   if (!favour(c)) return { text: `Not for you — not yet. (${REP_FAVOUR}% with ${c.v?.team || 'us'} and its guild; you stand at ${c.rep}%.)` };
   const name = c.p.name || c.def.name, k = topic === 'fav_forge' ? 'forge' : topic === 'fav_thief_task' ? 'thief' : 'bard', w = favourWait(k, c);
   const base = { npc: c.p.peer_id, v: c.v?.id || '', village: c.v?.team || '', dragon: name, wait: w };
@@ -11798,9 +11823,9 @@ function favour2Answer(c, topic) {
     const list = thiefSources();
     return { text: list.length ? 'I know who carries what. Name the card.' : 'Nobody near carries anything worth the risk.', stash: { ...base, mode: 'thief', cards: list.map(x => ({ ...x, card: { kind: x.kind, id: x.id } })) } };
   }
-  const kind = topic === 'fav_where_sk' ? 'skill' : 'effect', list = bardSources(c, kind);
+  const kind = topic === 'fav_where_sk' ? 'skill' : topic === 'fav_where_it' ? 'charge' : 'effect', list = bardSources(c, kind);
   console.log(`[${PEER_LABEL}] favour: the bard ${name} knows ${list.length} ${kind} place(s) around`);
-  return { text: list.length ? `I sing of what I have seen — pick one and I tell you where.` : `No ${kind} I know of lies near here.`, stash: { ...base, mode: 'where', kind, cards: list.map(x => ({ ...x, card: { kind: x.kind, id: x.id } })) } };
+  return { text: list.length ? `I sing of what I have seen — pick one and I tell you where.` : `No ${kind === 'charge' ? 'such technique' : kind} I know of lies near here.`, stash: { ...base, mode: 'where', kind, cards: list.map(x => ({ ...x, card: { kind: x.kind, id: x.id } })) } };
 }
 // WS { kind: 'favour_pick', mode: forge | where | thief | reward, npc?, id, card?, qid? } → a notice (+ the talk card)
 function favourPick(m) {
@@ -11825,10 +11850,11 @@ function favourPick(m) {
   if (m.mode === 'where') {
     if (!npcHasRole(c.def, 'storyteller')) return null;
     if (favourWait('bard', c)) return say(`📚 ${name}: again in ${favourWait('bard', c)} turns.`);
-    const kind = m.card?.kind === 'skill' ? 'skill' : 'effect', x = bardSources(c, kind).find(y => y.id === m.card?.id);
+    const kind = m.card?.kind === 'skill' ? 'skill' : m.card?.kind === 'charge' ? 'charge' : 'effect', x = bardSources(c, kind).find(y => y.id === m.card?.id);
     if (!x) return say(`📚 ${name}: I know nothing of that one.`);
     favourPicked.set(favourKey('bard', c), hg.turn);
     console.log(`[${PEER_LABEL}] favour: the bard ${name} tells me where ${x.name} is — ${x.where} (${x.q},${x.r})`);
+    taskSet(`find:${x.kind}:${x.id}`, { k: 'find', kind: x.kind, id: x.id, name: x.name, where: x.where, q: x.q, r: x.r, giver: name, team: c.v?.team || '', race: c.v?.race_name || '', ...(c.v ? { vq: c.v.q, vr: c.v.r } : {}), have: taskHave(x) });
     return say(`📚 ${name}: ${x.name} — ${x.where}. It is on your map now.`, { hint: { kind: x.kind, id: x.id, name: x.name, where: x.where, q: x.q, r: x.r, by: name } });
   }
   if (m.mode === 'thief') {
@@ -12716,6 +12742,7 @@ function raidRun(v, raid, units, gone, edits, ledger, cfg, livePeer) {
 function raidHeroTick(edits, ledger) {
   const vids = [...new Set(edits.filter(e => typeof e.id === 'string' && e.id.startsWith('vrd:')).map(e => e.v))].filter(Boolean).sort();
   let line = '';
+  const tasksLive = new Set();
   const me = { q: entity.tile.q, r: entity.tile.r };
   for (const vid of vids) {
     const v = villageById(MAP_SEED, vid);
@@ -12759,6 +12786,17 @@ function raidHeroTick(edits, ledger) {
         }
       }
     }
+    if ((rec.ask === PEER_ID_STRING || joined) && !isOver(phase)) {   // the task agenda (2026-12-25): join it, then march with it
+      const tid = `raid:${key}`, gathering = phase === 'gather', gateRes = villageResidents(MAP_SEED, v).find(r => r.post === 'gate');
+      const goal = gathering && !joined ? (gateRes ? { q: gateRes.q, r: gateRes.r } : raidMuster(v)) : gathering ? raidMuster(v) : rec.target;
+      tasksLive.add(tid);
+      const was = knowledge.tasks?.[tid];
+      if (joined && was && !was.joined) console.log(`[${PEER_LABEL}] task: raid #${o.n} of ${v.team} joined — the task now marches with it`);
+      taskSet(tid, { k: 'raid', name: `Raid #${o.n} of ${v.team}`, giver: rec.gate || 'The GateKeeper', team: v.team, race: v.race_name || '', vq: v.q, vr: v.r, joined,
+        need: (joined ? `March with the raid on ${rec.target.name}` : `Join the raid on ${rec.target.name} — talk to ${String(rec.gate || 'the GateKeeper').split(',')[0]} at the gate`).slice(0, 80),
+        goal: gathering && !joined ? 'the gate' : gathering ? 'the muster' : rec.target.name, q: goal.q, r: goal.r,
+        ...(gathering ? { until: (rec.turn ?? hg.turn) + cfg.wait_turns } : {}), turn: was?.turn ?? hg.turn });
+    }
     // a hero who joined ends it too (its spawner may be far)
     if (joined && isOver(phase) && !(entity.worldEdits || []).some(e => e.id === `vrde:${key}`)) entity.worldEdits.push({ id: `vrde:${key}`, v: vid, n: o.n, turn: hg.turn, at: hg.action, result: phase });
     // my HUD line: the raid I joined, else the one I am asked to
@@ -12785,6 +12823,7 @@ function raidHeroTick(edits, ledger) {
         + ` · target ${compassOf(me, rec.target)}, ${Math.round(_hd(me, rec.target))} hexes from you${from !== v ? `, ${Math.round(_hd(from, rec.target))} from the leader` : ''}`;
     }
   }
+  for (const [id, t] of taskAgendas()) if (t.k === 'raid' && !tasksLive.has(id)) { console.log(`[${PEER_LABEL}] task: ${t.name} is over${t.joined ? '' : ' — it went without me'}`); taskDrop(id); }
   // No raid of mine to show (2026-12-09, user: "I cannot see the … raid renew in turns"): near a raiding village, when its
   // next raid can come — its rest after the last one, else "any time" (it still needs its GateKeeper and a target).
   if (!line) {
@@ -13382,7 +13421,7 @@ const standingWords = (rep, rp) => rep < rp.hostile ? 'hostile' : rep >= rp.ally
 // 4 answers, all-or-nothing ±5, `vquiz:`) — both written by the 8B from its behaviour (js/behaviour.js), else by the
 // rules from the same data. UI / ledger only: the resolver reads none of it.
 const KNOW_FILE = PROFILE_KEEPS ? path.join(profileDir(), `knowledge-${String(PROFILE_CHAR_ID || 'hero').replace(/[^A-Za-z0-9_.-]/g, '_')}.json`) : null;
-let knowledge = { villages: {}, dens: {}, monsters: {}, raids: {}, quests: {} }, knowDirty = false, knowSavedAt = 0;
+let knowledge = { villages: {}, dens: {}, monsters: {}, raids: {}, quests: {}, tasks: {} }, knowDirty = false, knowSavedAt = 0;
 try { if (KNOW_FILE && fsSync.existsSync(KNOW_FILE)) { const all = JSON.parse(fsSync.readFileSync(KNOW_FILE, 'utf8')); if (all?.dims?.[DIM_NAME]) knowledge = { ...knowledge, ...all.dims[DIM_NAME] }; } } catch (e) { console.warn(`[${PEER_LABEL}] knowledge: ${KNOW_FILE} unreadable (${e.message}) — starting empty`); }
 function knowSave(force = false) {
   if (!KNOW_FILE || !knowDirty || (!force && Date.now() - knowSavedAt < 30_000)) return;
@@ -16172,7 +16211,7 @@ function visionForUI() {
   return visionLog.map(v => ({ id: `vision:${v.q},${v.r}`, kind: 'effect', name: v.name, need: v.name, giver: 'Vision', team: '', race: '', where: v.where, q: v.q, r: v.r, ready: false }));
 }
 function questLogForUI() {
-  return [...visionForUI(), ...questLogBase(), ...agendaLogForUI()];
+  return [...visionForUI(), ...questLogBase(), ...agendaLogForUI(), ...taskLogForUI()];
 }
 function questLogBase() {
   if (!questLog?.length || !GAMEMODELS) return [];
@@ -16641,7 +16680,52 @@ function agendaBreak(pr, a, s) {
   broadcastUI(handMsg({ notice: `💔 You did not keep your promise to ${pr.name || 'a villager'}${home ? ` of ${home.team}` : ''} (${fillAgenda(a?.ask, vn)}) in ${AGENDA_PROMISE_TURNS} rounds${left ? ` — ${left} leaves you` : ''}; the ${guildName(pr.g)} trusts you ${AGENDA_BROKEN_REL}% less everywhere` }));
   _autosave?.markDirty?.(); publishPublicState().catch(() => {});
 }
-setInterval(() => { try { agendaTick(); } catch (e) { console.warn(`[${PEER_LABEL}] agenda tick: ${e.message}`); } }, 3000).unref?.();
+setInterval(() => { try { agendaTick(); } catch (e) { console.warn(`[${PEER_LABEL}] agenda tick: ${e.message}`); } try { taskTick(); } catch (e) { console.warn(`[${PEER_LABEL}] task tick: ${e.message}`); } }, 3000).unref?.();
+// Task agendas (user 2026-12-25: "let the Raid join to be agenda as well, and the weapon/perk/special/equipment-technique
+// location to be agenda as well"): nobody's promise — the raid a GateKeeper asks me to join (raidHeroTick: join it, then
+// march with it; gone when the raid closes) and the card / technique the Bard told me where to find (favourPick 'where':
+// done the moment I hold one more than when I asked, AGENDA_PROMISE_TURNS to find it, no guild cost if it runs out).
+// Kept in knowledge.tasks (this character, this dimension). UI only: the resolver reads none of it.
+const taskAgendas = () => Object.entries(knowledge.tasks || {});
+function taskSet(id, rec) {
+  const was = (knowledge.tasks ||= {})[id], next = { ...rec, turn: rec.turn ?? was?.turn ?? hg.turn };
+  if (was && JSON.stringify(was) === JSON.stringify(next)) return;
+  knowSet('tasks', id, next); knowSave(true);
+  if (agendaLogMemo) agendaLogMemo.at = 0;
+}
+function taskDrop(id) {
+  if (!knowledge.tasks?.[id]) return;
+  delete knowledge.tasks[id]; knowDirty = true; knowSave(true);
+  if (agendaLogMemo) agendaLogMemo.at = 0;
+}
+// how many of it I hold: copies of the card in my piles, the charges of the item in its slot
+function taskHave(t) {
+  if (t.kind === 'charge') { const d = chargeDefs()[t.id], it = d && myCharges.s[d.category]; return it && it.id === t.id ? (it.n | 0) || 1 : 0; }
+  return [deck, discard, hand, heldCards].reduce((n, pile) => n + pile.filter(c => c && c.kind === t.kind && (t.kind === 'skill' ? c.skill_id : c.effect_id) === t.id && !c.natural).length, 0);
+}
+function taskTick() {
+  if (entity.life <= 0) return;
+  for (const [id, t] of taskAgendas()) {
+    if (t.k !== 'find') continue;
+    const n = taskHave(t);
+    if (n > (t.have | 0)) {
+      taskDrop(id);
+      console.log(`[${PEER_LABEL}] task done: found ${t.name} (the lead of ${t.giver || 'the Bard'})`);
+      broadcastUI(handMsg({ notice: `✅ You found ${t.name} — ${t.giver || 'the Bard'}'s lead is done` }));
+    } else if (n < (t.have | 0)) taskSet(id, { ...t, have: n });   // spent / traded since: the next one counts
+    else if (hg.turn >= (t.turn ?? hg.turn) + AGENDA_PROMISE_TURNS) {
+      taskDrop(id);
+      console.log(`[${PEER_LABEL}] task: the lead to ${t.name} ran out (${AGENDA_PROMISE_TURNS} turns)`);
+      broadcastUI(handMsg({ notice: `⌛ ${AGENDA_PROMISE_TURNS} rounds passed — ${t.giver || 'the Bard'}'s lead to ${t.name} is cold (no one thinks less of you)` }));
+    }
+  }
+}
+function taskLogForUI() {
+  return taskAgendas().map(([id, t]) => ({ id: `task:${id}`, kind: 'agenda', task: t.k, name: t.name, need: t.k === 'find' ? `Find ${t.name}: ${t.where || ''}`.slice(0, 80) : t.need, giver: t.giver || '', team: t.team || '', race: t.race || '',
+    q: Number.isInteger(t.q) ? t.q : null, r: Number.isInteger(t.r) ? t.r : null, ready: false, since: t.turn ?? null,
+    ...(t.k === 'find' ? { until: (t.turn ?? hg.turn) + AGENDA_PROMISE_TURNS, goal: t.kind === 'charge' ? 'the Smith' : (t.where || '').split(/[,—(]/)[0].trim().slice(0, 24) || t.name } : Number.isInteger(t.until) ? { until: t.until, goal: t.goal } : { goal: t.goal }),
+    ...(Number.isInteger(t.vq) ? { vq: t.vq, vr: t.vr } : {}) }));
+}
 // the quest pills of my promises: where the goal lies (rules), at most every 5 s
 var agendaLogMemo = { at: 0, list: [] };
 function agendaLogForUI() {

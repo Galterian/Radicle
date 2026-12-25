@@ -335,6 +335,8 @@ function blockedTilesExcluding(myPeerId) {
   const seed = state.map.seed;
   const broken = brokenBuildings();
   for (const o of allObstacles()) if (o.wall) occ.add(`${o.q},${o.r}`);
+  // a hex the resolver refused my step into (2026-12-25): something I cannot see holds it — route around it for a while
+  for (const [k, until] of state.ui.stepRefused || []) { if (until > Date.now()) occ.add(k); else state.ui.stepRefused.delete(k); }
   return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || !!fortressAt(seed, q, r, broken);
 }
 // Fortress buildings broken by someone (every peer's world_edits_json `bld:q,r` gone) — a Set of ids.
@@ -1932,11 +1934,12 @@ function logEntries(kind) {
   if (kind === 'agenda') return logAgendas().map(x => {
     const at = placeOf(x), left = Number.isInteger(x.until) ? x.until - turn : null, home = Number.isInteger(x.vq) ? { q: x.vq, r: x.vr } : null;
     const to = at && { ...at, team: x.goal || x.team || x.name, race_name: x.race || '' };
+    const ic = x.task === 'raid' ? '⚔' : x.task === 'find' ? '📚' : '🤝';   // 2026-12-25: task agendas (peer taskLogForUI)
     return { key: `q:${x.id}`, at, to, dist: distOf(at), cls: `agenda${left != null && left <= 30 ? ' urgent' : left != null && left <= 100 ? ' soon' : ''}`,
-      mk: { icon: '🤝', label: String(x.giver || short(x.team) || x.name).split(',')[0], d: `${whereShort(here, at)}${left != null ? ` · ⏳${Math.max(0, left)}` : ''}`, title: `${x.name} — ${x.giver || 'a villager'}` },
-      pill: { cls: 'quest', text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${short(x.team)})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}${left != null ? ` · ⏳ ${Math.max(0, left)} rounds left` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${left != null ? ` — ${Math.max(0, left)} rounds left` : ''}${at ? ' — click: walk there' : ''}` },
-      html: `<div class="lb-name">🤝 ${escHtml(x.name)}</div>
-        <div class="lb-need">${escHtml(x.need)} <span class="dim">— kept by itself the moment it is done, wherever you are</span></div>
+      mk: { icon: ic, label: String(x.giver || short(x.team) || x.name).split(',')[0], d: `${whereShort(here, at)}${left != null ? ` · ⏳${Math.max(0, left)}` : ''}`, title: `${x.name} — ${x.giver || 'a villager'}` },
+      pill: { cls: 'quest', text: `${ic} ${x.giver || 'A villager'}${x.team ? ` (${short(x.team)})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${whereWords(here, at)}` : ''}${left != null ? ` · ⏳ ${Math.max(0, left)} rounds left` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${left != null ? ` — ${Math.max(0, left)} rounds left` : ''}${at ? ' — click: walk there' : ''}` },
+      html: `<div class="lb-name">${ic} ${escHtml(x.name)}</div>
+        <div class="lb-need">${escHtml(x.need)} <span class="dim">— ${x.task === 'raid' ? 'gone when the raid ends' : x.task === 'find' ? 'done the moment you hold it; no one thinks less of you if it runs out' : 'kept by itself the moment it is done, wherever you are'}</span></div>
         <div class="lb-who">${escHtml(x.giver || 'a villager')}${x.team ? ` · ${escHtml(x.team)}` : ''}${x.guild ? `<span class="lb-guild">🏛 ${escHtml(x.guild)}</span>` : ''}</div>
         <div class="lb-meta">${at ? `<span class="lb-dist">🧭 ${escHtml(x.goal ? `${x.goal}: ` : '')}${escHtml(whereWords(here, at))}</span>` : ''}${home && (!at || home.q !== at.q || home.r !== at.r) ? `<span class="lb-dist dim">giver ${escHtml(whereWords(here, home))}</span>` : ''}
         ${left != null ? `<span class="lb-exp">⏳ ${left > 0 ? `${left} round${left === 1 ? '' : 's'} left` : 'expires now'} · turn ${x.until}</span>` : ''}</div>` };
@@ -2077,9 +2080,9 @@ function renderLogPopup() {
   const title = { quests: '📜 Quests', agenda: '🤝 Agenda', guide: '🗺 Map' }[logPopupKind];
   const mine = order.filter(k => es.some(e => e.key === k));
   const g = logPopupKind === 'guide' ? guideList() : [];
-  const sub = (logPopupKind === 'quests' ? `${es.filter(e => e.abandon).length}/10 taken` : logPopupKind === 'agenda' ? `${es.length} promise${es.length === 1 ? '' : 's'}`
+  const sub = (logPopupKind === 'quests' ? `${es.filter(e => e.abandon).length}/10 taken` : logPopupKind === 'agenda' ? `${es.length} promise${es.length === 1 ? '' : 's'} / task${es.length === 1 ? '' : 's'}`
     : `${g.filter(x => x.kind === 'village').length} villages · ${g.filter(x => x.kind === 'outpost').length} outposts · ${g.filter(x => !x.v).length} lairs / dens / hives`) + ` · ${mine.length ? `route: ${mine.map(k => pinNo(k)).join(' → ')}` : 'no pin: the closest is on top'}`;
-  const foot = `north ↑ · east → · the farthest on the rim · tap a mark: its card · double-tap: pin / unpin · 📌 pins it — the pins are numbered in the order you pin them: your route (the labels on top follow it)${logPopupKind === 'quests' ? ' · quests have no due date · ✖ abandons one: its village thinks 10% less of you, your profile counts it' : ''}${logPopupKind === 'agenda' ? ' · a promise lasts 300 rounds — not kept, the villager leaves you and its guild trusts you 3% less' : logPopupKind === 'guide' ? ` · villages / outposts within ${LOG_GUIDE_VILLAGES} hexes, lairs / dens / hives within ${LOG_GUIDE_DENS}` : ''}`;
+  const foot = `north ↑ · east → · the farthest on the rim · tap a mark: its card · double-tap: pin / unpin · 📌 pins it — the pins are numbered in the order you pin them: your route (the labels on top follow it)${logPopupKind === 'quests' ? ' · quests have no due date · ✖ abandons one: its village thinks 10% less of you, your profile counts it' : ''}${logPopupKind === 'agenda' ? ' · a promise 🤝 lasts 300 rounds — not kept, the villager leaves you and its guild trusts you 3% less · ⚔ a raid you are asked to join · 📚 a lead from a Bard (300 rounds, no cost)' : logPopupKind === 'guide' ? ` · villages / outposts within ${LOG_GUIDE_VILLAGES} hexes, lairs / dens / hives within ${LOG_GUIDE_DENS}` : ''}`;
   const list = el.querySelector('.lp-list');
   const W = Math.max(280, Math.min(900, (list.clientWidth || 640) - 24)), H = Math.round(Math.max(220, Math.min(W * 0.72, window.innerHeight * 0.58)));
   const lay = mapLayout(es, here, W, H, document.documentElement.classList.contains('mobile') ? 0.75 : 1);
@@ -2417,8 +2420,8 @@ function updateGuidePills() {
   if (here) for (const v of guideVillages(me).slice(1)) items.push({ cls: 'village far', key: `v:${v.id}`, text: `🏘 ${v.team} (${v.race_name}) — ${v.dist <= (v.clear_radius ?? 9) ? 'here' : where(v)}`, title: `${v.team} — click: walk towards it`, to: v });
   for (const x of (state.questLog || []).slice(0, 6)) {
     const at = Number.isInteger(x.q) && Number.isInteger(x.r) ? { q: x.q, r: x.r } : null;
-    if (x.kind === 'agenda') {   // an NPC's agenda I promised (2026-12-20, peer agendaLogForUI)
-      items.push({ cls: 'quest', key: `q:${x.id}`, text: `🤝 ${x.giver || 'A villager'}${x.team ? ` (${x.team.replace(/ (Village|Outpost)$/, '')})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${where(at)}` : ''}${Number.isInteger(x.until) ? ` · ⏳ ${Math.max(0, x.until - (state.turn || 0))} rounds left` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.goal || x.team || x.name, race_name: x.race || '' } : null });
+    if (x.kind === 'agenda') {   // an NPC's agenda I promised (2026-12-20, peer agendaLogForUI) / a task (⚔ raid, 📚 lead)
+      items.push({ cls: 'quest', key: `q:${x.id}`, text: `${x.task === 'raid' ? '⚔' : x.task === 'find' ? '📚' : '🤝'} ${x.giver || 'A villager'}${x.team ? ` (${x.team.replace(/ (Village|Outpost)$/, '')})` : ''}: ${x.need}${here && at ? ` — ${x.goal ? `${x.goal}: ` : ''}${where(at)}` : ''}${Number.isInteger(x.until) ? ` · ⏳ ${Math.max(0, x.until - (state.turn || 0))} rounds left` : ''}`, title: `${x.name} — the ${x.guild || 'guild'}${at ? ' — click: walk there' : ''}`, to: at ? { q: at.q, r: at.r, team: x.goal || x.team || x.name, race_name: x.race || '' } : null });
       continue;
     }
     if (x.kind === 'effect') {   // Vision (2026-12-06): where an effect card lies
@@ -4567,6 +4570,7 @@ function connect() {
             // (A chase re-routes to the enemy's new tile every action, so a lost step does not end it.)
             // (2026-12-13: only after JOURNEY_MAX_BLOCKS in a row — with 20+ units about, one tie with a villager ended every journey)
             if (j.actor === state.myPeerId && j.outcome === 'complete') state.ui.journeyBlocks = 0;
+            if (j.actor === state.myPeerId && j.outcome === 'blocked' && Number.isInteger(j.q)) (state.ui.stepRefused ||= new Map()).set(`${j.q},${j.r}`, Date.now() + 30_000);   // the next path goes around it
             if (j.actor === state.myPeerId && j.outcome === 'blocked' && !state.ui.chasePeerId && state.ui.pathPlan) {
               state.ui.journeyBlocks = (state.ui.journeyBlocks || 0) + 1;
               if (state.ui.journeyBlocks >= JOURNEY_MAX_BLOCKS) cancelPathJourney(`blocked ${state.ui.journeyBlocks}× in a row`);
