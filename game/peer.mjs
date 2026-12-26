@@ -156,7 +156,7 @@ import { start as autosaveStart, loadTmj as autosaveLoadTmj } from './tools/auto
 import { loadProfile, characterOf, dropRandomDeckCard, addArchivedCard, removeArchivedCard, profilePath, addMetCard, addMetClass, addMetGameModel, reworkOf, followClassRef, archiveCardsOf, profileDir, tradeStateOf, pendingTradesOf, tradeBegin, tradeApply, tradeRevert, tradeVoid, tradeSettle, tradeBeginOn, tradeApplyOn, tradeRevertOn, tradeVoidOn, tradeSettleOn, setFollowOrder } from './profile.mjs';
 import { PARLEY_PROTO, FOLLOW_CMDS, PATROL_RADIUS, FOLLOW_CMD_ASK, FOLLOW_CMD_SAY, normFollowCmd, FALLBACK_RADIUS, fallbackSpot, stepAway, cleanCard, cardKey, sameCard, cardName as parleyCardName, pickTradePair, newTradeId, TRADE_ID, questSubject, searchCandidates, questionTemplate, answerFacts, answerTemplate, splitBalloon, askLine, PARLEY_SYSTEM, searchQuestionPrompt, factsAnswerPrompt, attachParleyRpc, createRateGate, loadOrder, saveOrder, orderFileName, tradeNext, parleyModels, OVERHEAR_RADIUS, watchersNear, cleanOverheard, askLines, createLineBatcher } from './parley.mjs';   // Phase C: ally commands + hero parley (2026-11-29)
 import { stashCard, sameStashCard, newNonce, depFor, makeDeposit, makeWithdraw, stashState, stashFor, stashNext, stashPendingOf, stashDoneOf, depositBeginOn, depositApplyOn, depositCancelOn, withdrawBeginOn, withdrawApplyOn, withdrawSettleOn, withdrawLoseOn, STASH_DEPOSIT, STASH_WITHDRAW } from './dragon-stash.mjs';   // the village Dragon's stash (2026-11-30)
-import { updateProfile as updateProfileFile, profileDimOf, saveProfileDims, countQuestAbandoned } from './profile.mjs';
+import { updateProfile as updateProfileFile, profileDimOf, saveProfileDims, countQuestAbandoned, addPlaytime } from './profile.mjs';
 import { lookRaceOf, raceRecordFields, payloadRaceFields, recordRaceOf } from './wbc3-catalog.mjs';   // WBC3 look picker (user 2026-12-01): a picked look gives the race
 import { generateIdentity as newStashIdentity, ownerIds as profileOwnerIds } from './profile-auth.mjs';
 import { loadIdentity as loadDeviceIdentity } from './profile-sync.mjs';
@@ -13643,6 +13643,18 @@ function profileDimTick(why = 'schedule') {
   } catch (e) { console.warn(`[${PEER_LABEL}] profile: ${DIM_NAME} not saved (${e.message})`); }
 }
 if (DIM_IN_PROFILE) setInterval(() => { try { profileDimTick(); } catch (e) { console.warn(`[${PEER_LABEL}] profile tick: ${e.message}`); } }, PROFILE_DIM_EVERY_MS).unref?.();
+// ---- playtime (user 2026-12-26: the time it took to acquire a resource is its cryptoAnarchy anchor, ca-bridge.mjs): on the
+// same schedule (and at a clean shutdown) the time played since the last write is added to the character (profile.mjs
+// addPlaytime). A gap longer than two ticks (the phone slept, the process hung) counts as one tick only.
+let playMark = Date.now();
+function playtimeTick(why = 'schedule') {
+  if (!DIM_IN_PROFILE || entity.kind !== 'character' || IS_COMPANION || SHADOW_OF) return;
+  const now = Date.now(), ms = Math.min(now - playMark, 2 * PROFILE_DIM_EVERY_MS);
+  playMark = now;
+  if (ms < 1000) return;
+  try { addPlaytime(PROFILE_FILE, PROFILE_CHAR_ID, ms); } catch (e) { console.warn(`[${PEER_LABEL}] playtime not saved (${why}): ${e.message}`); }
+}
+if (DIM_IN_PROFILE) setInterval(() => playtimeTick(), PROFILE_DIM_EVERY_MS).unref?.();
 // heroFacts' shape, from where I stand now (the newest first, near ones only)
 function knowledgeNow(me) {
   const rel = (x) => ({ dir: compassOf(me, x), hexes: Math.round(_hd(me, x)) });
@@ -18711,6 +18723,7 @@ async function _gracefulShutdown(sig) {
   try { await _autosave?.stop(); } catch {}
   try { knowSave(true); } catch {}
   try { profileDimTick('shutdown'); } catch {}
+  try { playtimeTick('shutdown'); } catch {}
   for (const c of companions) { try { c.proc.kill(); } catch {} }
   try { await libp2p.stop(); } catch {}
   peerExit(0);

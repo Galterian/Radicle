@@ -58,7 +58,7 @@ import { seedMathRandom } from './seeded-random.mjs';
 if (seedMathRandom(process.env.SWARM_RANDOM_SEED, 'launcher')) console.log(`[launcher] SWARM_RANDOM_SEED ${process.env.SWARM_RANDOM_SEED}: random picks are repeatable`);
 import { definitionsCollectionText, readCollection } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
 import { handleEditorRequest } from './editor-api.mjs';   // rules editor /rules/* (+ its node API), launcher only
-import { handleProfileApi, attachProfileSync, profilePath, loadProfile, characterOf, topCharacter, teamCharacters, chosenCharacters, profileEnv } from './profile.mjs';
+import { handleProfileApi, attachProfileSync, profilePath, loadProfile, characterOf, topCharacter, teamCharacters, chosenCharacters, profileEnv, caHeld, caHeldWhy } from './profile.mjs';
 import { testPriorityEnv } from './test-priority.mjs';
 import { registerDimOut, markExited, listDimOuts, stopDimOut, dimOutRunning } from './dim-out-bg.mjs';   // start-menu Dimension Out in the background (user 2026-12-04)   // Test Random character: my drafts, then my team's published defs first (user 2026-11-23)
 
@@ -1108,6 +1108,7 @@ async function launchProfile(body) {
   if (body.mode === 'test-character') {
     const c = characterOf(prof, body.profileCharId);
     if (!c) throw badRequest(`no profile character "${body.profileCharId}"`);
+    if (caHeld(c)) throw badRequest(caHeldWhy(c));   // registered as tradeable in cryptoAnarchy (ca-bridge.mjs)
     return startDimension(body, { hero: c, allies: null });
   }
   if (body.mode === 'test-team') {

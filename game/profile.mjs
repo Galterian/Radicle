@@ -51,8 +51,9 @@ export const SKILL_COUNT = 4, EFFECT_COUNT = 10;
 // own die too often or are stripped of their usable skills / effects).
 export const CHARACTER_MAX = 6, DELETE_EVERY_MS = 3 * 24 * 3600 * 1000;
 export const LIMITS = { STAT_KEYS, STAT_SUM, STAT_MIN, STAT_MAX, DECK_MIN, ACTION_MAX, ACTION_CODES, SKILL_COUNT, EFFECT_COUNT, CHARACTER_MAX, DELETE_EVERY_MS };
-// The last delete = the newest tombstone (they sync over Radicle, so another device's delete counts too).
-export const lastDeleteAt = (p) => Object.values(p?.deleted || {}).reduce((a, t) => (String(t) > a ? String(t) : a), '');
+// The last delete = the newest tombstone (they sync over Radicle, so another device's delete counts too). A character
+// handed over through cryptoAnarchy (p.ca_gone, ca-bridge.mjs) leaves a tombstone too, but it is no delete.
+export const lastDeleteAt = (p) => Object.entries(p?.deleted || {}).filter(([id]) => !p?.ca_gone?.[id]).reduce((a, [, t]) => (String(t) > a ? String(t) : a), '');
 export function nextDeleteAt(p) { const t = Date.parse(lastDeleteAt(p)); return Number.isFinite(t) ? t + DELETE_EVERY_MS : 0; }
 
 // ---------------------------------------------------------------------------------------------
@@ -105,13 +106,17 @@ export function updateProfile(fn, file = profilePath()) {
   return out;
 }
 export const characterOf = (p, id) => p.characters.find(c => c.id === id) || null;
-export const topCharacter = (p) => characterOf(p, p.team_order[0]) || p.characters[0] || null;
-// The team in priority order (top first), `n` of them — without the benched ones (p.team_out).
-export const teamCharacters = (p, n = Infinity) => p.team_order.filter(id => !(p.team_out || []).includes(id)).map(id => characterOf(p, id)).filter(Boolean).slice(0, n);
+// A whole character registered as tradeable in cryptoAnarchy (c.ca_char, ca-bridge.mjs; user 2026-12-26) is held for
+// whoever trades for it: it plays no game until it is turned off again (or handed over and gone).
+export const caHeld = (c) => !!c?.ca_char;
+export const caHeldWhy = (c) => `${c.name} is registered as tradeable in cryptoAnarchy — turn it off in its Edit first`;
+export const topCharacter = (p) => [characterOf(p, p.team_order[0]), ...p.team_order.map(id => characterOf(p, id)), ...p.characters].find(c => c && !caHeld(c)) || null;
+// The team in priority order (top first), `n` of them — without the benched ones (p.team_out) and the held ones.
+export const teamCharacters = (p, n = Infinity) => p.team_order.filter(id => !(p.team_out || []).includes(id)).map(id => characterOf(p, id)).filter(c => c && !caHeld(c)).slice(0, n);
 // The team the start menu chose (user 2026-12-04: the order without the greyed ones — benched, or in another
 // dimension): launch bodies carry its ids, top first. null when the body has none (older menus: teamCharacters).
 export const chosenCharacters = (p, ids) => Array.isArray(ids) && ids.length
-  ? ids.map(String).filter((id, i, a) => a.indexOf(id) === i).map(id => characterOf(p, id)).filter(Boolean) : null;
+  ? ids.map(String).filter((id, i, a) => a.indexOf(id) === i).map(id => characterOf(p, id)).filter(c => c && !caHeld(c)) : null;
 
 // ---------------------------------------------------------------------------------------------
 // Catalogue (what a character may be made of) — from data/*.json, active versions only.
@@ -279,6 +284,7 @@ export function createCharacter(p, draft, cat, { file = '' } = {}) {
 export function editDeck(p, id, { actions, cards, seen, comic_portrait }, cat) {
   const c = characterOf(p, id) || fail('no such character');
   if (Array.isArray(seen)) for (const x of c.cards) if (seen.includes(x.uid)) x.new = false;
+  if (caHeld(c) && (actions || Array.isArray(cards))) fail(caHeldWhy(c));
   if (comic_portrait !== undefined) {
     if (comic_portrait === '' || comic_portrait === null) delete c.comic_portrait;
     else if (/^\d{2,3}$/.test(String(comic_portrait))) c.comic_portrait = String(comic_portrait);
@@ -287,7 +293,7 @@ export function editDeck(p, id, { actions, cards, seen, comic_portrait }, cat) {
   if (!actions && !Array.isArray(cards)) return p;
   const next = structuredClone(c);
   if (actions) for (const k of ACTION_CODES) if (actions[k] !== undefined) next.actions[k] = Number(actions[k]);
-  if (Array.isArray(cards)) for (const { uid: u, where } of cards) { const x = next.cards.find(y => y.uid === u); if (x && !x.trade_hold && ['deck', 'archive'].includes(where)) x.where = where; }   // a card in a pending trade stays put
+  if (Array.isArray(cards)) for (const { uid: u, where } of cards) { const x = next.cards.find(y => y.uid === u); if (x && !x.trade_hold && !x.ca && ['deck', 'archive'].includes(where)) x.where = where; }   // a card in a pending trade / in cryptoAnarchy stays put
   const err = validateCharacter(next, cat);
   if (err.length) fail(err.join('; '));
   Object.assign(c, { actions: next.actions, cards: next.cards });
@@ -311,7 +317,8 @@ export function setTeam(p, { team_name, order, out }) {
   return p;
 }
 export function deleteCharacter(p, id, now = Date.now()) {
-  if (!characterOf(p, id)) fail('no such character');
+  const c0 = characterOf(p, id) || fail('no such character');
+  if (caHeld(c0) || c0.cards.some(x => x.ca)) fail(`${c0.name} (or one of its cards) is registered as tradeable in cryptoAnarchy — turn it off first`);
   const next = nextDeleteAt(p);
   if (next > now) fail(`one character delete per 3 days — the next one is possible ${new Date(next).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
   p.characters = p.characters.filter(c => c.id !== id);
@@ -358,6 +365,17 @@ export function countQuestAbandoned(file, charId) {
     return c.quests_abandoned;
   }, file);
 }
+// Playtime (user 2026-12-26: the acquisition time is a resource's cryptoAnarchy anchor): the peer adds what it played
+// on its profile schedule (peer.mjs playtimeTick). c.played_ms = the character's whole playtime.
+export function addPlaytime(file, charId, ms) {
+  if (!(ms > 0)) return null;
+  return updateProfile(p => {
+    const c = characterOf(p, charId);
+    if (!c) return null;
+    c.played_ms = (c.played_ms | 0) + Math.round(ms);
+    return c.played_ms;
+  }, file);
+}
 // A card taken from a unit I killed lands in my archive.
 // kill: false = not a kill reward; custom: true = the team's own published custom card (gen-api.mjs) — the profile
 // editor shows it as "New effect type is added" with a custom badge.
@@ -368,6 +386,10 @@ export function addArchivedCard(file, charId, card, from = '', { kill = true, cu
     if (kill) c.kills = (c.kills | 0) + 1;
     const x = { uid: uid(), kind: card.kind, id: card.id, where: 'archive', from: String(from).slice(0, 60), new: true, taken_at: new Date().toISOString() };
     if (custom) x.custom = true;
+    // the playtime it took to win it (since the last card won): its cryptoAnarchy anchor (ca-bridge.mjs)
+    const acq = (c.played_ms | 0) - (c.acq_mark_ms | 0);
+    if (acq > 0) x.acq_ms = acq;
+    c.acq_mark_ms = c.played_ms | 0;
     const ref = foreignRefOf(card);   // FXG: a foreign card keeps its ref (rebuilt next session from the cache / a fetch)
     if (ref) { x.ref = ref; x.source = { ...ref, kind: card.kind, ...(custom ? { custom: true } : {}) }; }
     c.cards.push(x);
@@ -419,7 +441,7 @@ export function removeArchivedCard(file, charId, card) {
   return updateProfile(p => {
     const c = characterOf(p, charId);
     if (!c || !card?.id) return null;
-    const i = c.cards.findIndex(x => x.where === 'archive' && !x.trade_hold && x.kind === card.kind && x.id === card.id);
+    const i = c.cards.findIndex(x => x.where === 'archive' && !x.trade_hold && !x.ca && x.kind === card.kind && x.id === card.id);
     if (i < 0) return null;
     const [x] = c.cards.splice(i, 1);
     return x;
@@ -434,7 +456,7 @@ export function removeArchivedCard(file, charId, card) {
 export const sameArchiveCard = (a, b) => !!a && !!b && a.kind === b.kind && a.id === b.id && (a.ref?.sha256 || '') === (b.ref?.sha256 || '');
 export function archiveCardsOf(p, charId) {
   const c = characterOf(p, charId);
-  return c ? c.cards.filter(x => x.where === 'archive' && !x.trade_hold && (x.kind === 'skill' || x.kind === 'effect') && x.id)
+  return c && !caHeld(c) ? c.cards.filter(x => x.where === 'archive' && !x.trade_hold && !x.ca && (x.kind === 'skill' || x.kind === 'effect') && x.id)
     .map(x => ({ ...cardRefOut(x), ...(x.met ? { met: true } : {}), ...(x.custom ? { custom: true } : {}) })) : [];
 }
 export function tradeDone(p, charId, tid) { return !!characterOf(p, charId)?.trades?.includes(tid); }
@@ -445,7 +467,7 @@ export function tradeArchivedCard(file, charId, { tid, give, take, from = '' }) 
     const trades = Array.isArray(c.trades) ? c.trades : [];
     if (trades.includes(tid)) return { ok: true, dup: true };
     if (!['skill', 'effect'].includes(take?.kind) || !take.id) return { ok: false, why: 'bad card' };
-    const i = c.cards.findIndex(x => x.where === 'archive' && !x.trade_hold && sameArchiveCard(x, give));
+    const i = c.cards.findIndex(x => x.where === 'archive' && !x.trade_hold && !x.ca && sameArchiveCard(x, give));
     if (i < 0) return { ok: false, why: 'the card is no longer in the archive' };
     const [gone] = c.cards.splice(i, 1);
     const x = { uid: uid(), kind: take.kind, id: take.id, where: 'archive', from: `trade: ${String(from)}`.slice(0, 60), new: true, traded: true, taken_at: new Date().toISOString() };
@@ -489,7 +511,7 @@ export function tradeBeginOn(c, { tid, role, peer = '', peer_char = '', name = '
   if (old) return { ok: true, dup: true, rec: old };
   if (c.trades_void?.includes(tid) || c.trades?.includes(tid)) return { ok: false, why: 'that trade is over' };
   if (!['skill', 'effect'].includes(take?.kind) || !take.id || !give?.id) return { ok: false, why: 'bad card' };
-  const x = (c.cards || []).find(y => y.where === 'archive' && !y.trade_hold && sameArchiveCard(y, give));
+  const x = (c.cards || []).find(y => y.where === 'archive' && !y.trade_hold && !y.ca && sameArchiveCard(y, give));
   if (!x) return { ok: false, why: 'the card is no longer free in the archive' };
   x.trade_hold = tid;
   const rec = { tid, role, peer: String(peer).slice(0, 80), peer_char: String(peer_char).slice(0, 80), name: String(name).slice(0, 60), give: tCard(give), take: tCard(take), state: role === 'offer' ? 'offered' : 'reserved', at };
@@ -698,8 +720,12 @@ export function profileEnv(file, c) {
 //   GET    /api/profile/sync                 → Radicle sync status (profile-radicle.mjs), { state: 'off' } without it
 //   POST   /api/profile/sync                 → sync now, then the status
 //   POST   /api/profile/sync/approve         { id } → add that device to the team's owners
+//   GET    /api/profile/ca                   → cryptoAnarchy Resource Gateway status (ca-bridge.mjs)
+//   POST   /api/profile/ca/toggle            { char, uid? , on } → register / turn off a card (uid) or the whole character
+//   POST   /api/profile/ca/sync              → hand over what was redeemed, take in what was handed to me, now
+//   POST   /api/profile/ca/pair              → ask this device's wallet to pair chaosD6 (to take resources in)
 // Returns true when it answered the request.
-let _sync = null;
+let _sync = null, _caStarted = false;
 /** The running Radicle sync (profile-radicle.mjs startProfileSync), or null. */
 export function attachProfileSync(s) { _sync = s; }
 async function readBody(req) {
@@ -713,6 +739,8 @@ export async function handleProfileApi(req, res, urlPath, { file = profilePath()
   try {
     const cat = loadCatalog(dataDir);
     const m = req.method;
+    // the cryptoAnarchy hand-overs run in the background (ca-bridge.mjs: idle until a toggle made its key)
+    if (!_caStarted) { _caStarted = true; import('./ca-bridge.mjs').then(ca => ca.startCaSync(file, cat)).catch(() => {}); }
     if (m === 'GET' && urlPath === '/api/profile') return send(200, { profile: loadProfile(file), limits: LIMITS, file }), true;
     // my team's author rating (user 2026-11-28) + every author's, as last collected from the public votes
     if (m === 'GET' && urlPath === '/api/profile/rating') { const p = loadProfile(file); return send(200, { team: p.team_name || '', rating: p.team_name ? ratingOf(p.team_name, file) : null, authors: ratingsForUI(file) }), true; }
@@ -729,6 +757,14 @@ export async function handleProfileApi(req, res, urlPath, { file = profilePath()
       const b = await readBody(req);
       if (!_sync) fail('Radicle sync is not running');
       return send(200, await _sync.approve(String(b.id || ''))), true;
+    }
+    if (urlPath === '/api/profile/ca' || urlPath.startsWith('/api/profile/ca/')) {
+      const ca = await import('./ca-bridge.mjs');
+      ca.startCaSync(file, cat);
+      if (m === 'GET' && urlPath === '/api/profile/ca') return send(200, await ca.caStatus(file, cat)), true;
+      if (m === 'POST' && urlPath === '/api/profile/ca/toggle') { const b = await readBody(req); return send(200, await ca.caToggle(file, cat, b)), true; }
+      if (m === 'POST' && urlPath === '/api/profile/ca/sync') return send(200, await ca.caSyncNow(file, cat)), true;
+      if (m === 'POST' && urlPath === '/api/profile/ca/pair') return send(200, await ca.caPair(file)), true;
     }
     send(404, { error: `no ${m} ${urlPath}` });
   } catch (e) { send(e.status || 500, { error: e.message }); }

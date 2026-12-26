@@ -2050,3 +2050,39 @@ html.mobile #hover-card.tap { pointer-events: auto; max-height: min(72vh, calc(1
 #log-popup .lp-acts .lb-call.arm { background: #7a4a12; color: #fff; }
 #log-popup .lp-pins-head { width: min(100%, 520px); color: #f1e2b4; font-weight: 600; }
 #stash-popup .stash-card.stash-where { flex-basis: 100%; text-align: left; white-space: normal; }   /* 2026-12-23: the Bard / thief lists: card — where */
+
+/* cryptoAnarchy toggles (js/profile-ui.js, user 2026-12-26): the lion coin + a switch; gold when registered */
+.ca-coin { width: 22px; height: 22px; flex: none; filter: drop-shadow(0 0 5px #e0b44c66); vertical-align: middle; }
+.ca-coin.hd { width: 16px; height: 16px; vertical-align: -3px; }
+.pp-order-item .ca-coin { width: 16px; height: 16px; }
+.ca-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; padding: 3px 8px 3px 4px; border-radius: 16px; border: 1px solid #e0b44c55; background: #e0b44c10; user-select: none; flex: none; }
+.ca-toggle .ca-coin { filter: grayscale(.85) brightness(.8); transition: filter .2s, transform .2s; }
+.ca-toggle .ca-track { position: relative; width: 30px; height: 16px; border-radius: 8px; background: #2a3242; border: 1px solid #3a4558; transition: background .2s; }
+.ca-toggle .ca-knob { position: absolute; top: 1px; left: 1px; width: 12px; height: 12px; border-radius: 50%; background: #9aa5b8; transition: left .2s, background .2s; }
+.ca-toggle.on { border-color: #e0b44c; background: #e0b44c22; box-shadow: 0 0 8px #e0b44c44; }
+.ca-toggle.on .ca-coin { filter: drop-shadow(0 0 6px #e0b44caa); transform: rotate(-8deg); }
+.ca-toggle.on .ca-track { background: #8a6a1e; border-color: #e0b44c; }
+.ca-toggle.on .ca-knob { left: 15px; background: #f3d27a; }
+.ca-toggle.busy { opacity: .6; cursor: progress; }
+.ca-toggle.busy .ca-coin { animation: ca-spin 1.2s linear infinite; }
+.ca-toggle.off-limits { opacity: .4; cursor: not-allowed; }
+.ca-toggle:focus-visible { outline: 2px solid #f3d27a; outline-offset: 2px; }
+.ca-toggle.sm { padding: 1px 6px 1px 2px; gap: 4px; }
+.ca-toggle.sm .ca-coin { width: 16px; height: 16px; }
+.ca-toggle.sm .ca-track { width: 24px; height: 13px; }
+.ca-toggle.sm .ca-knob { width: 9px; height: 9px; }
+.ca-toggle.sm.on .ca-knob { left: 12px; }
+@keyframes ca-spin { to { transform: rotate(360deg); } }
+.pe-ca { display: flex; flex-direction: column; gap: 4px; }
+.pe-ca-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pe-ca-label { color: #f3d27a; font-size: 12px; }
+.pe-ca-id { color: #8a96aa; font-size: 11px; word-break: break-all; }
+.pe-ca-id code, code.pe-ca-id { font-family: ui-monospace, monospace; }
+.pe-ca-state { color: #c8d2e2; font-size: 11px; }
+.pe-ca-node { color: #8a96aa; font-size: 11px; }
+.pe-ca-msg { color: #f3d27a; font-size: 12px; }
+.pe-ca-card { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 4px; border-top: 1px dashed #2a3242; cursor: default; }
+.pe-ca-card .pe-ca-label { font-size: 11px; }
+.pe-ca-card .pe-ca-id { font-size: 10px; }
+.pe-card.in-archive:has(.pe-ca-card.on) { opacity: 1; border-left-color: #e0b44c; }
+.pe-ca-connect { margin-left: 8px; font: inherit; font-size: 11px; color: #f3d27a; background: #e0b44c18; border: 1px solid #e0b44c88; border-radius: 10px; padding: 1px 10px; cursor: pointer; }

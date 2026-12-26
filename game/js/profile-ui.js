@@ -1257,6 +1257,40 @@ const section = (title, ...kids) => h('div', { class: 'pe-sec' }, h('div', { cla
 const lockTag = () => h('span', { class: 'pe-lock', title: 'fixed once the character was created', text: '🔒 locked' });
 const STAT_LABEL = { vitality: 'Vitality', world: 'World', matter: 'Matter', will: 'Will' };
 
+// ---- cryptoAnarchy (user 2026-12-26: "a toggle button lion-coin class styled "register resource as tradeable in
+// CryptoAnarchy" … in the character Edit: for the entire character … and for each skill/effect"). The click registers it
+// through this device's cryptoAnarchy node (game/ca-bridge.mjs, its Resource Gateway): it appears in the wallet as a good.
+const LION_COIN = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3d27a"/><stop offset="1" stop-color="#c8902a"/></linearGradient></defs><circle cx="32" cy="32" r="30" fill="url(#g)"/><circle cx="32" cy="32" r="25" fill="none" stroke="#1a1a19" stroke-opacity=".35" stroke-width="2"/><text x="32" y="41" text-anchor="middle" font-family="system-ui,Segoe UI,sans-serif" font-weight="800" font-size="26" fill="#1a1a19">gL</text></svg>');
+const CA_LABEL = 'register resource as tradeable in CryptoAnarchy';
+const caCharRef = (cid) => `chaosd6:character:${cid}`;
+const caCardRef = (cid, uid) => `chaosd6:card:${cid}:${uid}`;
+const gL = (v) => `${(v / 100).toFixed(2)} gL`;
+// One line: what cryptoAnarchy says about a registered resource (its gL and how it was found, or that it is traded).
+function caStateText(lock, info) {
+  if (!lock) return 'not registered';
+  if (lock.state === 'registering') return 'registering…';
+  if (lock.state === 'delivering') return 'handing it over to its new holder…';
+  if (!info || !info.state) return 'registered';
+  const v = info.valuation;
+  const val = info.value > 0 ? `(${gL(info.value)}${v?.status === 'anchored' ? ' · playtime anchor' : v?.status === 'stable' ? ' · stable' : v?.status === 'provisional' ? ` · provisional, window ${v.window}` : ''}${v?.disputed ? ' · disputed by trades' : ''})`
+    : v ? `(gL forming: ${v.trades_in_window}/${v.window_trades} trades)` : '';
+  if (info.owed) return `collected by its new holder — handing it over ${val}`;
+  if (info.held_by_me === 0) return `traded — held by someone else until they collect it ${val}`;
+  return `tradeable in your wallet ${val}`;
+}
+function caToggleEl(on, { small = false, busy = false, disabled = false, title = '', onflip }) {
+  return h('span', { class: `ca-toggle lion-coin${on ? ' on' : ''}${small ? ' sm' : ''}${busy ? ' busy' : ''}${disabled ? ' off-limits' : ''}`, role: 'switch', 'aria-checked': on ? 'true' : 'false', tabindex: '0', title,
+    onclick: (ev) => { ev.stopPropagation(); ev.preventDefault(); if (!busy && !disabled) onflip(!on); },
+    onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.stopPropagation(); ev.preventDefault(); if (!busy && !disabled) onflip(!on); } } },
+  h('img', { class: 'ca-coin', src: LION_COIN, alt: '' }), h('span', { class: 'ca-track' }, h('span', { class: 'ca-knob' })));
+}
+const caNodeText = (st) => !st ? 'cryptoAnarchy: checking…'
+  : st.state === 'offline' ? 'no cryptoAnarchy node answers on this device — start the cryptoAnarchy app (or ca serve)'
+  : st.state === 'pending' || st.wanted ? `waiting for your cryptoAnarchy wallet: approve “${st.system}”${st.code ? ` — code ${st.code}` : ''}`
+  : st.state === 'paired' ? `paired with ${st.person?.name || st.person?.id?.slice(0, 14) || 'your wallet'} (${st.url || 'this device'})`
+  : st.state === 'unpaired' ? `cryptoAnarchy${st.person?.name ? ` of ${st.person.name}` : ''} found — the first toggle asks the wallet to pair chaosD6`
+  : `cryptoAnarchy: ${st.error || st.state}`;
+
 // Create (POST draft → editable template) or Edit (deck only) a character.
 async function openCharacterEditor(mode, charId) {
   const create = mode === 'create';
@@ -1291,6 +1325,59 @@ async function openCharacterEditor(mode, charId) {
   const nameIn = h('input', { type: 'text', class: 'pe-name', maxLength: 40, value: c.name || '', disabled: !create,
     oninput: () => { c.name = nameIn.value; refresh(); } });
   left.append(section(['Name ', !create && lockTag()], nameIn));
+
+  // cryptoAnarchy: the whole character (Edit only) — its cards below each have their own toggle
+  let caSt = null, caMsg = '', caTimer = null;
+  const caBusy = new Set();
+  const caBox = h('div', { class: 'pe-ca' });
+  function renderCa() {
+    caBox.innerHTML = '';
+    const ref = caCharRef(c.id), lock = c.ca_char, cardsIn = c.cards.filter(x => x.ca).length;
+    caBox.append(...[h('div', { class: 'pe-ca-row' },
+      caToggleEl(!!lock, { busy: caBusy.has(ref) || lock?.state === 'registering' || lock?.state === 'delivering', disabled: !lock && cardsIn > 0,
+        title: !lock && cardsIn ? `${cardsIn} of its cards are registered one by one — turn them off first` : `${CA_LABEL}: the whole character with its deck`,
+        onflip: (on) => caFlip(ref, { char: c.id, on }) }),
+      h('span', { class: 'pe-ca-label', text: CA_LABEL })),
+      h('div', { class: 'pe-ca-id', title: 'its id in cryptoAnarchy (the wallet shows it)' }, h('code', { text: ref })),
+      h('div', { class: 'pe-ca-state', text: lock ? `${caStateText(lock, caSt?.refs?.[ref])} · it plays no game while registered` : `playtime ${((c.played_ms | 0) / 3600e3).toFixed(2)} h — its anchor` }),
+      h('div', { class: 'pe-ca-node' }, caNodeText(caSt), caSt?.state === 'unpaired' ? h('button', { type: 'button', class: 'pe-ca-connect', text: 'Connect',
+        title: 'pair chaosD6 with this device’s cryptoAnarchy wallet (to take in what others hand over to you)',
+        onclick: async () => { try { const r = await api('POST', '/api/profile/ca/pair'); caMsg = r.error || (r.paired ? 'paired' : `approve “chaosD6” in your cryptoAnarchy wallet — code ${r.code}`); } catch (e) { caMsg = e.message; } caPoll(); } }) : null),
+      caMsg ? h('div', { class: 'pe-ca-msg', text: caMsg }) : null,
+      caSt?.log?.length ? h('div', { class: 'pe-ca-node', text: `last: ${caSt.log.at(-1).text}` }) : null].filter(Boolean));
+  }
+  // the profile's locks (the sync may hand a resource over while the editor is open): only the ca fields are taken
+  async function caReload() {
+    try { await reloadProfile(); } catch { return; }
+    const x0 = (S.profile.characters || []).find(y => y.id === c.id);
+    if (!x0) { closeModal(); renderPanel(); setMsg(`${c.name} was handed over through cryptoAnarchy`); return; }
+    if (x0.ca_char) c.ca_char = x0.ca_char; else delete c.ca_char;
+    const srv = new Map((x0.cards || []).map(y => [y.uid, y]));
+    c.cards = c.cards.filter(x => srv.has(x.uid) || !x.ca);
+    for (const x of c.cards) { const y = srv.get(x.uid); if (!y) continue; if (y.ca) { x.ca = y.ca; x.where = y.where; } else delete x.ca; }
+    for (const y of x0.cards || []) if (!c.cards.some(x => x.uid === y.uid)) c.cards.push(structuredClone(y));   // taken in meanwhile
+  }
+  async function caPoll() {
+    try { caSt = await api('GET', '/api/profile/ca'); } catch (e) { caSt = { state: 'error', error: e.message }; }
+    await caReload();
+    if (!document.body.contains(caBox)) return;
+    renderCa(); renderCards(); refresh();
+  }
+  async function caFlip(ref, body) {
+    caBusy.add(ref); caMsg = ''; renderCa(); renderCards();
+    try {
+      const r = await api('POST', '/api/profile/ca/toggle', body);
+      caMsg = r.error ? r.error : r.state === 'registered' ? `registered: ${ref} is a good in your cryptoAnarchy wallet${r.value ? ` (${gL(r.value)})` : ' — its gL forms by trades'}` : r.state === 'off' ? `turned off: ${ref} is free again` : '';
+    } catch (e) { caMsg = e.message; }
+    caBusy.delete(ref);
+    await caPoll();
+  }
+  if (!create) {
+    left.append(section([h('img', { class: 'ca-coin hd', src: LION_COIN, alt: '' }), ' cryptoAnarchy'], caBox));
+    renderCa();
+    caPoll();
+    caTimer = setInterval(() => { if (!document.body.contains(caBox)) { clearInterval(caTimer); return; } caPoll(); }, 4000);
+  }
 
   // Stats (Σ must be STAT_SUM)
   const statsBox = h('div', { class: 'pe-stats' });
@@ -1494,6 +1581,7 @@ async function openCharacterEditor(mode, charId) {
         onclick: () => {
           // The first tap on a new card acknowledges it (stops the glow, saved at once) and takes it from
           // the archive into the deck; further taps move it between the deck and the archive.
+          if (x.ca) { caMsg = `${info?.name || prettyId(x.id)} is registered in cryptoAnarchy: it waits in the archive — turn it off to play it`; renderCa(); return; }
           if (x.new) {
             x.new = false;
             if (!create) api('PUT', `/api/profile/characters/${encodeURIComponent(c.id)}`, { seen: [x.uid] })
@@ -1513,8 +1601,20 @@ async function openCharacterEditor(mode, charId) {
       h('span', { class: 'pe-card-text', text: shortText(info?.text, 120) }),
       src ? makeSourceBadge(src) : null,
       x.from ? h('span', { class: 'pe-card-from', text: x.custom ? `✦ made by ${x.from}` : `🏆 from ${x.from}` }) : null,
-      h('span', { class: 'pe-where', text: inDeck ? '▣ Deck' : '▢ Archive' })));
+      h('span', { class: 'pe-where', text: inDeck ? '▣ Deck' : '▢ Archive' }),
+      create ? null : caCardEl(x)));
     }
+  }
+  function caCardEl(x) {
+    const ref = caCardRef(c.id, x.uid), held = !!c.ca_char;
+    return h('span', { class: `pe-ca-card${x.ca ? ' on' : ''}` },
+      h('span', { class: 'pe-ca-row' },
+        caToggleEl(!!x.ca, { small: true, busy: caBusy.has(ref) || x.ca?.state === 'registering' || x.ca?.state === 'delivering', disabled: held || (!x.ca && !!x.trade_hold),
+          title: held ? 'the whole character is registered — its cards go with it' : x.trade_hold ? 'in a pending trade' : `${CA_LABEL}: this ${x.kind} card`,
+          onflip: (on) => caFlip(ref, { char: c.id, uid: x.uid, on }) }),
+        h('span', { class: 'pe-ca-label', text: x.ca ? 'tradeable in CryptoAnarchy' : CA_LABEL })),
+      h('code', { class: 'pe-ca-id', text: ref }),
+      x.ca ? h('span', { class: 'pe-ca-state', text: caStateText(x.ca, caSt?.refs?.[ref]) }) : x.acq_ms ? h('span', { class: 'pe-ca-state', text: `won after ${(x.acq_ms / 3600e3).toFixed(2)} h of play — its anchor` }) : null);
   }
   renderCards();
   right.append(section(['Skills & effects ', h('span', { class: 'pe-lock', text: 'tap a card: Deck ⇄ Archive' })], cardsBox));
@@ -1637,6 +1737,7 @@ function teamOrderStrip(chars, away = new Map()) {
           : `tap to leave ${c.name} out of "Test my team" / "Create Dimension" / "Join my team"`,
         onclick: () => toggle(c) }),
       i === 0 ? h('span', { class: 'pp-order-top', text: '★', title: 'top of the order' }) : null,
+      c.ca_char ? h('img', { class: 'ca-coin', src: LION_COIN, alt: 'cryptoAnarchy', title: `${c.name} is registered as tradeable in cryptoAnarchy — it plays no game until turned off (✎ Edit)` }) : null,
       isAway ? h('span', { class: 'pp-order-out', text: `in ${away.get(c.id)}` }) : null,
       fresh ? h('button', { type: 'button', class: 'pp-order-new', text: `✨${fresh} new`, title: `${fresh} new card${fresh === 1 ? '' : 's'} in ${c.name}'s archive — open it`, onclick: () => openCharacterEditor('edit', c.id) }) : null,
       h('button', { type: 'button', class: 'pp-order-step', text: '↑', title: 'move up', disabled: i === 0, onclick: () => move(i, i - 1) }),

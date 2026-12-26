@@ -40,7 +40,7 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { definitionsCollectionText, readCollection } from './defs-collection.mjs';   // F9: /data/effects.json = the definitions' cards
-import { handleProfileApi, profilePath, loadProfile, characterOf, teamCharacters, chosenCharacters, topCharacter } from './profile.mjs';
+import { handleProfileApi, profilePath, loadProfile, characterOf, teamCharacters, chosenCharacters, topCharacter, caHeld, caHeldWhy } from './profile.mjs';
 import { handleEditorRequest } from './editor-api.mjs';   // rules editor /rules/* (+ its node API)
 
 const SEED_HOST = () => process.env.RADICLE_SEED_HOST || '92-5-138-121.sslip.io';
@@ -413,6 +413,7 @@ export async function planOf(body, file, deps = {}) {
   if (mode === 'test-character') {
     const c = characterOf(p, String(body.profileCharId || ''));
     if (!c) fail(400, `no profile character ${body.profileCharId || '(none given)'}`);
+    if (caHeld(c)) fail(400, caHeldWhy(c));   // registered as tradeable in cryptoAnarchy (ca-bridge.mjs)
     return { mode, character: c, ...(await privateOf()) };
   }
   if (mode === 'test-team') {
