@@ -106,6 +106,7 @@ import { loadFeatures, featureAt, featureImage, onFeaturesChanged, isVacantHex, 
 import { buildingBonusAt } from './building-bonus.js';
 import { loadBigFeatures, bigFeatureAt, bigFeatureImage, onBigFeaturesChanged } from './bigfeature.js';
 import { denAt } from './dens.js';
+import { fieldsAt } from './building-fields.js';
 
 const ALLIANCE_COLOR = {
   'player':   '#6ad9ff',
@@ -439,6 +440,13 @@ function drawWallPiece(ctx, p, seed, hexH) {
 }
 
 const SHOT_MS = 900, shotSeen = new Map();   // siege shots: "peer@action" → when that action counter was first drawn
+// 2026-12-29 (user: "the ammo of the tower is still not moving smoothly through the rounds"): the flight eased in over
+// 0.9 s and then stood for the rest of the action — it hopped. Now it eases over the action itself: the time between two
+// action counters of that unit, smoothed (shotPeriod), so the stone keeps moving and reaches the next hex as the next
+// action comes.
+const shotLast = new Map();   // peer → { action, at } — when its action counter last changed
+let shotPeriod = 4500;        // ms per action, smoothed over every unit's counter changes
+const shotPeriodMs = () => Math.max(SHOT_MS, Math.min(12000, shotPeriod));
 // A tower's stone (2026-12-09, peer.mjs towerShotUI): hops from the tower hex by hex to its target, then a burst there.
 const TOWER_HOP_MS = 170, TOWER_BURST_MS = 450;
 export function createRenderer(canvas, state) {
@@ -807,7 +815,7 @@ export function createRenderer(canvas, state) {
     const stillTrade = Object.values(state.ui.tradeMarks || {}).some(b => now - b.startAt < b.duration);
     // ammunition in flight: a siege stone easing into its next action's stretch, a tower stone hopping (2026-12-09: the
     // siege stone only moved when something else repainted — it jumped, nobody saw it fly)
-    const stillShots = [...shotSeen.values()].some(t0 => now - t0 < SHOT_MS)
+    const stillShots = [...shotSeen.values()].some(t0 => now - t0 < shotPeriodMs())
       || (state.ui.towerShots || []).some(s => now - s.startAt < s.n * TOWER_HOP_MS + TOWER_BURST_MS);
     if ((stillMoving || stillFloating || stillIcons || stillBadges || stillToasts || stillSpeech || stillBursts || stillTrade || stillShots) && !rafId) {
       rafId = requestAnimationFrame(() => { rafId = 0; render(); scheduleIfAnimating(); });
@@ -955,6 +963,17 @@ export function createRenderer(canvas, state) {
         ctx.font = '9px ui-monospace, Consolas, monospace';
         ctx.textAlign = 'left';
         ctx.fillText(`${t.q},${t.r}`, t.x - 10, t.y - HEX_SIZE * H_SQUASH + 12);
+      }
+    }
+    // Building fields (user 2026-12-29, js/building-fields.js): a faint tint on each hex of one — violet: a library's
+    // energy field (a stat of 20+ enters), gold: a shrine's (only a Move), red: a keep's / den's (only an Attack-step)
+    if (zoom >= 0.6) {
+      const FIELD_TINT = { library: 'rgba(150,110,255,0.14)', shrine: 'rgba(255,215,90,0.13)', fortress: 'rgba(255,90,70,0.13)' };
+      for (const t of tiles) {
+        if (!inView(t.x, t.y)) continue;
+        const f = fieldsAt(state.map.seed, t.q, t.r)[0];
+        if (!f) continue;
+        hexPath(t.x, t.y); ctx.fillStyle = FIELD_TINT[f.kind]; ctx.fill();
       }
     }
     ctx.save();
@@ -1473,8 +1492,15 @@ export function createRenderer(canvas, state) {
       const flying = [...(e.siegeShots || []), ...(e.incomingShots || [])];
       if (!flying.length) continue;
       const seenKey = `${e.peerId}@${e.siegeAction}`;
-      if (!shotSeen.has(seenKey)) { if (shotSeen.size > 200) shotSeen.clear(); shotSeen.set(seenKey, now); }
-      const ease = Math.min(1, (now - shotSeen.get(seenKey)) / SHOT_MS);
+      if (!shotSeen.has(seenKey)) {
+        if (shotSeen.size > 200) shotSeen.clear();
+        shotSeen.set(seenKey, now);
+        const last = shotLast.get(e.peerId);
+        if (last && e.siegeAction === last.action + 1 && now - last.at > 500) shotPeriod = 0.7 * shotPeriod + 0.3 * (now - last.at);
+        shotLast.set(e.peerId, { action: e.siegeAction, at: now });
+        if (shotLast.size > 400) shotLast.clear();
+      }
+      const ease = Math.min(1, (now - shotSeen.get(seenKey)) / shotPeriodMs());
       for (const s of flying) {
         const p = shotPosAt(s, Math.max(0, e.siegeAction - s.at - 1 + ease));
         if (!p) continue;

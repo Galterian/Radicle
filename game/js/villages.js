@@ -12,6 +12,9 @@
 // Godot's Features.gd does not mirror this yet (the phone map is the WebView build of main.js).
 import { hash32 } from './map.js';
 import { hexToPixel, HEX_SIZE, H_SQUASH } from './hex.js';
+import { politicsAdjust, politicsPairs, ledgerMasters, relationEpoch } from './politics.js';   // the political game (2026-12-29)
+import { guildScores, masterOf, GUILDS } from './agendas.js';
+import { vassalsNow, pactsNow, EMPIRE_MIN } from './vassals.js';   // vassals, pacts, the empire (2026-12-29)
 
 export const VILLAGE_CELL = 200, VILLAGE_INSET = 50, MIN_APART = 100;
 export const ORIGIN_MIN = 35, ORIGIN_MAX = 55, VILLAGE_RATE = 0.75, OUTPOST_RATE = 0.4;
@@ -710,14 +713,41 @@ export function informAdjust(ledger, vid) {
   }
   return out;
 }
+// The political game (js/politics.js, 2026-12-29) per ledger: the guild Masters and each village's Hearth epoch, kept
+// for the ledger array they were made from (villageRep runs per hero per village).
+const _polCache = new WeakMap();
+function polOf(ledger) {
+  if (!ledger || typeof ledger !== 'object') return { masters: new Set(), epoch: new Map() };
+  let c = _polCache.get(ledger);
+  if (!c) {
+    // cheap string tests first: most ledgers hold no word spread (vpol) and no broken building at all
+    const raw = (ledger || []).map(u => String(u?.world_edits_json || ''));
+    const anyPol = raw.some(s => s.includes('"vpol:')), anyGone = raw.some(s => s.includes('"gone":true'));
+    c = { anyPol, anyGone, masters: anyPol ? ledgerMasters(ledger, guildScores, masterOf, Object.keys(GUILDS)) : new Set(), epoch: new Map(), adj: new Map() };
+    _polCache.set(ledger, c);
+  }
+  return c;
+}
+// A destroyed Hearth (the village centre) restarts the village's relation records (item 10): edits about it older than
+// the fall (`at`, else turn × 3) no longer count. → action | -Infinity
+export function hearthEpoch(seed, v, ledger) {
+  const c = polOf(ledger);
+  if (!c.epoch.has(v.id)) c.epoch.set(v.id, !c.anyGone ? -Infinity : relationEpoch(ledger, (q, r) => { const h = villageHexAt(seed, q, r); return h?.village?.id === v.id && h.def?.role === 'centre'; }));
+  return c.epoch.get(v.id);
+}
+const ledgerSince = (ledger, epoch) => ledger.map(u => { let e = []; try { e = JSON.parse(u?.world_edits_json || '[]'); } catch {} return { peer_id: u.peer_id, world_edits_json: JSON.stringify((Array.isArray(e) ? e : []).filter(x => editAt(x) >= epoch)) }; });
+const editAt = (e) => Number.isInteger(e?.at) ? e.at : Number.isInteger(e?.turn) ? e.turn * 3 : 0;
 export function villageRep(seed, v, heroId, ledger, heroRace = '') {
   const rp = v?.reputation || {};
   let rep = startRelation(v, heroAlignment(ledger, heroId, heroRace));
   const mine = (ledger || []).find(u => u.peer_id === heroId);
   let edits = []; try { edits = JSON.parse(mine?.world_edits_json || '[]'); } catch {}
+  const epoch = hearthEpoch(seed, v, ledger);
   for (const e of Array.isArray(edits) ? edits : []) {
     if (!e || typeof e.id !== 'string') continue;
+    if (editAt(e) < epoch && (e.v === v.id || e.v2 === v.id || e.gone)) continue;   // before its Hearth fell (item 10)
     if (e.id.startsWith('vq:') && e.v === v.id) rep += Number(e.d) || 0;
+    else if (e.id.startsWith('vconvx:') && e.v === v.id) rep += Number(e.d) || -10;   // I demanded they bow, they took it as an attack (2026-12-29)
     else if (e.id.startsWith('vqab:') && e.v === v.id) rep += Number(e.d) || -10;   // I abandoned one of its quests (2026-12-22)
     else if (e.id.startsWith('vgc:') && e.v === v.id) rep += Number(e.d) || 0;   // as its ruler I called its raids on a place (2026-12-23: −20 % a village, −5 % an outpost / den)
     else if (e.id.startsWith('vhit:') && e.v === v.id) rep += rp.villager_attacked ?? -5;
@@ -732,6 +762,7 @@ export function villageRep(seed, v, heroId, ledger, heroRace = '') {
     else if (e.gone) { const m = /^bld:(-?\d+),(-?\d+)$/.exec(e.id); if (m && villageHexAt(seed, Number(m[1]), Number(m[2]))?.village?.id === v.id) rep += rp.building_broken ?? -5; }
   }
   rep += informAdjust(ledger, v.id).get(heroId) || 0;   // caught in a contradiction (2026-12-06)
+  { const c = polOf(ledger); if (c.anyPol && !c.adj.has(v.id)) c.adj.set(v.id, politicsAdjust(Number.isFinite(epoch) ? ledgerSince(ledger, epoch) : ledger, v.id, c.masters)); rep += c.adj.get(v.id)?.get(heroId) || 0; }   // lies, promises, slander (2026-12-29)
   return Math.max(0, Math.min(100, rep));
 }
 // The quests a hero has done in a village (ids), from its own `vq:` edits.
@@ -751,12 +782,18 @@ export const pairKey = (a, b) => [String(a), String(b)].sort().join('|');
 // pair key → Σd of every hero's escort (+5, `vdip:`) and spy mission (−5, `vspy:<pair>#<n>`, the diplomat's sabotage
 // paid for — user 2026-11-25) and every raid ally called in by a trader + diplomat (−10, `vally:<vid>:<n>` { v, v2 },
 // R7 2026-11-29: the price is the relationship of the two villages), from the ledger shape villageRep reads
-export function diplomacyLedger(ledger) {
-  const out = new Map();
+export function diplomacyLedger(ledger, seed = null) {
+  const out = new Map(), lied = new Set();
   for (const u of ledger || []) {
     let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
-    for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && /^v(dip|spy|ally|rdip|intel):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
+    for (const e of Array.isArray(edits) ? edits : []) {
+      if (typeof e?.id !== 'string') continue;
+      if (/^v(dip|spy|ally|rdip|intel):/.test(e.id) && e.v && e.v2) { const k = pairKey(e.v, e.v2); out.set(k, (out.get(k) || 0) + (Number(e.d) || 0)); }
+      else if (e.kind === 'vlie' && e.v && e.v2 && e.id.startsWith('vpol:')) lied.add(e.v);
+    }
   }
+  if (lied.size) for (const [k, d] of politicsPairs(ledger, [...lied].sort(), pairKey)) out.set(k, (out.get(k) || 0) + d);   // a lie about another village (2026-12-29, item 7)
+  if (seed !== null) { const R = realmOf(seed, ledger); if (R.any) out.floor = R.floor; }   // the empire / pacts / vassal outposts (2026-12-29)
   return out;
 }
 // ---- a hero's alignment (user 2026-11-25: "Each Character should have alignment … attacking a not hostile creature
@@ -779,12 +816,13 @@ export function villageRelation(a, b, dip = new Map()) {
   if (!a || !b) return 100;
   if (a.id === b.id) return 100;
   const base = 100 - 2 * Math.abs(raceAlignment(a.race) - raceAlignment(b.race));
-  return Math.max(0, Math.min(100, Math.round(base + (dip.get(pairKey(a.id, b.id)) || 0))));
+  const floor = typeof dip?.floor === 'function' ? dip.floor(a.id, b.id) : 0;   // the empire, a pact, a vassal outpost (2026-12-29)
+  return Math.max(floor, Math.max(0, Math.min(100, Math.round(base + (dip.get(pairKey(a.id, b.id)) || 0)))));
 }
 export const atWar = (a, b, dip) => !!a && !!b && a.id !== b.id && villageRelation(a, b, dip) < WAR_BELOW;
 // The other villages a village knows (found by some hero: `vfound:` edits), nearest first, with the relation.
 export function villageRelations(seed, v, ledger) {
-  const dip = diplomacyLedger(ledger), seen = new Set();
+  const dip = diplomacyLedger(ledger, seed), seen = new Set();
   for (const u of ledger || []) { let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {} for (const e of Array.isArray(edits) ? edits : []) if (typeof e?.id === 'string' && e.id.startsWith('vfound:')) seen.add(e.id.slice(7)); }
   const out = [];
   for (const id of seen) { const o = villageById(seed, id); if (o && o.id !== v.id) { const rel = villageRelation(v, o, dip); out.push({ village: o, relation: rel, war: rel < WAR_BELOW, dist: dist(v, o) }); } }
@@ -816,15 +854,64 @@ export function rulerClaims(v, ledger) {
   for (const u of ledger || []) {
     let edits = []; try { edits = JSON.parse(u?.world_edits_json || '[]'); } catch {}
     const e = (Array.isArray(edits) ? edits : []).find(x => x?.id === `vrule:${v.id}`);
-    if (e) out.push({ peer_id: u.peer_id, turn: Number.isInteger(e.turn) ? e.turn : 0, race: typeof e.race === 'string' ? e.race : '' });
+    if (e) out.push({ peer_id: u.peer_id, turn: Number.isInteger(e.turn) ? e.turn : 0, race: typeof e.race === 'string' ? e.race : '', ...(e.test ? { test: true } : {}) });
   }
   return out.sort((a, b) => a.turn - b.turn || (a.peer_id < b.peer_id ? -1 : 1));
 }
 export function villageRuler(seed, v, ledger) {
   const need = v?.reputation?.ruler;
   if (!Number.isFinite(need)) return null;
-  for (const c of rulerClaims(v, ledger)) if (villageRep(seed, v, c.peer_id, ledger, c.race) >= need) return { ...c, title: rulerTitle(v) };
+  for (const c of rulerClaims(v, ledger)) if (c.test || villageRep(seed, v, c.peer_id, ledger, c.race) >= need) return { ...c, title: rulerTitle(v) };   // test: a swarm's TEST_RULER claim
   return null;
+}
+// ---- the realm (user 2026-12-29, item 9; js/vassals.js): per ledger — the rulers, the vassals (lairs / dens / hives and
+// outposts converted by a stat buy), the pacts between rulers, and the relation floor of the empire: villages with the
+// same ruler, a pact (alliance / empire / vassalage) or a vassal outpost and its lord village stand at EMPIRE_MIN at
+// least (no war, no raids on each other). Nothing to do when no hero ever claimed a throne (no `vrule:` edit).
+const _realm = new WeakMap();
+const h32s = (s) => hash32(String(s));
+export function realmOf(seed, ledger) {
+  if (!ledger || typeof ledger !== 'object') return { any: false };
+  let R = _realm.get(ledger);
+  if (R) return R;
+  const any = (ledger || []).some(u => String(u?.world_edits_json || '').includes('"vrule:'));
+  if (!any) { R = { any: false, rulerOf: () => null, vassals: [], pacts: [], floor: () => 0, rules: () => [] }; _realm.set(ledger, R); return R; }
+  const rulers = new Map();
+  const rulerOf = (vid) => { if (!rulers.has(vid)) { const v = villageById(seed, vid); rulers.set(vid, v ? villageRuler(seed, v, ledger)?.peer_id || null : null); } return rulers.get(vid); };
+  const relOf = (vid, peer) => { const v = villageById(seed, vid); return v ? villageRep(seed, v, peer, ledger) : 0; };
+  R = { any: true, rulerOf };
+  _realm.set(ledger, R);   // (before the vassals: villageRep → villageRuler never recurses into the realm, but be safe)
+  R.vassals = vassalsNow(ledger, { rulerOf, relOf, hash: h32s });
+  R.pacts = pactsNow(ledger, rulerOf);
+  R.npcPacts = npcPactsNow(ledger, rulerOf);
+  R.floor = (a, b) => {
+    if (!a || !b || a === b) return 0;
+    const ra = rulerOf(a);
+    if (ra && ra === rulerOf(b)) return EMPIRE_MIN;
+    if ([...R.pacts, ...R.npcPacts].some(p => (p.a === a && p.b === b) || (p.a === b && p.b === a))) return EMPIRE_MIN;
+    if (R.vassals.some(x => x.kind === 'outpost' && x.status === 'vassal' && ((x.v === a && x.target === b) || (x.v === b && x.target === a)))) return EMPIRE_MIN;
+    return 0;
+  };
+  R.rules = (peer) => { const out = []; for (const u of ledger) if (u.peer_id === peer) for (const e of (() => { try { return JSON.parse(u.world_edits_json || '[]'); } catch { return []; } })()) { const m = /^vrule:(vil:-?\d+,-?\d+)$/.exec(String(e?.id || '')); if (m && rulerOf(m[1]) === peer) out.push(m[1]); } return out.sort(); };
+  R.vassalOf = (target) => R.vassals.find(x => x.target === target && x.status !== 'free') || null;
+  return R;
+}
+// A pact a ruler signed with a village that has no ruler: its leader (the GateKeeper, an outpost's fighter) signs for it
+// — `vpact:<pair>` { v, v2, kind, npc: <leader label> } in the ruler's own edits. It holds while the signer rules v and
+// v2 still has no ruler. → [{ a, b, kind, over? }]
+function npcPactsNow(ledger, rulerOf) {
+  const latest = new Map();
+  for (const u of ledger || []) for (const e of (() => { try { return JSON.parse(u?.world_edits_json || '[]'); } catch { return []; } })()) {
+    if (typeof e?.id !== 'string' || !e.id.startsWith('vpact:') || !e.v || !e.v2) continue;
+    const k = `${u.peer_id}|${e.id}`, cur = latest.get(k);
+    if (!cur || (e.at ?? 0) > (cur.e.at ?? 0)) latest.set(k, { by: u.peer_id, e });
+  }
+  const out = [];
+  for (const { by, e } of [...latest.values()].sort((x, y) => (x.e.id < y.e.id ? -1 : 1))) {
+    if (!e.npc || !['empire', 'vassalage', 'alliance'].includes(e.kind) || rulerOf(e.v) !== by || rulerOf(e.v2)) continue;
+    out.push(e.kind === 'alliance' ? { a: e.v, b: e.v2, kind: 'alliance', npc: e.npc } : { a: e.v, b: e.v2, kind: 'empire', over: e.kind === 'empire' ? e.v : e.v2, npc: e.npc });
+  }
+  return out;
 }
 
 // The life of one tower (tw: a v.towers entry) from the edits on `turn`: { stage, q, r, … } — 'up' (standing at q, r;

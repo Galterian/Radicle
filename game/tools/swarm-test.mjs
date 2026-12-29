@@ -23,6 +23,14 @@ import { naturalKind } from '../natural-perms.mjs';
 import { ELEM_STAT } from '../monster-deck.mjs';
 import { legalPick, safePick } from '../charges.mjs';   // 2026-11-30: card picks around the Smith charge bans (the peer's hand msg `banned`)
 import { seedMathRandom } from '../seeded-random.mjs';
+import { raidHead } from '../village-raid.mjs';   // the realm walk (2026-12-29): a village's leader = its raid head
+import { villageById, villagesNear, setVillageCatalog, gameModelsCatalogTries, testCatalogOverrides } from '../js/villages.js';
+if (process.env.SWARM_REALM_WALK === '1') {   // the peers' catalog + their test overrides, or raidHead knows no village
+  const hit = gameModelsCatalogTries([path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'gamemodels', 'catalog.json')]).find(f => fs.existsSync(f));
+  if (hit) setVillageCatalog(testCatalogOverrides(JSON.parse(fs.readFileSync(hit, 'utf8')), process.env));
+  console.log(`[swarm] realm walk: GameModels ${hit || 'NOT FOUND'}`);
+}
+import { homeLabel } from '../village-life.mjs';
 // SWARM_RANDOM_SEED (2026-12-02, repeatable A/B swarms): the bots' choices come from the seed. Network timing still
 // differs run to run, so two runs drift apart after a while — but they start the same.
 if (seedMathRandom(process.env.SWARM_RANDOM_SEED, 'swarm-test')) console.log(`[swarm] SWARM_RANDOM_SEED ${process.env.SWARM_RANDOM_SEED}: bot choices are repeatable`);
@@ -304,7 +312,9 @@ function startAgent(peerId, port, attempt = 0) {
         if (far) { a.friendGoal = far.peer_id; a.friendGoalUntil = a.rounds + 12; a.parleyAt = a.rounds - 10; }   // retry the talk soon
       }
       else {   // a villager near: if it is a GateKeeper gathering a raid, join it (so the bot can invite friends later)
-        const vil = [...a.peers.values()].find(p => p.npc_id && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3);
+        const vils = [...a.peers.values()].filter(p => p.npc_id && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3);
+        const vil = vils.filter(p => !(a.gateSeen ||= new Set()).has(p.peer_id))[0] || vils[Math.floor(Math.random() * vils.length)];   // each villager in turn (2026-12-29: the leader answers pacts / converts)
+        if (vil) a.gateSeen.add(vil.peer_id);
         if (vil) { a.gateWith = vil.peer_id; a.parleyAt = a.rounds; send({ kind: 'talk', npc: vil.peer_id }); }
       }
     }
@@ -328,6 +338,12 @@ function startAgent(peerId, port, attempt = 0) {
     {
       const vil = a.rounds - (a.agendaAt ?? -99) >= 8 ? [...a.peers.values()].find(p => p.npc_id && p.village_id && !p.owner_peer_id && !/siege/.test(p.npc_id) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3) : null;
       if (vil && Math.random() < Number(process.env.SWARM_AGENDA_P ?? 0.3)) { a.agendaAt = a.rounds; a.agendaNpc = vil.peer_id; a.agendaStep = 0; send({ kind: 'talk', npc: vil.peer_id, topic: 'agenda' }); }
+    }
+    // The political game (2026-12-29, SWARM_POL_P): a villager within 3, every 10 rounds — open the pretenders menu; the
+    // talk handler below answers one option (a refutation / a detective first, else a lie, promise, slander or village lie)
+    {
+      const pv = a.rounds - (a.polAt ?? -99) >= 10 ? [...a.peers.values()].find(p => p.npc_id && p.village_id && !p.owner_peer_id && !/siege/.test(p.npc_id) && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 3) : null;
+      if (pv && Math.random() < Number(process.env.SWARM_POL_P ?? 0.3)) { a.polAt = a.rounds; a.polNpc = pv.peer_id; send({ kind: 'talk', npc: pv.peer_id, topic: 'pol' }); }
     }
     // Quests for the abandon test (2026-12-22, SWARM_QUEST_ABANDON_P > 0): a villager within 3, every 6 rounds — open
     // its talk; the talk handler asks the first quest it offers (→ my quest log)
@@ -630,6 +646,25 @@ function startAgent(peerId, port, attempt = 0) {
     }
     const gk = a.gk && !a.raidJoined ? a.peers.get(a.gk) : null;
     const fg = a.friendGoal && a.rounds <= (a.friendGoalUntil ?? 0) ? a.peers.get(a.friendGoal) : null;
+    // the realm (2026-12-29, SWARM_REALM_WALK=1): visit another village's people one by one (60 hexes, 30 rounds each) —
+    // its leader (GateKeeper / an outpost's fighter) answers pacts and "bow to us" when I rule a village
+    if (process.env.SWARM_REALM_WALK === '1' && a.map?.seed) {
+      const seed = a.map.seed;
+      a.villSeen ||= new Set();
+      if (a.realmGoal && a.rounds > (a.realmGoalUntil ?? 0)) { a.villSeen.add(a.realmGoal.vid); console.log(`[swarm] ${peerId.slice(0, 14)} realm: gave up on ${a.realmGoal.name}`); a.realmGoal = null; }
+      if (!a.realmGoal) {   // the nearest village / outpost not yet visited: walk to it (its people spawn when a hero comes near)
+        const v = villagesNear(seed, me.tile_q, me.tile_r, 60).filter(x => !a.villSeen.has(x.id) && dist({ tile_q: x.q, tile_r: x.r }) > 8)[0];   // not the one I stand in (TEST_NEAR_VILLAGE=inside: its ruler is me or a friend)
+        if (v) { a.realmGoal = { vid: v.id, name: v.team, q: v.q, r: v.r }; a.realmGoalUntil = a.rounds + 40; console.log(`[swarm] ${peerId.slice(0, 14)} realm: walking to ${v.team} (${dist({ tile_q: v.q, tile_r: v.r })} hexes)`); }
+      }
+      const g = a.realmGoal;
+      if (g) {
+        let lead = null;
+        try { const v = villageById(seed, g.vid), h = v && raidHead(seed, v); if (h) lead = [...a.peers.values()].find(p => p.village_id === g.vid && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && homeLabel(String(p.standin_of || p.peer_id).replace(/^peer:/, '')) === h.label) || null; } catch {}
+        a.realmAt = lead || { tile_q: g.q, tile_r: g.r };
+        if (lead && dist(lead) <= 3 && !a.gateWith) { a.villSeen.add(g.vid); a.realmGoal = null; a.gateWith = lead.peer_id; send({ kind: 'talk', npc: lead.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} realm: talks to the leader of ${g.name}, ${String(lead.name || lead.npc_id).slice(0, 24)}`); }
+      }
+    }
+    const realmGoal = a.realmGoal ? a.realmAt : null;
     // the Dragon's stash: now and then (SWARM_STASH_WALK, per round) walk up to a village Dragon within 30 for 12 rounds
     if (!a.dragonGoal && (a.stashMoves || 0) < 8 && Math.random() < Number(process.env.SWARM_STASH_WALK ?? 0.03)) {
       const dg = [...a.peers.values()].filter(p => /_dragon$/.test(p.npc_id || '') && p.village_id && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && dist(p) <= 30).sort((x, y) => dist(x) - dist(y))[0];
@@ -641,6 +676,7 @@ function startAgent(peerId, port, attempt = 0) {
     if (gk && dist(gk) <= 3 && !a.gateWith) { a.gateWith = gk.peer_id; send({ kind: 'talk', npc: gk.peer_id }); }
     if (gk && dist(gk) > 2 && Number.isInteger(gk.tile_q) && !(near && dist(near) <= 2)) { a.dest = { q: gk.tile_q, r: gk.tile_r }; a.gkWalks = (a.gkWalks || 0) + 1; }
     else if (visit && dist(visit) > 2 && (a.talkTopics || [null]).some(t => !a.talked?.has(t)) && !(near && dist(near) <= 2)) { a.dest = { q: visit.tile_q, r: visit.tile_r }; a.visitWalks = (a.visitWalks || 0) + 1; }
+    else if (realmGoal && dist(realmGoal) > 2 && Number.isInteger(realmGoal.tile_q) && !(near && dist(near) <= 2)) { a.dest = { q: realmGoal.tile_q, r: realmGoal.tile_r }; a.realmWalks = (a.realmWalks || 0) + 1; }
     else if (dragonGoal && dist(dragonGoal) > 2 && !(near && dist(near) <= 2)) { a.dest = { q: dragonGoal.tile_q, r: dragonGoal.tile_r }; a.dragonWalks = (a.dragonWalks || 0) + 1; }
     else if (trapGoal) { a.dest = { q: trapGoal.q, r: trapGoal.r }; a.trapWalks = (a.trapWalks || 0) + 1; }
     // Class precondition walk (botClassPolicy goal): a building / trap, a wild monster or an enemy (classProfile).
@@ -666,6 +702,14 @@ function startAgent(peerId, port, attempt = 0) {
     if (m.kind === 'map') { if (m.map.seed !== a.map.seed) a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); }
     if (m.kind === 'hand' && Array.isArray(m.quest_log)) a.questLog = m.quest_log;   // quest abandon (2026-12-22)
     if (m.kind === 'hand') { if (m.perm_cast !== undefined) a.permCast = m.perm_cast || null; if (typeof m.raid_status === 'string') { if (!/gathering|marching|fight/.test(m.raid_status)) { a.raidJoined = false; a.gk = null; } a.raidStatus = m.raid_status; } a.hand = m.hand || a.hand; if (m.bonus) a.bonusMax = m.bonus.max || 0; if (m.casting !== undefined) a.casting = m.casting || null; if (m.class_state) a.classState = m.class_state; if (m.queued_class_ability !== undefined) a.queuedClass = !!m.queued_class_ability; if (Array.isArray(m.fortresses)) a.fortresses = m.fortresses; if (m.banned && typeof m.banned === 'object') a.banned = m.banned; a.risky = m.risky && typeof m.risky === 'object' ? m.risky : null; if (m.phylactery_target !== undefined) a.phylTarget = m.phylactery_target || null; if (m.queued_phylactery !== undefined) a.queuedPhyl = !!m.queued_phylactery; }
+    if (m.kind === 'talk' && m.npc && m.npc === a.polNpc && !m.who) {   // the political game: one option, then done
+      a.polNpc = null;
+      const open = (m.topics || []).filter(t => !t.disabled && /^(pol:|det:)/.test(t.id || ''));
+      const counter = open.filter(t => /^(pol:ref:|det:)/.test(t.id));
+      const pick = counter[0] || open[Math.floor(Math.random() * open.length)];
+      if (pick) { a.pols = (a.pols || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: pick.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} politics → ${String(m.name || m.npc).slice(0, 24)}: ${pick.id.replace(/:vpol:.*/, '')}`); }
+      else { const shut = (m.topics || []).filter(t => t.disabled && /^pol:/.test(t.id)); if (shut.length) console.log(`[swarm] ${peerId.slice(0, 14)} politics: none open — ${String(shut[0].disabled).slice(0, 70)}`); }
+    }
     if (m.kind === 'talk' && m.npc && m.npc === a.questNpc) {   // the abandon test: take the first quest offered
       a.questNpc = null;
       const qs = (m.topics || []).filter(t => !t.disabled && /^quest:/.test(t.id || ''));
@@ -677,7 +721,7 @@ function startAgent(peerId, port, attempt = 0) {
       const waiting = (m.topics || []).some(t => t.id === 'p_trade' && /^asking/.test(t.disabled || ''));
       if (waiting && (a.parleyRetry = (a.parleyRetry || 0) + 1) <= 3) { const id = m.npc; setTimeout(() => { if (a.parleyWith === id) send({ kind: 'talk', npc: id }); }, 2500); return; }
       a.parleyRetry = 0;
-      const open = (m.topics || []).filter(t => !t.disabled && /^p_(raid|search|trade)$/.test(t.id)).map(t => t.id);
+      const open = (m.topics || []).filter(t => !t.disabled && /^p_(raid|search|trade|pact:(alliance|empire|vassalage))$/.test(t.id)).map(t => t.id);   // + pacts between rulers (2026-12-29)
       // spread the swarm over every topic: a raid invite when I can (70%), else the topic I used least
       const used = (a.topicN ||= {});
       const least = open.length ? Math.min(...open.map(t => used[t] || 0)) : 0;
@@ -696,6 +740,7 @@ function startAgent(peerId, port, attempt = 0) {
     }
     if (m.kind === 'talk' && m.npc === a.gateWith && !m.who) {
       a.gateWith = null;
+      { const np = (m.topics || []).filter(t => !t.disabled && /^(npact:|nconv)/.test(t.id)); if (np.length && (process.env.SWARM_REALM_WALK === '1' || Math.random() < 0.5)) { const t = np[Math.floor(Math.random() * np.length)]; send({ kind: 'talk', npc: m.npc, topic: t.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} pact → ${String(m.name || m.npc).slice(0, 24)}: ${t.id}`); } }   // a leader signs for its village / an outpost is asked to bow (2026-12-29)
       if ((m.topics || []).some(t => t.id === 'raid_how' && /How goes/.test(t.ask || ''))) { a.raidJoined = true; a.gk = null; }
       const j = (m.topics || []).find(t => t.id === 'raid_join' && !t.disabled);
       if (j) { a.raidJoined = true; a.gk = null; a.raidJoins = (a.raidJoins || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: 'raid_join', bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} raid join → ${String(m.name || m.npc).slice(0, 24)}`); }

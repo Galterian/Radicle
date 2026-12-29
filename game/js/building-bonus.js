@@ -312,6 +312,13 @@ export let FORTRESS_RESPAWN_TURNS = 200;
 export const setFortressRespawnTurns = (n) => { if (Number.isInteger(n) && n > 0) FORTRESS_RESPAWN_TURNS = n; };   // test knob (peer TEST_RESPAWN_TURNS)
 export const goneTurnOf = (e) => Number.isInteger(e?.turn) ? e.turn : Math.floor((Number(e?.at) || 0) / 3);
 export const fortressRespawned = (seed, q, r, e, turn) => Number.isInteger(turn) && !!e && !!fortressAt(seed, q, r) && turn - goneTurnOf(e) >= FORTRESS_RESPAWN_TURNS;
+// Every other destroyed building comes back too (user 2026-12-29, item 10: "every destroyed building is recreated after
+// 500 turns"; keeps / fortresses keep their 200): a building of the map or of a village (one featureAt places — a
+// player's tower is not one) broken by a ram, a siege stone or a raid stands again BUILDING_RESPAWN_TURNS after the break.
+export let BUILDING_RESPAWN_TURNS = 500;
+export const setBuildingRespawnTurns = (n) => { if (Number.isInteger(n) && n > 0) BUILDING_RESPAWN_TURNS = n; };   // test knob
+export const buildingRespawned = (seed, q, r, e, turn) => fortressRespawned(seed, q, r, e, turn)
+  || (Number.isInteger(turn) && !!e && !fortressAt(seed, q, r) && !!featureAt(seed, q, r) && turn - goneTurnOf(e) >= BUILDING_RESPAWN_TURNS);
 export const fortressTokenElem = (stat, elemToStat) => Object.keys(elemToStat || {}).sort().find(el => elemToStat[el] === stat) || null;
 // A dungeon on (q, r): { id, q, r, source } (explored or not — the caller reads `dng:q,r` edits).
 export function dungeonAt(seed, q, r) {

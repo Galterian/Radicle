@@ -1259,6 +1259,16 @@ html.mobile #deck-row { max-width: 100%; }
 #object-card .oc-break[disabled] { opacity: 0.45; cursor: default; }
 #object-card .oc-break.armed { border-color: #6ad99f; color: #b8f5d2; background: #10261b; }
 #object-card .oc-talk-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; width: 100%; }
+/* the grouped option table (2026-12-29, item 8) */
+#object-card .oc-talk-table { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; margin-top: 6px; width: 100%; }
+#object-card .oc-talk-group { display: flex; flex-direction: column; gap: 3px; padding: 4px; border: 1px solid #2a3a52; border-radius: 6px; background: #0d1520; min-width: 0; }
+#object-card .oc-talk-head { font-size: 11px; font-weight: 600; color: #9fb6d4; letter-spacing: .02em; padding: 0 2px 2px; border-bottom: 1px solid #22314a; margin-bottom: 1px; }
+#object-card .oc-talk-group .oc-talk { font-size: 12px; padding: 3px 6px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
+#object-card .oc-talk-group.g-realm { border-color: #6b5a24; } #object-card .oc-talk-group.g-realm .oc-talk-head { color: #e6c766; }
+#object-card .oc-talk-group.g-politics { border-color: #5a2f52; } #object-card .oc-talk-group.g-politics .oc-talk-head { color: #e0a3d4; }
+#object-card .oc-talk-bye { margin-top: 6px; display: flex; justify-content: flex-end; }
+#object-card:has(.oc-talk-table) { width: min(620px, calc(100vw - 16px)); max-width: calc(100vw - 16px); }
+html.mobile #object-card:has(.oc-talk-table) { width: 94vw; max-width: 94vw; }
 #object-card .oc-talk { margin-left: 0; text-align: left; border-color: #7aa6d9; background: #121c2a; color: #cfe0f5; }
 #object-card .oc-talk.ready { border-color: #ffd66e; color: #ffe9a8; }
 #object-card .oc-talk.armed { border-color: #6ad99f; color: #b8f5d2; background: #10261b; }

@@ -55,12 +55,15 @@ export function villageRoadAt(seed, q, r) {
 // The wall standing on (q, r) as a stat-buy target (rulings 2 + 3), else null:
 // { id: 'wall:q,r', q, r, stat, value, source, wall: 'feature' | 'building', village?, bwall? }.
 // A feature wall: a Barricade / mason wall (a `made:` wall), a village's wall ring, a labyrinth wall — not a ~v5
-// landmark (ruins), not a village tower (it has its own HP). A building wall: `bwalls` = buildingWalls(edits).
+// landmark (ruins); a village tower too (`tower: true`, 2026-12-29 — its HP from hits stands beside it). A building wall: `bwalls` = buildingWalls(edits).
 export function wallTargetAt(seed, q, r, bwalls = null) {
   const f = labyrinthWallAt(seed, q, r);
   if (f && !f.landmark) {
     const vh = villageHexAt(seed, q, r);
-    if (vh?.tower) return null;
+    // a village tower (user 2026-12-29: "a separate building, so I may attack it like a wall with matter 60"): the same
+    // stat buy; its HP from hits / siege shots / rams stays too — whichever brings it down first (the breaker's
+    // `moved:q,r` vacated edit is what towerState reads as fallen either way)
+    if (vh?.tower) return { id: `wall:${q},${r}`, q, r, stat: WALL_STAT, value: WALL_VALUE, source: `${vh.village?.team || 'village'} tower`, wall: 'feature', tower: true, ...(vh.village ? { village: vh.village.id } : {}) };
     const village = vh?.wall ? vh.village : null;
     return { id: `wall:${q},${r}`, q, r, stat: WALL_STAT, value: WALL_VALUE, source: village ? `${village.team || 'village'} wall` : f.label || 'wall', wall: 'feature', ...(village ? { village: village.id } : {}) };
   }

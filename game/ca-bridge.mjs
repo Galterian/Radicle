@@ -5,6 +5,8 @@
 // device's cryptoAnarchy node (desktop :7458 / :7461, the phone's app :7458) signs the registration as the person's own
 // event. chaosD6 has its own key for it (<profile dir>/ca-gateway-key.pem, made on the first toggle — never a person's).
 //
+// Only for chaosD6 people (user 2026-12-29: "ChaosD6 resource trade only with accounts that run a chaosD6 node"): every
+// registration says holders 'realm' — the ledger moves it only to someone who paired a chaosD6 system in their wallet.
 // Refs (the id the wallet shows):  chaosd6:card:<character id>:<card uid>   one skill / effect card
 //                                  chaosd6:character:<character id>         the whole character with its deck
 // A registered resource is HELD for whoever trades for it: a card x.ca = { ref, state, holding?, at, handover? } stays in
@@ -60,13 +62,13 @@ const className = (cat, c) => cat?.classes?.[c.class_id]?.name || c.class_ref?.n
 function registerFields(cat, c, x) {
   if (x) {
     const name = cardName(cat, x), anchorH = hoursOf(x.acq_ms | 0);
-    return { ref: cardRef(c.id, x.uid), kind: 'card', def_key: defKey(x.kind, x.id), units: 1, unit: 'card',
+    return { ref: cardRef(c.id, x.uid), kind: 'card', def_key: defKey(x.kind, x.id), units: 1, unit: 'card', holders: 'realm',
       name: `${name} — ${x.kind} card of ${c.name}`.slice(0, 120), def_name: `${name} (chaosD6 ${x.kind} card)`.slice(0, 80), category: 'game card',
       text: String(cardInfo(cat, x)?.data?.text || '').slice(0, 600) || undefined,
       ...(anchorH ? { anchor: { hours: anchorH, evidence: `chaosD6: ${c.name} played ${anchorH} h until it won this card` } } : {}) };
   }
   const cls = className(cat, c), anchorH = hoursOf(c.played_ms | 0);
-  return { ref: charRef(c.id), kind: 'character', def_key: defKey('character', c.class_id), units: 1, unit: 'character',
+  return { ref: charRef(c.id), kind: 'character', def_key: defKey('character', c.class_id), units: 1, unit: 'character', holders: 'realm',
     name: `${c.name} — chaosD6 ${cls} character`.slice(0, 120), def_name: `chaosD6 ${cls} character`.slice(0, 80), category: 'game character',
     text: `${c.cards.length} skill / effect cards, kills ${c.kills | 0}, deaths ${c.deaths | 0}`,
     ...(anchorH ? { anchor: { hours: anchorH, evidence: `chaosD6: ${c.name}'s whole playtime` } } : {}) };

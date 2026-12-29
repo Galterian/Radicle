@@ -11,7 +11,8 @@ import { loadComicPortraits, portraitPath } from './portrait-picker.js';   // th
 import { heroSlotFile } from './comics.js';
 import { wbc3RefRace } from './wbc3.js';
 import { featureAt, isLabyrinthWallAt, onFeaturesChanged, placedBuildingsFrom, setPlacedBuildings } from './features.js';
-import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE, setTowerClock, villageTowerStatus, towerOverlay, TOWER_RESPAWN_TURNS } from './villages.js';
+import { loadVillageCatalog, villageCatalog, villageTemplate, villageOfCell, villageRep, questsDone, sameRace, villagesNear, brokenHexes, villageRelations, villageById, compass, alignmentWords, ALIGN_HOSTILE_GAP, heroAlignment, startRelation, START_RELATION_TOP, raceAlignment, npcRolesOf, towerHp, TOWER_HP, TOWER_RANGE, setTowerClock, villageTowerStatus, towerOverlay, TOWER_RESPAWN_TURNS, villageRuler, realmOf } from './villages.js';
+import { pretenders, PRETENDERS_SHOWN, polAgainst } from './politics.js';   // the political game (2026-12-29)
 import { denAt, denCardText, setDenClock, denFortress, denState, densNear } from './dens.js';   // R5 dens / lairs / hives (2026-11-29)
 import { ledgerUnits } from './world-ledger.js';
 import { buildingWalls, wallEditsFromUnits } from './building-walls.js';   // building walls: dimension state (2026-12-01)
@@ -20,7 +21,8 @@ import { buildingWalls, wallEditsFromUnits } from './building-walls.js';   // bu
 // World edits are dimension state (js/world-ledger.js, 2026-11-18): an author who left still counts via the others' ledgers.
 const syncPlacedBuildings = () => { try { setPlacedBuildings(towerOverlay(state.map?.seed, placedBuildingsFrom(ledgerUnits(state.entities || [])), allWorldEdits(), state.turn)); } catch (e) { console.warn('[placed buildings]', e); } };
 import { wallTargetAt } from './wall-rules.js';   // 2026-12-14: any wall, 60 Matter stat buy
-import { FORTRESS, fortressBonusDice, setBuildingSkills, fortressRespawned } from './building-bonus.js';
+import { FORTRESS, fortressBonusDice, setBuildingSkills, buildingRespawned } from './building-bonus.js';
+import { fieldsAt, fieldCode, LIBRARY_STAT, FIELD_NAME } from './building-fields.js';   // building fields (user 2026-12-29)
 import { buildingBonusAt, bonusText, clearBuildingBonusMemo, fortressAt, dungeonAt, dungeonExplored, DUNGEON_REARM_TURNS, schoolAt, LEARN_REARM_TURNS } from './building-bonus.js';
 import { onBigFeaturesChanged } from './bigfeature.js';
 // Bonus lookups made before a catalogue landed are stale.
@@ -337,7 +339,12 @@ function blockedTilesExcluding(myPeerId) {
   for (const o of allObstacles()) if (o.wall) occ.add(`${o.q},${o.r}`);
   // a hex the resolver refused my step into (2026-12-25): something I cannot see holds it — route around it for a while
   for (const [k, until] of state.ui.stepRefused || []) { if (until > Date.now()) occ.add(k); else state.ui.stepRefused.delete(k); }
-  return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || !!fortressAt(seed, q, r, broken);
+  // an energy field (a library's, user 2026-12-29) I may not enter: no stat of 20+ — the walk goes around it
+  const me = state.entities.find(p => p.peer_id === myPeerId);
+  const best = me ? Math.max(0, ...['vitality', 'world', 'matter', 'will'].map(k => (Number(me[`stat_${k}`] ?? me.stats?.[k]) || 0) + (statTokenSumOf(me, k) || 0))) : LIBRARY_STAT;
+  const barLib = best < LIBRARY_STAT;
+  return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || !!fortressAt(seed, q, r, broken)
+    || (barLib && fieldsAt(seed, q, r, { gone: broken }).some(f => f.kind === 'library'));
 }
 // Fortress buildings broken by someone (every peer's world_edits_json `bld:q,r` gone) — a Set of ids.
 setDenClock(() => (Number.isInteger(state.turn) ? state.turn : null));
@@ -349,7 +356,7 @@ function brokenBuildings() {
   _brokenKey = key;
   const all = [];
   for (const p of state.entities) { try { all.push(...JSON.parse(p.world_edits_json || '[]')); } catch {} }
-  const back = (k, e) => { const [q, r] = k.split(',').map(Number); return fortressRespawned(state.map?.seed, q, r, e, state.turn); };
+  const back = (k, e) => { const [q, r] = k.split(',').map(Number); return buildingRespawned(state.map?.seed, q, r, e, state.turn); };   // + every other building after 500 (2026-12-29)
   _broken = new Set([...brokenHexes(all, back)].map(k => `bld:${k}`));   // a village building the mason mended stands again (2026-11-25)
   return _broken;
 }
@@ -636,6 +643,16 @@ function resumeJourney() {
     if (adj && a >= 0) { state.queued = [a]; state.target = adj.peer_id; armed = `Attack → ${adj.name} (in its threat area)`; }
     else if (a >= 0) { state.queued = [a]; armed = 'Attack-step (a foe near)'; }
     else if (m >= 0) { state.queued = [m]; armed = 'Move (a foe near, no Attack in hand)'; }
+  }
+  // a building field on the step (user 2026-12-29): a shrine field takes a Move, a keep field an Attack aimed at the hex
+  if (!armed) {
+    const want = fieldCode(state.map.seed, step.q, step.r, 'EM', { gone: brokenBuildings() });
+    if (want !== 'EM') {
+      const i = state.hand.findIndex(c => c && c.code === want && !state.willDiscard.has(c.card_id));
+      const f = fieldsAt(state.map.seed, step.q, step.r, { gone: brokenBuildings() })[0];
+      if (i >= 0) { state.queued = [i]; armed = `${want === 'M' ? 'Move' : 'Attack-step'} (the ${FIELD_NAME[f?.kind] || 'field'} of the ${f?.source || 'building'})`; }
+      else if (!state.ui.fieldWarned || state.ui.fieldWarned !== `${step.q},${step.r}`) { state.ui.fieldWarned = `${step.q},${step.r}`; logUI(`⛔ the ${FIELD_NAME[f?.kind] || 'field'} of the ${f?.source || 'building'} at (${step.q},${step.r}): only ${want === 'M' ? 'a Move' : 'an Attack aimed at the hex'} enters it — none in your hand`, 'phase'); }
+    }
   }
   state.queuedIsAuto = true;
   sendQueue();
@@ -3338,6 +3355,28 @@ function villageCardText(o, broken) {
     const myA = state.entities.find(p => p.peer_id === state.myPeerId)?.alignment_pct, raceA = cat.races[full?.race]?.alignment_pct;
     if (Number.isFinite(myA) && Number.isFinite(raceA)) lines.push(`Alignment: you ${myA}% good (${alignmentWords(myA)}), the ${v.race_name} ${raceA}% — its wanderers turn hostile beyond ${ALIGN_HOSTILE_GAP}% apart. Helping +5%, attacking someone who meant no harm −5%.`);
     lines.push(`Your relationship with ${v.team}: ${rep}% (${standing}).${kin}\nUnder ${rp.hostile}% hostile · ${rp.enter}% opens the gate · ${rp.ally_all}% the whole village joins you.\nQuest +5% · a wanderer walked home +5% · its diplomat led to another village +5% · attacking a villager ${rp.villager_attacked}% (once per villager) · breaking a building ${rp.building_broken}% · walking in below ${rp.enter}% ${rp.trespass}% (each time).`);
+    // the Hearth (user 2026-12-29, item 3): the top pretenders to the throne — heroes ranked by their relationship
+    if (full) {
+      const units = ledgerUnits(state.entities || []), ruler = villageRuler(state.map.seed, full, units);
+      const heroes = new Map((state.entities || []).filter(e => e.character_id && !e.owner_peer_id && !e.npc_id && !e.shadow_of).map(e => [e.peer_id, e]));
+      const top = pretenders(units, (pid) => villageRepOf(full, pid), PRETENDERS_SHOWN, (u) => heroes.has(u.peer_id));
+      if (top.length) lines.push(`👑 Pretenders to the throne of ${full.team} (needs ${rp.ruler ?? '—'}%):\n${top.map((x, i) => `${i + 1}. ${x.peer_id === ruler?.peer_id ? '👑 ' : ''}${heroes.get(x.peer_id)?.name || 'a hero'}${x.peer_id === state.myPeerId ? ' (you)' : ''} — ${x.rep}%`).join('\n')}`);
+      // its realm (2026-12-29, item 9): vassals, the yards loyal to an old ruler, pacts, the empire
+      const realm = realmOf(state.map.seed, units);
+      if (realm.any) {
+        const nm = (pid) => heroes.get(pid)?.name || 'a hero', vn = (id) => villageById(state.map.seed, id)?.team || id;
+        const tgt = (x) => x.kind === 'outpost' ? vn(x.target) : `the yard at (${x.target.slice(4)})`;
+        const vas = realm.vassals.filter(x => x.v === full.id && x.status === 'vassal'), loyal = realm.vassals.filter(x => x.v === full.id && x.status === 'loyal');
+        if (vas.length) lines.push(`🏰 Vassals of ${full.team}: ${vas.map(tgt).join(', ')} — they spare its people and allies; each 200 turns a third march with its raids and one pays the ruler a tribute.`);
+        if (loyal.length) lines.push(`🐺 Loyal to its old ruler: ${loyal.map(x => `${tgt(x)} (${nm(x.lord)})`).join(', ')} — they fall upon ${full.team} when called to duty.`);
+        const pacts = [...(realm.pacts || []), ...(realm.npcPacts || [])].filter(p => p.a === full.id || p.b === full.id);
+        if (pacts.length) lines.push(`📜 Pacts: ${pacts.map(p => p.kind === 'alliance' ? `🤝 alliance with ${vn(p.a === full.id ? p.b : p.a)}` : p.over === full.id ? `👑 ${vn(p.a === full.id ? p.b : p.a)} beneath us` : `🙇 beneath ${vn(p.over)}`).join(' · ')}`);
+        const r0 = realm.rulerOf(full.id), empire = r0 ? realm.rules(r0).filter(id => id !== full.id) : [];
+        if (empire.length) lines.push(`👑 The empire of ${nm(r0)}: ${[full.id, ...empire].map(vn).join(', ')} — allied (${90}%+), no war, no raids on each other.`);
+      }
+      const against = polAgainst(units, [full.id], state.myPeerId, state.turn ?? 0);
+      if (against.length) lines.push(`🗣 Said of you here — counter it in time (refute it to one of its people, or send a Trap Seeker to check):\n${against.map(a => `• ${a.kind === 'promise' ? '🤝 a promise in your name — keep it (a quest or a raid for them)' : a.kind === 'slander' ? '🗡 you were a villain' : '🤥 a lie about you'}${a.text ? ` “${a.text}”` : ''} — by ${heroes.get(a.teller)?.name || 'a hero'}, until turn ${a.until}`).join('\n')}`);
+    }
     const qs = (cat.villages[full?.template]?.quests || []).map(id => cat.quests[id] && { ...cat.quests[id], id }).filter(Boolean);
     const done = questsDone(ledgerUnits(state.entities || []), state.myPeerId);
     if (qs.length) lines.push(`Quests:\n${qs.map(q => done.has(q.id) ? `✓ ${q.name} — done` : `• ${q.name} — ${cat.npcs[q.giver]?.name || 'someone'} asks for ${q.need_text} (${q.rewards.map(rewardText).join(', ')})`).join('\n')}`);
@@ -3425,6 +3464,30 @@ function gmProposalTick() {
   }
 }
 setInterval(() => { try { gmProposalTick(); } catch { /* not in a game yet */ } }, 2000);
+// The options as a grouped table (user 2026-12-29, item 8: "a grouped table of options instead of one long vertical
+// dialog list"): each group a cell with its header, the cells side by side (two or three columns as the card allows);
+// a topic's group is the one the peer named (`group`) or the first whose pattern its id matches. Farewell closes it.
+const TALK_GROUPS = [
+  ['realm', '👑 Realm', /^(r(cmd|raid|dip|trib|conv)(?![a-z])|npact:|p_pact:|y_)/],
+  ['politics', '🎭 Politics', /^(pol$|pol_|pol:|det:)/],
+  ['quests', '📜 Quests & agendas', /^(quest:|agenda|ag[dp]?:|guild|raid_|p_raid)/],
+  ['trade', '⚖ Hire & trade', /^(hire|build:|chg:|charges|stash_|escort:|spy:|mission|seek|amb|wares|fav|p_trade|homeward)/],
+  ['news', '📢 News & legends', /^(inform|inf:|intel:|quiz|qz:|rumours|p_search|news$)/],
+  ['orders', '🫡 Orders', /^(cmd:|tt:|role:)/],
+  ['talk', '💬 Talk', /^/],
+];
+function talkTableHtml(topics, asked) {
+  const btn = (q) => `<button type="button" class="oc-break oc-talk${asked === q.id ? ' armed' : ''}${q.ready ? ' ready' : ''}" data-topic="${escHtml(q.id)}" ${q.disabled ? `disabled title="${escHtml(q.disabled)}"` : ''}>${asked === q.id ? '✓ ' : q.ready ? '📜 ' : ''}${escHtml(q.ask)}</button>`;
+  const by = new Map(TALK_GROUPS.map(([k]) => [k, []]));
+  let bye = null;
+  for (const q of topics) {
+    if (q.id === 'bye') { bye = q; continue; }
+    const g = (q.group && by.has(q.group) ? q.group : null) || TALK_GROUPS.find(([, , re]) => re.test(q.id))[0];
+    by.get(g).push(q);
+  }
+  const cells = TALK_GROUPS.filter(([k]) => by.get(k).length).map(([k, title]) => `<div class="oc-talk-group g-${k}"><div class="oc-talk-head">${title}</div>${by.get(k).map(btn).join('')}</div>`);
+  return `<div class="oc-talk-table">${cells.join('')}</div>${bye ? `<div class="oc-talk-bye">${btn(bye)}</div>` : ''}`;
+}
 function talkCardOf(t) {
   const e = state.entities.find(p => p.peer_id === t.npc);
   if (t.who === 'rival') {   // a rival band's hero (2026-12-06, peer.mjs rivalTopics)
@@ -3642,7 +3705,7 @@ function showObjectCard(obj, clientX, clientY, keepPos = false) {
       statsEl.hidden = false;
       statsEl.innerHTML = `${t.rep != null ? `<span class="oc-pill thresh" title="your relationship with ${escHtml(t.village?.team || '')}: under ${t.village?.hostile}% hostile · ${t.village?.enter}% opens the gate · ${t.village?.ally_all}% the whole village joins you">${t.rep}% · ${escHtml(t.standing || '')}</span>` : ''}
         <span class="oc-pill hp" title="talking range">${Number.isFinite(t.dist) ? `${t.dist} hex${t.dist === 1 ? '' : 'es'} away` : 'out of sight'}</span>
-        <div class="oc-talk-list">${(t.topics || []).map(q => `<button type="button" class="oc-break oc-talk${asked === q.id ? ' armed' : ''}${q.ready ? ' ready' : ''}" data-topic="${escHtml(q.id)}" ${q.disabled ? `disabled title="${escHtml(q.disabled)}"` : ''}>${asked === q.id ? '✓ ' : q.ready ? '📜 ' : '💬 '}${escHtml(q.ask)}</button>`).join('')}</div>`;
+        ${talkTableHtml(t.topics || [], asked)}`;
       for (const b of statsEl.querySelectorAll('.oc-talk')) b.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const topic = b.dataset.topic;
