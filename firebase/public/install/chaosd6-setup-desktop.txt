@@ -40,6 +40,7 @@ TTY=/dev/stdin; [ -t 0 ] || { [ -r /dev/tty ] && TTY=/dev/tty; }
 
 SEED="z6MknLjCKCXpzUoAEJArdxnjz2EbFoR3usfMornTh1FHK2zT@92-5-138-121.sslip.io:8776"
 CODE_RID="rad:zqZmP6itceBMqYwi1K1n8phQqCaj"
+CODE_DELEGATE="z6Mkrh3gkVD8E4cJgibm1NDmStUCJuVASwmtq9C1Juvag6yy"   # galt — fallback when rad inspect cannot list the delegates
 # name rid scope
 OTHER_REPOS="Dimensions:rad:z2xbfJfwT3kukR73m8LXmmuvchEwr:all Effects:rad:z9X3fYPnz8QZnBmfnCaoY73zeKRZ:all Skills:rad:z2L7U9KeYdiynSmeg9gNoE84BP3i5:all Classes:rad:zBCekM1pp1DM1WcVZFFXWH3FGXsi:all Profiles:rad:z4Y11mZyhHRbkHMGN98w5gPwTWTFH:followed"
 NODE_MAJOR=22
@@ -115,6 +116,7 @@ MY_NID="$(rad self --did | sed 's/^did:key://')"
 echo "your NID: $MY_NID"
 # `rad node status` exits 0 for a stopped node too: --only nid answers only while it runs (exit 2 when stopped)
 node_up() { rad node status --only nid >/dev/null 2>&1; }
+seed_up() { rad node status 2>/dev/null | grep -q "$SEED_NID.*✓"; }
 
 # ------------------------------------------------------------------ 5. node config
 say "node config: seed $SEED_NID@$SEED_ADDR"
@@ -150,49 +152,95 @@ if [ "$START" = 1 ]; then
   node_up || { echo "!! the Radicle node did not start: rad node start, then run this again (rad node logs shows why)" >&2; exit 1; }
   guard_loop
   rad node connect "$SEED_NID@$SEED_ADDR" --timeout 20s 2>&1 | tail -1 || echo "   (could not reach the seed yet — check your network; continuing)"
-  # the syncs below wait for the seed's session: without it rad reaches for routing-table seeds (all blocked)
-  for _ in $(seq 1 20); do rad node status 2>/dev/null | grep -q "$SEED_NID.*✓" && break; sleep 1; done
+  # the syncs below wait for the seed's session: without it rad reaches for routing-table seeds (all blocked);
+  # a fresh node can take over 40 s (BLACKPINK 2026-12-30: every fetch "could not reach 1 seed", connected later)
+  seed_up || { for i in $(seq 1 60); do seed_up && break; [ $((i % 20)) = 0 ] && rad node connect "$SEED_NID@$SEED_ADDR" --timeout 15s >/dev/null 2>&1; sleep 1; done; }
+  seed_up && echo "   seed connected" || echo "   (no seed session after ~80 s — the fetches below retry)"
 fi
+# rad sync --fetch from the seed only, up to 3 tries (reconnects in between); prints the last result line
+seed_fetch() {
+  local out try
+  for try in 1 2 3; do
+    out="$(rad sync --fetch "$1" --seed "$SEED_NID" --replicas 1 --timeout 120sec 2>&1 | grep -E 'Fetched from|Target met|Target not met|Error: no seeds|Error:' | tail -1)"
+    case "$out" in *"could not reach"*|*"Target not met"*|*"Error"*|"") ;; *) echo "$out"; return 0 ;; esac
+    [ "$try" = 3 ] || { rad node connect "$SEED_NID@$SEED_ADDR" --timeout 15s >/dev/null 2>&1; for _ in $(seq 1 15); do seed_up && break; sleep 1; done; }
+  done
+  echo "${out:-fetch failed} (after 3 tries — re-run later)"; return 1
+}
 
 # ------------------------------------------------------------------ 6. repos
 say "repos (fetched from the seed only)"
 if [ -d "$DIR/.git" ]; then
   echo "checkout $DIR exists — fetching"
   rad seed "$CODE_RID" --scope all --no-fetch >/dev/null 2>&1 || true
-  rad sync --fetch "$CODE_RID" --seed "$SEED_NID" --replicas 1 --timeout 120sec 2>&1 | grep -E 'Fetched from|Target met|Target not met|Error: no seeds' | tail -1 || true
+  seed_fetch "$CODE_RID" | sed 's/^/   /' || true
   git -C "$DIR" fetch --all -q 2>/dev/null || true
 else
   mkdir -p "$(dirname "$DIR")"
   rad clone "$CODE_RID" "$DIR" --scope all --seed "$SEED_NID" --timeout 10min
 fi
+# local changes must not freeze a desktop on an old game (BLACKPINK sat on 2026-11-02 for weeks): files the game
+# rewrites while it runs (logs, pids, npm's lock) are put back; anything else is stashed (git stash list / pop)
+DIRTY="$(git -C "$DIR" diff --name-only HEAD 2>/dev/null || true)"
+if [ -n "$DIRTY" ]; then
+  RUNTIME="$(printf '%s\n' "$DIRTY" | grep -E '(\.log|\.pid|(^|/)package-lock\.json)$' || true)"
+  if [ -n "$RUNTIME" ]; then
+    printf '%s\n' "$RUNTIME" | (cd "$DIR" && xargs -d '\n' git checkout -q --) \
+      && echo "   put back $(printf '%s\n' "$RUNTIME" | wc -l) runtime file(s) (logs / pids / lock) so the update can pull"
+  fi
+  if ! git -C "$DIR" diff --quiet HEAD; then
+    git -C "$DIR" stash push -q -m "chaosd6 update $(date +%F)" \
+      && echo "   !! your own edits are stashed (git -C $DIR stash list; stash pop to get them back): $(git -C "$DIR" diff --name-only 'stash@{0}^' 'stash@{0}' | head -5 | paste -sd' ')"
+  fi
+fi
+# the rad remote carries only the canonical refs (= master, the default branch, 2026-11-02): the game's branch lives in
+# the delegate's namespace — fetch it from there into rad/<branch> (BLACKPINK 2026-12-30 sat on master's commit)
+if [ -n "$BRANCH" ]; then
+  RID_ID="${CODE_RID#rad:}"
+  for dlg in $(rad inspect "$CODE_RID" --delegates 2>/dev/null | grep -o 'z6Mk[1-9A-HJ-NP-Za-km-z]*') $CODE_DELEGATE; do
+    git -C "$DIR" fetch -q "rad://$RID_ID/$dlg" "+refs/heads/$BRANCH:refs/remotes/rad/$BRANCH" 2>/dev/null && break
+  done
+fi
 # switch first, then pull — a re-run on a checkout left on master moves to the branch and updates it
 if [ -n "$BRANCH" ] && [ "$(git -C "$DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BRANCH" ]; then
   if git -C "$DIR" rev-parse -q --verify "refs/remotes/rad/$BRANCH" >/dev/null || git -C "$DIR" rev-parse -q --verify "refs/heads/$BRANCH" >/dev/null; then
-    git -C "$DIR" checkout -q "$BRANCH" && echo "on branch $BRANCH" || echo "   !! could not switch to $BRANCH (local changes?) — staying on $(git -C "$DIR" rev-parse --abbrev-ref HEAD)"
+    git -C "$DIR" checkout -q "$BRANCH" && echo "on branch $BRANCH" || echo "   !! could not switch to $BRANCH (untracked files in the way?) — staying on $(git -C "$DIR" rev-parse --abbrev-ref HEAD)"
   else echo "   !! the seed has no branch $BRANCH — staying on $(git -C "$DIR" rev-parse --abbrev-ref HEAD)"; fi
 fi
-git -C "$DIR" diff --quiet && git -C "$DIR" pull --ff-only -q 2>/dev/null || echo "   (local changes or no upstream — not pulling)"
-echo "   game: $(git -C "$DIR" rev-parse --abbrev-ref HEAD) @ $(git -C "$DIR" log -1 --format='%h %cd' --date=short)"
+# fast-forward to the seed's copy of the branch (works without an upstream set, as on old checkouts)
+CUR="$(git -C "$DIR" rev-parse --abbrev-ref HEAD)"
+if git -C "$DIR" rev-parse -q --verify "refs/remotes/rad/$CUR" >/dev/null; then
+  if ! git -C "$DIR" merge --ff-only -q "rad/$CUR" 2>/dev/null; then
+    # no fast-forward: when HEAD is a published commit (e.g. an old setup left the branch on master's commit, which
+    # is not in its history) nothing of the player's is lost — edits were stashed above — so take the seed's branch
+    if [ -n "$(git -C "$DIR" branch -r --contains HEAD 2>/dev/null)" ]; then
+      git -C "$DIR" reset -q --hard "rad/$CUR" && echo "   $CUR had no commits of its own — now the seed's rad/$CUR"
+    else echo "   !! $CUR has local commits, not updating it (git -C $DIR log rad/$CUR..$CUR)"; fi
+  fi
+else git -C "$DIR" pull --ff-only -q 2>/dev/null || echo "   (no upstream for $CUR — not pulling)"; fi
+echo "   game: $CUR @ $(git -C "$DIR" log -1 --format='%h %cd' --date=short)"
 for spec in $OTHER_REPOS; do
   name="${spec%%:*}"; rest="${spec#*:}"; scope="${rest##*:}"; rid="${rest%:*}"
   rad seed "$rid" --scope "$scope" --no-fetch >/dev/null 2>&1 || true
   printf '   %-11s %s  ' "$name" "$rid"
-  rad sync --fetch "$rid" --seed "$SEED_NID" --replicas 1 --timeout 120sec 2>&1 | grep -E 'Fetched from|Target met|Target not met|Error: no seeds' | tail -1 || echo "fetch failed (re-run later)"
+  seed_fetch "$rid" || true
 done
 
 # ------------------------------------------------------------------ 7. npm
 say "npm install (game/)"
 # every package from the public registry (2026-12-21: a developer's company mirror in the lock file made the install
-# hang; npm's --replace-registry-host keeps the mirror's path → 404): tools/npm-public-lock.mjs rewrites such addresses
-# for this install, the checkout's lock is put back afterwards (so the next run still pulls); a stalled fetch fails
-# after 60 s instead of waiting
+# hang; npm's --replace-registry-host keeps the mirror's path → 404). Since 2026-12-30 no lock is committed (npm writes
+# a local, ignored one); a lock left over from an old checkout is still rewritten by tools/npm-public-lock.mjs, and put
+# back only while it is tracked (so the next run still pulls); a stalled fetch fails after 60 s instead of waiting
 LOCK_REWRITTEN=0
-if [ -f "$DIR/tools/npm-public-lock.mjs" ] && ! node "$DIR/tools/npm-public-lock.mjs" "$DIR/game/package-lock.json" --check >/dev/null; then
+if [ -f "$DIR/tools/npm-public-lock.mjs" ] && [ -f "$DIR/game/package-lock.json" ] && ! node "$DIR/tools/npm-public-lock.mjs" "$DIR/game/package-lock.json" --check >/dev/null; then
   node "$DIR/tools/npm-public-lock.mjs" "$DIR/game/package-lock.json" && LOCK_REWRITTEN=1
 fi
 (cd "$DIR/game" && npm install --userconfig /dev/null --registry https://registry.npmjs.org/ \
   --fetch-timeout=60000 --fetch-retries=2 --no-audit --no-fund); NPM_RC=$?
-[ "$LOCK_REWRITTEN" = 1 ] && git -C "$DIR" checkout -q -- game/package-lock.json
+if [ "$LOCK_REWRITTEN" = 1 ] && git -C "$DIR" ls-files --error-unmatch game/package-lock.json >/dev/null 2>&1; then
+  git -C "$DIR" checkout -q -- game/package-lock.json
+fi
 [ "$NPM_RC" = 0 ] || { echo "npm install failed — re-run this script (it resumes)"; exit 1; }
 node --check "$DIR/game/peer.mjs" && echo "peer.mjs parses"
 

@@ -33,8 +33,10 @@ command -v node >/dev/null || { export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.
 # ---- 1. update
 if [ "$UPDATE" = 1 ]; then
   say "1/3 update"
-  if [ -f "$DIR/tools/desktop/wsl-install.sh" ]; then
-    bash "$DIR/tools/desktop/wsl-install.sh" --dir "$DIR" --no-start || echo "!! the update failed (above) — syncing with what is installed"
+  # run from a checkout: its wsl-install.sh; piped from curl: the published one (an old --dir copy cannot update itself)
+  HERE=""; [ -f "${BASH_SOURCE[0]:-}" ] && HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"   # empty when piped from curl
+  if [ -n "$HERE" ] && [ -f "$HERE/wsl-install.sh" ]; then
+    bash "$HERE/wsl-install.sh" --dir "$DIR" --no-start || echo "!! the update failed (above) — syncing with what is installed"
   else
     curl -fsSL "$BASE/chaosd6-wsl-install.txt" | bash -s -- --dir "$DIR" --no-start || echo "!! the install failed (above)"
   fi
@@ -47,12 +49,27 @@ echo "game: $(git -C "$DIR" rev-parse --abbrev-ref HEAD 2>/dev/null) @ $(git -C 
 say "2/3 the game"
 find_ui() { for p in 7357 7358 7359 7360; do curl -fsS -m 3 "http://127.0.0.1:$p/api/profile/sync" 2>/dev/null | grep -q '"state"' && { echo "$p"; return 0; }; done; return 1; }
 PORT="$(find_ui)"
+# a game that answers without the profile API is an old one (it would hold :7357, the new one lands on :7359 and is
+# just as old if the update failed) — say so instead of starting another
+if [ -z "$PORT" ]; then
+  for p in 7357 7358 7359 7360; do
+    curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$p/" 2>/dev/null || continue
+    echo "!! an old game runs on :$p (no profile Sync there). Stop it, then run this again:"
+    echo "   pkill -f start-all.mjs; pkill -f ui-server.mjs"
+    exit 1
+  done
+fi
 if [ -z "$PORT" ]; then
   if command -v chaosd6-play >/dev/null; then setsid chaosd6-play > /tmp/chaosd6-sync-now.log 2>&1 < /dev/null &
   else setsid bash -c 'cd "$1/game" && exec node start-all.mjs' _ "$DIR" > /tmp/chaosd6-sync-now.log 2>&1 < /dev/null &
   fi
   for _ in $(seq 1 40); do sleep 1; PORT="$(find_ui)" && break; done
-  [ -n "$PORT" ] || { echo "!! the game did not start — /tmp/chaosd6-sync-now.log:"; tail -20 /tmp/chaosd6-sync-now.log; exit 1; }
+  if [ -z "$PORT" ]; then
+    if grep -q '^\[ui-server\] http' /tmp/chaosd6-sync-now.log 2>/dev/null && [ ! -f "$DIR/game/tools/defs-build.mjs" ]; then
+      echo "!! the game started but is too old for Sync ($(git -C "$DIR" log -1 --format='%h %cd' --date=short)) — the update above did not reach it"
+    else echo "!! the game did not start — /tmp/chaosd6-sync-now.log:"; fi
+    tail -20 /tmp/chaosd6-sync-now.log; exit 1
+  fi
   echo "started the game (keeps running): http://127.0.0.1:$PORT"
 else
   echo "the game already runs: http://127.0.0.1:$PORT"

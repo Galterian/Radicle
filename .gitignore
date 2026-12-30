@@ -31,6 +31,8 @@ infra/oci/new-vm/terraform.tfvars
 
 # Game runtime / downloaded content
 game/node_modules/
+# not committed (2026-12-30): a developer's lock pinned company-mirror (Artifactory) tarballs; npm writes a local one
+package-lock.json
 game/gun-data/
 game/radata/
 game/sessions/

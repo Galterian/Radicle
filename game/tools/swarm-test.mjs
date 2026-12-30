@@ -24,7 +24,7 @@ import { ELEM_STAT } from '../monster-deck.mjs';
 import { legalPick, safePick } from '../charges.mjs';   // 2026-11-30: card picks around the Smith charge bans (the peer's hand msg `banned`)
 import { seedMathRandom } from '../seeded-random.mjs';
 import { raidHead } from '../village-raid.mjs';   // the realm walk (2026-12-29): a village's leader = its raid head
-import { villageById, villagesNear, setVillageCatalog, gameModelsCatalogTries, testCatalogOverrides } from '../js/villages.js';
+import { villageById, villagesNear, isVillageWallAt, setVillageCatalog, gameModelsCatalogTries, testCatalogOverrides } from '../js/villages.js';
 if (process.env.SWARM_REALM_WALK === '1') {   // the peers' catalog + their test overrides, or raidHead knows no village
   const hit = gameModelsCatalogTries([path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'gamemodels', 'catalog.json')]).find(f => fs.existsSync(f));
   if (hit) setVillageCatalog(testCatalogOverrides(JSON.parse(fs.readFileSync(hit, 'utf8')), process.env));
@@ -92,6 +92,31 @@ const wallsNear = (seed, c, R) => hexesWithin(c, R).filter(h => isWallsBuilding(
 const buildingsNear = (seed, c, R, withFortress = false) => hexesWithin(c, R).filter(h => { const b = buildingKind(seed, h.q, h.r); return b === 'b' || (withFortress && b === 'f'); })
   .map(h => ({ ...h, d: hexDistance(c, h) })).sort((x, y) => x.d - y.d || x.q - y.q || x.r - y.r);
 const walkableAt = (seed, q, r) => { try { return biomeFor(seed).isWalkable(q, r) && !isLabyrinthWallAt(seed, q, r) && buildingKind(seed, q, r) !== 'f'; } catch { return false; } };
+// The hex `ahead` steps along a breadth-first path from `from` toward `to` (walkable, no village wall; at most `maxNodes`
+// visited — the visited hex nearest `to` is the goal when `to` is farther), or null (2026-12-30: labyrinths, walls).
+const PATH_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+const pathStep = (seed, from, to, ahead = 3, maxNodes = 2500) => {
+  const key = (t) => `${t.q},${t.r}`, prev = new Map([[key(from), null]]), queue = [from];
+  let best = from, bestD = hexDistance(from, to), head = 0;
+  while (head < queue.length && prev.size < maxNodes) {
+    const cur = queue[head++];
+    for (const [dq, dr] of PATH_DIRS) {
+      const n = { q: cur.q + dq, r: cur.r + dr }, k = key(n);
+      if (prev.has(k)) continue;
+      const atGoal = n.q === to.q && n.r === to.r;
+      if (!atGoal && (!walkableAt(seed, n.q, n.r) || (() => { try { return isVillageWallAt(seed, n.q, n.r); } catch { return false; } })())) continue;
+      prev.set(k, cur);
+      const d = hexDistance(n, to);
+      if (d < bestD) { best = n; bestD = d; }
+      if (atGoal) { head = queue.length; break; }
+      queue.push(n);
+    }
+  }
+  if (best === from) return null;
+  const path = [best];
+  while (prev.get(key(path[0])) && key(prev.get(key(path[0]))) !== key(from)) path.unshift(prev.get(key(path[0])));
+  return path[Math.min(ahead, path.length) - 1];
+};
 // Generic bot planner (class isolation phase 5, user ruling 2026-11-20 #2 — no per-class bot block): what a class
 // wants is inferred from its definition: flags.needs, the data knobs (near, place_range, range, lure_range,
 // disable_range), its hooks (step / dungeon_step = trap-aware, contact / combat_in = wants contact) and the ability
@@ -256,7 +281,7 @@ function startAgent(peerId, port, attempt = 0) {
   // Fortress stat buy (2026-11-14): standing within reach of a fortress (hand msg `fortresses`) → emit its stat
   // (the peer stages the Posture). BOT_FORTRESS=1: always, and walk to the nearest fortress when no enemy is close.
   const botFortressBuy = (me, near, dist) => {
-    const fz = (a.fortresses || [])[0];
+    const fz = (a.fortresses || []).filter(f => process.env.BOT_FORTRESS_DEN !== '1' || f.den)[0];   // BOT_FORTRESS_DEN=1: lairs only (not a village's own wall)
     if (!fz) return false;
     const keen = process.env.BOT_FORTRESS === '1';
     if (fz.near && (!near || dist(near) > 1) && Math.random() < (keen ? 0.95 : 0.4)) {
@@ -270,9 +295,10 @@ function startAgent(peerId, port, attempt = 0) {
         .sort((x, y) => hexDistance({ q: me.tile_q, r: me.tile_r }, x) - hexDistance({ q: me.tile_q, r: me.tile_r }, y))[0];
       // a keep / den raises a 4-hex field where only an Attack moves (item 13, 2026-12-29): step in with a tile Attack
       const atk = a.hand.findIndex(c => isAction(c) && c.code === 'A');
+      const via = fz.dist <= 5 ? step : (a.map?.seed && pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, step, 3)) || step;
       if (fz.dist <= 5 && atk >= 0) { queue(atk, skillsFor('A')); a.fieldAttacks = (a.fieldAttacks || 0) + 1; }
       else queue('EMPTY', skillsFor('M', 'P'));
-      send({ kind: 'target', target: step }); send({ kind: 'lock' });
+      send({ kind: 'target', target: via }); send({ kind: 'lock' });
       a.moves++;
       return true;
     }
@@ -337,7 +363,8 @@ function startAgent(peerId, port, attempt = 0) {
         a.rushStuck = 0; a.rushBest = Infinity;
       }
       if (a.rushDetour && a.rounds > a.rushDetour.until) a.rushDetour = null;
-      const to = a.rushDetour || { q: a.realmAt.tile_q, r: a.realmAt.tile_r };
+      const goal = { q: a.realmAt.tile_q, r: a.realmAt.tile_r };
+      const to = a.rushDetour || pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, goal, a.rushStuck ? 1 : 3) || goal;
       queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: { q: to.q, r: to.r } }); send({ kind: 'lock' });
       a.moves++; a.realmRush = (a.realmRush || 0) + 1; return;
     }

@@ -36,7 +36,7 @@ This checkout is a git **worktree**; do not `cd` into the main checkout; never b
 
 ## npm in `game/`
 
-`~/.npmrc` has a stale Artifactory `_auth` + `always-auth` and the lockfile pins some tarballs to `artifactory.dowjones.io` → plain `npm install` = E401.
+`~/.npmrc` has a stale Artifactory `_auth` + `always-auth` and old lockfiles pinned tarballs to `artifactory.dowjones.io` (no lock is committed since 2026-12-30; `package-lock.json` is ignored) → plain `npm install` = E401.
 ```bash
 npm install <pkg> --userconfig /dev/null --registry https://registry.npmjs.org/ --package-lock=false --no-audit --no-fund
 ```

@@ -66,13 +66,16 @@ TTY=/dev/stdin; [ -t 0 ] || { [ -r /dev/tty ] && TTY=/dev/tty; }
 
 # ---- 1. the desktop node (setup-desktop.sh)
 say "1/4 the desktop node (tools/setup-desktop.sh) in $DIR"
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
-if [ -f "$DIR/tools/setup-desktop.sh" ]; then SETUP="$DIR/tools/setup-desktop.sh"
-elif [ -n "$HERE" ] && [ -f "$HERE/../setup-desktop.sh" ]; then SETUP="$HERE/../setup-desktop.sh"
+HERE=""; [ -f "${BASH_SOURCE[0]:-}" ] && HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"   # empty when piped from curl
+# run from a checkout: that checkout's copy; piped from curl: the published one — --dir's copy can be from an old
+# game that cannot update itself (BLACKPINK 2026-12-30), it is only the fallback when the download fails
+if [ -n "$HERE" ] && [ -f "$HERE/../setup-desktop.sh" ]; then SETUP="$HERE/../setup-desktop.sh"
 else
   command -v curl >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq curl ca-certificates; }
   SETUP="$(mktemp --suffix=-setup-desktop.sh)"
-  curl -fsSL "$BASE/chaosd6-setup-desktop.txt" -o "$SETUP"
+  curl -fsSL "$BASE/chaosd6-setup-desktop.txt" -o "$SETUP" \
+    || { [ -f "$DIR/tools/setup-desktop.sh" ] && SETUP="$DIR/tools/setup-desktop.sh" && echo "(download failed — using $SETUP)"; } \
+    || { echo "!! could not download $BASE/chaosd6-setup-desktop.txt" >&2; exit 1; }
 fi
 LLM_FLAG=(); [ "$LLM" = 1 ] && LLM_FLAG=(--with-llm)
 bash "$SETUP" --dir "$DIR" --seed "$SEED" "${LLM_FLAG[@]}" "${SD[@]}" < "$TTY"
