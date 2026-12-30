@@ -9,8 +9,10 @@
 // and a village's own buildings raise none (user: "4 hexes, not in villages"). Every unit is bound (villagers, monsters,
 // summons too). A broken fortress / den raises no field until it stands again (`stands` below). Pure in the seed + the
 // catalogs; the resolver (peer.mjs stepsAlong) and the browser (main.js, journeys + map tint) ask the same function.
-import { buildingBonusAt, fortressAt } from './building-bonus.js';
-import { featureAt } from './features.js';
+// Map buildings only (2026-12-30, swarm-0034: a hired builder's Watchtower came in through the per-process overlay of
+// made buildings — peers that heard of it at different times split on an Empty Move: 85 divergences).
+import { buildingBonus } from './building-bonus.js';
+import { mapFeatureAt } from './features.js';
 import { villageAround } from './villages.js';
 import { villageRoadAt } from './wall-rules.js';
 import { denAt } from './dens.js';
@@ -27,14 +29,11 @@ function centreAt(seed, q, r) {
   const k = key(seed, q, r);
   if (_centre.has(k)) return _centre.get(k);
   let c = null;
-  const f = featureAt(seed, q, r);
-  if (!f?.part && !inVillage(seed, q, r)) {
-    const b = buildingBonusAt(seed, q, r);
-    if (b?.kind === 'building') {
-      const den = denAt(seed, q, r);
-      const kind = den || b.bonus.power?.kind === 'fortress' ? 'fortress' : b.bonus.dungeon || b.bonus.power?.kind === 'learn' ? 'library' : b.bonus.power?.kind === 'skill' ? 'shrine' : null;
-      if (kind) c = { kind, id: den ? den.id : kind === 'fortress' ? `bld:${q},${r}` : `${kind}:${q},${r}`, q, r, source: b.source || kind, ...(den ? { den: 1 } : {}) };
-    }
+  const f = mapFeatureAt(seed, q, r);
+  if (f && !f.part && f.kind !== 'wall' && f.kind !== 'bridge' && !inVillage(seed, q, r)) {
+    const bonus = buildingBonus(seed, q, r, f), den = denAt(seed, q, r);
+    const kind = den || bonus?.power?.kind === 'fortress' ? 'fortress' : bonus?.dungeon || bonus?.power?.kind === 'learn' ? 'library' : bonus?.power?.kind === 'skill' ? 'shrine' : null;
+    if (kind) c = { kind, id: den ? den.id : kind === 'fortress' ? `bld:${q},${r}` : `${kind}:${q},${r}`, q, r, source: f.label || f.id || kind, ...(den ? { den: 1 } : {}) };
   }
   if (_centre.size > 80000) _centre.clear();
   _centre.set(k, c);
@@ -60,7 +59,7 @@ export function fieldsAt(seed, q, r, { gone = null, stands = null } = {}) {
     _fields.set(k, list);
   }
   if (!list.length) return list;
-  return list.filter(c => c.kind !== 'fortress' || (stands ? stands(c) : c.den || !!fortressAt(seed, c.q, c.r, gone)));
+  return list.filter(c => c.kind !== 'fortress' || (stands ? stands(c) : c.den || !gone?.has?.(c.id)));   // a map fortress stands unless broken (its `bld:q,r` in gone)
 }
 
 // May a unit step onto (q, r) with action `code` ('A' tile Attack | 'M' | 'EM')? `stats` = its four stats now

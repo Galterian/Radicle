@@ -141,7 +141,7 @@ function ruleFor(rules, text, fallback) {
 }
 
 // The full bonus of the catalogue building on (q, r) — deterministic from seed + hex + text.
-function buildingBonus(seed, q, r, f) {
+export function buildingBonus(seed, q, r, f) {
   // A building created during play (features.js overlay, 2026-11-14): a fixed bonus (Priest's Shrine), or an
   // exact copy of the one it was copied from (Animator) — rolled on the source hex.
   if (f.placed && f.bonus) return JSON.parse(JSON.stringify(f.bonus));

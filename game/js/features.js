@@ -374,6 +374,11 @@ export function featureAt(seedHex, q, r, biomeAt = null) {
   const made = _placed.get(`${q},${r}`);
   if (made) return made;
   if (_vacant.has(`${q},${r}`)) return null;
+  return mapFeatureAt(seedHex, q, r, biomeAt);
+}
+// The map's own feature (seed + catalogs), without the overlay of buildings made / vacated in the game — the same on
+// every peer at any moment (building-fields.js: a field must not depend on when a peer heard of a built tower).
+export function mapFeatureAt(seedHex, q, r, biomeAt = null) {
   // Named villages (chaosD6-GameModels, 2026-11-24): their buildings, and nothing else inside the cleared disc.
   const vf = villageFeatureAt(seedHex, q, r);
   if (vf) return vf.clear ? null : vf;

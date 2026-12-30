@@ -91,7 +91,7 @@ import { setBigFeatureCatalog } from './js/bigfeature.js';
 import { setVillageCatalog, villageTemplate, villagesNear, villageById, villageRep, questsDone, isVillageWallAt, compass, villageAround, testCatalogOverrides, gameModelsCatalogTries, brokenHexes, diplomacyLedger, villageRelation, villageRelations, atWar, isOutpostTemplate, pairKey, villageHexAt, WAR_BELOW, DIPLOMACY_STEP, heroAlignment, raceAlignment, alignmentWords, ALIGN_STEP, ALIGN_HOSTILE_GAP, npcHasRole, npcRolesOf, startRelation, START_RELATION_TOP, relationGap, villageResidents, villageRuler, rulerTitle, towerHp, towerTarget, TOWER_RANGE, TOWER_HP } from './js/villages.js';
 import { fieldBars, fieldCode, fieldsAt, FIELD_NAME } from './js/building-fields.js';
 import { POL_WINDOW, POL_MIN_REL, PRETENDERS_SHOWN, polWords, polAgainst, pretenders } from './js/politics.js';
-import { VASSAL_RANGE, VASSAL_PERIOD, VASSAL_DUTY_TURNS, EMPIRE_MIN, joiningVassals, tributeVassal, dutyCalled } from './js/vassals.js';   // item 9 (2026-12-29)
+import { VASSAL_RANGE, VASSAL_PERIOD, VASSAL_DUTY_TURNS, EMPIRE_MIN, joiningVassals, tributeVassal, dutyCalled, convertPenalty } from './js/vassals.js';   // item 9 (2026-12-29)
 import { realmOf, isOutpostTemplate as isOutpostT } from './js/villages.js';   // the political game (user 2026-12-29)   // building fields (user 2026-12-29, items 11–13)
 import { denAt, denLabel, denGuardians, denState, denCardText, densNear, DEN_SCAN_BUDGET_MS, denFortress, setDenClock, setDenRespawnTurns, DEN_RESPAWN_TURNS, setDenGuardRespawnTurns } from './js/dens.js';   // dens / lairs / hives (R5, 2026-11-29)
 import { raidCfg, raidsOf, openRaid, raidOfUnit, raidSlotFree, villageFull, pickRaidTarget, raidParty, allyVillage, raidPhase, nextRaidNo, raidHead, raidJoinLine } from './village-raid.mjs';   // the GateKeeper's raids (R6 / R7)
@@ -6772,7 +6772,7 @@ async function doResolution() {
   // Building fields (js/building-fields.js, user 2026-12-29): a step onto a field hex the walker's action may not enter
   // ends the walk before it — on the first step the move is refused (fieldRefused → the veto below, with the reason).
   const fieldRefused = new Map();   // actor → { why, kind, q, r }
-  const fieldStands = (c) => c.den ? (() => { const d = denAt(MAP_SEED, c.q, c.r); return !!d && !denState(MAP_SEED, d, worldEditsNow.values(), hg.turn).broken; })() : !!fortressAt(MAP_SEED, c.q, c.r, worldEditsNow);
+  const fieldStands = (c) => c.den ? (() => { const d = denAt(MAP_SEED, c.q, c.r); return !!d && !denState(MAP_SEED, d, worldEditsNow.values(), hg.turn).broken; })() : !worldEditsNow.has(c.id);   // a map fortress (never the made-buildings overlay — 2026-12-30)
   const fourStats = (id) => ({ vitality: statOf(id, 'vitality'), world: statOf(id, 'world'), matter: statOf(id, 'matter'), will: statOf(id, 'will') });
   const fieldBarFor = (actorId, mv, h) => BUILDING_FIELDS && mv ? fieldBars(MAP_SEED, h.q, h.r, mv, fourStats(actorId), { stands: fieldStands }) : null;
   const stepsAlong = (actorId, from, to, n, mv = null) => {
@@ -12426,8 +12426,9 @@ const TEST_RULER = (DIM_PRIVATE || /^Swarm-/.test(ENV.DIM_NAME || '')) && ENV.TE
 // A converting stat buy (item 9): while I rule a village within VASSAL_RANGE, my stat buy on a lair / den / hive or an
 // outpost's building makes it that village's vassal instead of breaking it (my villagers' "convert" order turns it off).
 let convertOn = true;
-function convertLordFor(q, r) {
+function convertLordFor(q, r, outpost = false) {
   if (!convertOn || !GAMEMODELS || entity.kind !== 'character' || IS_COMPANION || SHADOW_OF) return null;
+  if (outpost) return realmNow().rules(PEER_ID_STRING).map(id => villageById(MAP_SEED, id)).filter(v => iRule(v)).sort((a, b) => _hd(a, { q, r }) - _hd(b, { q, r }) || (a.id < b.id ? -1 : 1))[0] || null;   // any range (2026-12-30)
   return villagesNear(MAP_SEED, q, r, VASSAL_RANGE).filter(v => iRule(v)).sort((a, b) => _hd(a, { q, r }) - _hd(b, { q, r }) || (a.id < b.id ? -1 : 1))[0] || null;
 }
 function writeVassal(target, kind, lordV, why) {
@@ -12440,7 +12441,8 @@ function writeVassal(target, kind, lordV, why) {
 const rulerSeen = new Map();
 function rulerClaimTick(me) {
   if (TEST_RULER && IS_HUMAN && !IS_COMPANION && !(entity.worldEdits || []).some(e => typeof e.id === 'string' && e.id.startsWith('vrule:'))) {
-    const near = villagesNear(MAP_SEED, me.q, me.r, 150).slice(0, 3), v = near.length ? near[hash32(`${PEER_LABEL}:ruler`) % near.length] : null;
+    const far = ENV.TEST_RULER_FAR === '1';   // not the village I stand in: that one stays unruled (its leader signs pacts)
+    const near = villagesNear(MAP_SEED, me.q, me.r, 150).filter(x => !far || _hd(x, me) > 20).slice(0, far ? 1 : 3), v = near.length ? near[hash32(`${PEER_LABEL}:ruler`) % near.length] : null;
     if (v) { entity.worldEdits.push({ id: `vrule:${v.id}`, v: v.id, race: MY_RACE, turn: hg.turn, at: hg.action, test: 1 }); rulerCache.at = -1; _autosave?.markDirty?.(); console.log(`[${PEER_LABEL}] ruler: test claim on ${v.team} (TEST_RULER)`); }
   }
   for (const v of villagesNear(MAP_SEED, me.q, me.r, 150)) {
@@ -12518,7 +12520,7 @@ function rulerRaidTarget(v, edits) {
 function rulerTopics(c) {
   if (!c.v || c.follower || !iRule(c.v)) return [];
   const t = [], now = heroEditOf(PEER_ID_STRING, `vcmd:${c.v.id}`)?.cmd || 'free';
-  t.push({ id: 'rconv', ask: `👑 My stat buys on lairs and outposts within ${VASSAL_RANGE} hexes: ${convertOn ? 'CONVERT them into vassals (now) — switch to destroying' : 'DESTROY them (now) — switch to converting'}.`, ready: convertOn });
+  t.push({ id: 'rconv', ask: `👑 My stat buys on lairs within ${VASSAL_RANGE} hexes and on outposts: ${convertOn ? 'CONVERT them into vassals (now) — switch to destroying' : 'DESTROY them (now) — switch to converting'}.`, ready: convertOn });
   for (const k of RULER_CMDS) t.push({ id: `rcmd:${k}`, ask: `${RULER_CMD_ASK[k]}${now === k ? ' (now)' : ''}`, ready: now === k });
   if (isRaidHeadUnit(c) && villageTemplate(c.v)?.raid) {
     const cfg = raidCfg(c.v, RAID_OVER), cur = rulerRaidTarget(c.v, ledgerEdits(villageLedger()));
@@ -15838,17 +15840,18 @@ function npcPactJudge(c, kind, A) {
 const CONV_AGREE = 70, CONV_PRICE = 60, CONV_WARN = 40;
 function convTarget(c) {
   if (!c.v || c.follower || c.mine || !IS_HUMAN || IS_COMPANION || SHADOW_OF || !isOutpostT(villageTemplate(c.v))) return null;
-  const A = convertLordFor(c.v.q, c.v.r);
+  const A = convertLordFor(c.v.q, c.v.r, true);
   if (!A || A.id === c.v.id || realmNow().vassals.some(x => x.target === c.v.id && x.v === A.id && x.status === 'vassal')) return null;
   const res = villageResidents(MAP_SEED, c.v), alive = res.filter(r => (peersPublic.get(`peer:${r.label}`)?.life ?? 0) > 0).length;
-  return { A, beaten: res.length > 0 && alive * 2 <= res.length, alive, all: res.length };
+  const far = convertPenalty(_hd(A, c.v));
+  return { A, beaten: res.length > 0 && alive * 2 <= res.length, alive, all: res.length, far, rep: (c.rep ?? 0) - far };   // rep: my relationship less the distance penalty
 }
 function convertTopics(c) {
   const x = convTarget(c);
   if (!x) return [];
   if (x.beaten) return [{ id: 'nconv:yield', ask: `🏳 You are beaten (${x.alive}/${x.all} stand) — bow to ${x.A.team}.`, ready: true, group: 'realm' }];
   if (!isRaidHeadUnit(c)) return [];
-  const rep = c.rep ?? 0, pay = rep >= CONV_PRICE && rep < CONV_AGREE;
+  const rep = x.rep, pay = rep >= CONV_PRICE && rep < CONV_AGREE;
   const card = pay ? convPrice(c) : null;
   return [{ id: pay && card ? 'nconv:pay' : 'nconv', ask: `🏰 Bow to ${x.A.team} — be our vassal.${card ? ` (they ask ${card.name || 'a card'})` : ''}`, group: 'realm' }];
 }
@@ -15859,7 +15862,8 @@ function convPrice(c) {
 function convertAnswer(c, topic) {
   const x = convTarget(c);
   if (!x) return { text: 'Bow? To whom?' };
-  const rep = c.rep ?? 0, label = homeLabel(unitLabelOf(c.p));
+  const rep = x.rep, label = homeLabel(unitLabelOf(c.p));
+  if (x.far) console.log(`[${PEER_LABEL}] vassal: ${c.v.team} is ${_hd(x.A, c.v)} hexes from ${x.A.team} — −${x.far}% on my ${c.rep ?? 0}%`);
   const take = (why) => { writeVassal(c.v.id, 'outpost', x.A, why); console.log(`[${PEER_LABEL}] vassal: ${c.v.team} bows to ${x.A.team} (${why})`); broadcastUI(handMsg({ notice: `🏰 ${c.v.team} bows to ${x.A.team} — a vassal outpost now` })); };
   if (topic === 'nconv:yield') { if (!x.beaten) return { text: 'Beaten? We still stand!' }; take('surrender'); return { text: '🏳 Enough… we yield. We are yours.', done: topic }; }
   if (rep >= CONV_AGREE) { take('agreed'); return { text: `So be it — ${c.v.team} stands with ${x.A.team}. 🏰`, done: topic }; }
@@ -18186,7 +18190,7 @@ function outpostConverted(d) {   // item 9: my stat buy on an outpost's building
   const m = /^bld:(-?\d+),(-?\d+)$/.exec(String(d.id || ''));
   const h = m && villageHexAt(MAP_SEED, Number(m[1]), Number(m[2]));
   if (!h?.village || !isOutpostT(villageTemplate(h.village))) return false;
-  const lordV = convertLordFor(h.village.q, h.village.r);
+  const lordV = convertLordFor(h.village.q, h.village.r, true);
   if (!lordV || lordV.id === h.village.id) return false;
   writeVassal(h.village.id, 'outpost', lordV, 'stat buy');
   console.log(`[${PEER_LABEL}] vassal: my converting stat buy makes ${h.village.team} a vassal of ${lordV.team}`);

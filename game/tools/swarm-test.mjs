@@ -268,7 +268,10 @@ function startAgent(peerId, port, attempt = 0) {
       // The fortress hex itself blocks: walk to its neighbour nearest to me.
       const step = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => ({ q: fz.q + dq, r: fz.r + dr }))
         .sort((x, y) => hexDistance({ q: me.tile_q, r: me.tile_r }, x) - hexDistance({ q: me.tile_q, r: me.tile_r }, y))[0];
-      queue('EMPTY', skillsFor('M', 'P'));
+      // a keep / den raises a 4-hex field where only an Attack moves (item 13, 2026-12-29): step in with a tile Attack
+      const atk = a.hand.findIndex(c => isAction(c) && c.code === 'A');
+      if (fz.dist <= 5 && atk >= 0) { queue(atk, skillsFor('A')); a.fieldAttacks = (a.fieldAttacks || 0) + 1; }
+      else queue('EMPTY', skillsFor('M', 'P'));
       send({ kind: 'target', target: step }); send({ kind: 'lock' });
       a.moves++;
       return true;
@@ -299,6 +302,45 @@ function startAgent(peerId, port, attempt = 0) {
       .map(t => ({ ...t, d: hexDistance({ q: me.tile_q, r: me.tile_r }, { q: t.q, r: t.r }) })).sort((x, y) => x.d - y.d) : [];
     enemies.sort((x, y) => dist(x) - dist(y));
     const near = enemies[0];
+    // the realm (2026-12-29, SWARM_REALM_WALK=1): visit another village's people one by one (60 hexes, 30 rounds each) —
+    // its leader (GateKeeper / an outpost's fighter) answers pacts and "bow to us" when I rule a village
+    if (process.env.SWARM_REALM_WALK === '1' && a.map?.seed) {
+      const seed = a.map.seed;
+      a.villSeen ||= new Set();
+      if (a.realmGoal && a.rounds > (a.realmGoalUntil ?? 0)) { a.villSeen.add(a.realmGoal.vid); console.log(`[swarm] ${peerId.slice(0, 14)} realm: gave up on ${a.realmGoal.name}`); a.realmGoal = null; }
+      if (!a.realmGoal) {   // the nearest village / outpost not yet visited: walk to it (its people spawn when a hero comes near)
+        const far = process.env.TEST_RULER_FAR === '1';   // the ruler claimed elsewhere: the village I stand in is the one to talk to
+        const v = villagesNear(seed, me.tile_q, me.tile_r, Number(process.env.SWARM_REALM_R || 60)).filter(x => !a.villSeen.has(x.id) && (far || dist({ tile_q: x.q, tile_r: x.r }) > 8)).sort((x, y) => process.env.SWARM_REALM_OUTPOST === '1' ? (/Outpost/.test(y.team) ? 1 : 0) - (/Outpost/.test(x.team) ? 1 : 0) : 0)[0];   // else not the one I stand in (TEST_NEAR_VILLAGE=inside: its ruler is me or a friend)
+        if (v) { a.realmGoal = { vid: v.id, name: v.team, q: v.q, r: v.r }; a.realmGoalUntil = a.rounds + Number(process.env.SWARM_REALM_UNTIL || 80); console.log(`[swarm] ${peerId.slice(0, 14)} realm: walking to ${v.team} (${dist({ tile_q: v.q, tile_r: v.r })} hexes)`); }
+      }
+      const g = a.realmGoal;
+      if (g) {
+        let lead = null;
+        try { const v = villageById(seed, g.vid), h = v && raidHead(seed, v); if (h) lead = [...a.peers.values()].find(p => p.village_id === g.vid && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && homeLabel(String(p.standin_of || p.peer_id).replace(/^peer:/, '')) === h.label) || null; } catch {}
+        a.realmAt = lead || { tile_q: g.q, tile_r: g.r };
+        if (a.gateWith && a.rounds - (a.gateWithAt ?? a.rounds) > 6) a.gateWith = null;   // no answer: free the talk slot
+        if (a.gateWith && a.gateWithAt == null) a.gateWithAt = a.rounds;
+        if (!a.gateWith) a.gateWithAt = null;
+        if (a.rounds % 8 === 0) console.log(`[swarm] ${peerId.slice(0, 14)} realm: at ${g.name} lead=${lead ? String(lead.name || lead.npc_id).slice(0, 20) + '@' + dist(lead) : 'none'} centre@${dist({ tile_q: g.q, tile_r: g.r })} gateWith=${a.gateWith ? 'busy' : '-'} near=${near ? dist(near) : '-'}`);
+        if (lead && dist(lead) <= 3 && !a.gateWith) { a.villSeen.add(g.vid); a.realmGoal = null; a.gateWith = lead.peer_id; send({ kind: 'talk', npc: lead.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} realm: talks to the leader of ${g.name}, ${String(lead.name || lead.npc_id).slice(0, 24)}`); }
+      }
+    }
+    // the test ruler goes first (2026-12-30): walk to the leader unless an enemy is adjacent — the talk itself is free
+    if (process.env.SWARM_REALM_WALK === '1' && a.realmGoal && a.realmAt && Number.isInteger(a.realmAt.tile_q) && !(process.env.BOT_FORTRESS === '1' && a.rounds < 60 && (a.fortresses || []).some(f => f.den))   // a lair near first (BOT_FORTRESS)
+        && dist(a.realmAt) > 2 && !(near && dist(near) <= 1)
+        && (() => { try { return new RegExp(process.env.TEST_RULER_WHO || '^$').test(peerId.replace(/^peer:/, '')); } catch { return false; } })()) {
+      const d = dist(a.realmAt);
+      if (d < (a.rushBest ?? Infinity)) { a.rushBest = d; a.rushStuck = 0; } else a.rushStuck = (a.rushStuck || 0) + 1;
+      if (a.rushStuck >= 3 && !a.rushDetour) {   // a wall in the way: go round (a random tile 3–7 off), then retry
+        const cands = [...a.map.tiles()].filter(t => { const k = hexDistance({ q: me.tile_q, r: me.tile_r }, t); return k >= 3 && k <= 7; });
+        if (cands.length) { a.rushDetour = { ...cands[Math.floor(Math.random() * cands.length)], until: a.rounds + 3 }; console.log(`[swarm] ${peerId.slice(0, 14)} realm: detour (${d} hexes from the leader)`); }
+        a.rushStuck = 0; a.rushBest = Infinity;
+      }
+      if (a.rushDetour && a.rounds > a.rushDetour.until) a.rushDetour = null;
+      const to = a.rushDetour || { q: a.realmAt.tile_q, r: a.realmAt.tile_r };
+      queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: { q: to.q, r: to.r } }); send({ kind: 'lock' });
+      a.moves++; a.realmRush = (a.realmRush || 0) + 1; return;
+    }
     // Phase C (2026-11-29), kept light: now and then talk to a friendly hero within 3 (raid invite / "I am searching
     // for …" / a trade) or give my followers a command — the peers' `parley:` / `ally command:` lines count them.
     if (process.env.SWARM_PARLEY_DEBUG === '1' && a.rounds % 10 === 0) { const fr = [...a.peers.values()].filter(p => p.peer_id !== peerId && p.character_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)).map(p => `${p.peer_id.slice(5, 14)}:${p.alliance}/${p.owner_peer_id ? 'owned' : ''}${p.npc_id ? 'npc' : ''}${p.shadow_of ? 'shadow' : ''} d${dist(p)}`); console.log(`[swarm] ${peerId.slice(0, 14)} parley debug r${a.rounds}: ${fr.join(', ')}`); }
@@ -646,24 +688,6 @@ function startAgent(peerId, port, attempt = 0) {
     }
     const gk = a.gk && !a.raidJoined ? a.peers.get(a.gk) : null;
     const fg = a.friendGoal && a.rounds <= (a.friendGoalUntil ?? 0) ? a.peers.get(a.friendGoal) : null;
-    // the realm (2026-12-29, SWARM_REALM_WALK=1): visit another village's people one by one (60 hexes, 30 rounds each) —
-    // its leader (GateKeeper / an outpost's fighter) answers pacts and "bow to us" when I rule a village
-    if (process.env.SWARM_REALM_WALK === '1' && a.map?.seed) {
-      const seed = a.map.seed;
-      a.villSeen ||= new Set();
-      if (a.realmGoal && a.rounds > (a.realmGoalUntil ?? 0)) { a.villSeen.add(a.realmGoal.vid); console.log(`[swarm] ${peerId.slice(0, 14)} realm: gave up on ${a.realmGoal.name}`); a.realmGoal = null; }
-      if (!a.realmGoal) {   // the nearest village / outpost not yet visited: walk to it (its people spawn when a hero comes near)
-        const v = villagesNear(seed, me.tile_q, me.tile_r, 60).filter(x => !a.villSeen.has(x.id) && dist({ tile_q: x.q, tile_r: x.r }) > 8)[0];   // not the one I stand in (TEST_NEAR_VILLAGE=inside: its ruler is me or a friend)
-        if (v) { a.realmGoal = { vid: v.id, name: v.team, q: v.q, r: v.r }; a.realmGoalUntil = a.rounds + 40; console.log(`[swarm] ${peerId.slice(0, 14)} realm: walking to ${v.team} (${dist({ tile_q: v.q, tile_r: v.r })} hexes)`); }
-      }
-      const g = a.realmGoal;
-      if (g) {
-        let lead = null;
-        try { const v = villageById(seed, g.vid), h = v && raidHead(seed, v); if (h) lead = [...a.peers.values()].find(p => p.village_id === g.vid && !p.owner_peer_id && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q) && homeLabel(String(p.standin_of || p.peer_id).replace(/^peer:/, '')) === h.label) || null; } catch {}
-        a.realmAt = lead || { tile_q: g.q, tile_r: g.r };
-        if (lead && dist(lead) <= 3 && !a.gateWith) { a.villSeen.add(g.vid); a.realmGoal = null; a.gateWith = lead.peer_id; send({ kind: 'talk', npc: lead.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} realm: talks to the leader of ${g.name}, ${String(lead.name || lead.npc_id).slice(0, 24)}`); }
-      }
-    }
     const realmGoal = a.realmGoal ? a.realmAt : null;
     // the Dragon's stash: now and then (SWARM_STASH_WALK, per round) walk up to a village Dragon within 30 for 12 rounds
     if (!a.dragonGoal && (a.stashMoves || 0) < 8 && Math.random() < Number(process.env.SWARM_STASH_WALK ?? 0.03)) {

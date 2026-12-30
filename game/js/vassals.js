@@ -14,6 +14,11 @@
 // VASSAL_PERIOD turns a third of a village's vassals declare they join its raids, and one of them pays the ruler a
 // tribute (a creature card of its monsters). Villages with the same ruler are allied (the empire, EMPIRE_MIN).
 export const VASSAL_RANGE = 40, VASSAL_PERIOD = 200, VASSAL_OUTPOST_MIN = 50, VASSAL_DUTY_TURNS = 30, EMPIRE_MIN = 90;
+// Outposts at any range (user 2026-12-30; lairs / dens / hives keep VASSAL_RANGE): asked by word, an outpost farther
+// than VASSAL_RANGE from the ruler's village takes CONVERT_FAR_PENALTY % off the relationship per CONVERT_FAR_STEP
+// hexes beyond it (half up) — the farther, the less it bows without a fight. Stat buys and surrenders: no penalty.
+export const CONVERT_FAR_STEP = 10, CONVERT_FAR_PENALTY = 1;
+export const convertPenalty = (d) => Number.isFinite(d) && d > VASSAL_RANGE ? Math.round((d - VASSAL_RANGE) / CONVERT_FAR_STEP) * CONVERT_FAR_PENALTY : 0;
 
 const editsOf = (u) => { let e = []; try { e = JSON.parse(u?.world_edits_json || '[]'); } catch {} return Array.isArray(e) ? e : []; };
 // → Map target → { target, kind, v, lord, turn, at, by } (the latest conversion of each target)
