@@ -5,7 +5,7 @@
 //              hex, not an Empty Move.
 //   fortress — a building broken for a permanent bonus (a keep / fortress stat buy — NOT a Den / Lair / Hive, user 2026-12-31): only an
 //              Attack action (an Attack aimed at the hex) moves into a field hex, not an Empty Move.
-// A field hex is within FIELD_RADIUS of the building (its own hexes included). No field inside a village or on its road,
+// A field hex is within FIELD_RADIUS of the building (its own hexes included). No field inside a village, on its road or by its gate,
 // and a village's own buildings raise none (user: "4 hexes, not in villages"). Every unit is bound (villagers, monsters,
 // summons too). A broken fortress / den raises no field until it stands again (`stands` below). Pure in the seed + the
 // catalogs; the resolver (peer.mjs stepsAlong) and the browser (main.js, journeys + map tint) ask the same function.
@@ -14,16 +14,18 @@
 import { buildingBonus } from './building-bonus.js';
 import { mapFeatureAt } from './features.js';
 import { villageAround } from './villages.js';
-import { villageRoadAt } from './wall-rules.js';
+import { villageRoadAt, villageGateNear } from './wall-rules.js';
 import { denAt } from './dens.js';
 
-export const FIELD_RADIUS = 4, LIBRARY_STAT = 20;
+// radius 3 (user 2026-12-31: "from 5 hexes to 4 hexes" — the building's hex + 3 rings; was 4)
+export const FIELD_RADIUS = 3, LIBRARY_STAT = 20;
 export const FIELD_NAME = { library: 'energy field', shrine: 'shrine field', fortress: 'keep field' };
 
 const _centre = new Map();   // `${seed}|q,r` → { kind, id, q, r, source } | null — the building ON that hex
 const _fields = new Map();   // `${seed}|q,r` → [centre …] — every building whose field covers that hex (static part)
 const key = (seed, q, r) => `${seed}|${q},${r}`;
-const inVillage = (seed, q, r) => !!villageAround(seed, q, r) || !!villageRoadAt(seed, q, r);
+// …nor within 2 hexes of a village gate (user 2026-12-31: "not to block the entrance of the village")
+const inVillage = (seed, q, r) => !!villageAround(seed, q, r) || !!villageRoadAt(seed, q, r) || !!villageGateNear(seed, q, r, 2);
 
 export const STAT_ORDER = ['vitality', 'world', 'matter', 'will'];
 const libraryStatOf = (bonus) => { let st = null; try { st = bonus?.stat; } catch {} if (!st) return null; const ks = STAT_ORDER.filter(k => Number(st[k]) > 0); return ks.sort((x, y) => Number(st[y]) - Number(st[x]) || STAT_ORDER.indexOf(x) - STAT_ORDER.indexOf(y))[0] || null; };

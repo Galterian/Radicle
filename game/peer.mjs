@@ -6978,9 +6978,13 @@ async function doResolution() {
       }
       continue;
     }
-    const maxP = Math.max(...list.map(x => x.prio));
-    const top = list.filter(x => x.prio === maxP);
-    const losers = list.filter(x => x.prio !== maxP);
+    // A follower gives way to its own leader (2026-12-31, phone: hero and its follower Xikka both took EM into (9,13)
+    // every action — an equal-priority tie, Rule 8 both lose, forever): half a tier below it on this hex
+    const yields = (x) => { const v = view.get(x.actor); return !!v && (v.follower === true || Number(v.follower) === 1) && !!v.owner_peer_id && list.some(y => y.actor === v.owner_peer_id); };
+    const prioOf = (x) => x.prio - (yields(x) ? 0.5 : 0);
+    const maxP = Math.max(...list.map(prioOf));
+    const top = list.filter(x => prioOf(x) === maxP);
+    const losers = list.filter(x => prioOf(x) !== maxP);
     if (top.length === 1) {
       const winner = top[0];
       nextTiles.set(winner.actor, winner.dest);

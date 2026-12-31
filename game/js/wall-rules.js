@@ -45,6 +45,15 @@ function villagesFor(seed, q, r) {
   }
   return l;
 }
+// The village whose gate is within d hexes of (q, r), else null — its entrance (user 2026-12-31: building fields must
+// "not block the entrance of the village"; the road above leaves the gate hex itself out)
+export function villageGateNear(seed, q, r, d = 2) {
+  for (const v of villagesFor(seed, q, r)) {
+    const g = v.wall.gate, dq = q - g.q, dr = r - g.r;
+    if ((Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2 <= d) return v;
+  }
+  return null;
+}
 // The village whose road (q, r) lies on, else null — no wall / tower may rise there (ruling 1).
 export function villageRoadAt(seed, q, r) {
   const key = `${q},${r}`;

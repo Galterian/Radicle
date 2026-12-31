@@ -105,7 +105,8 @@ const pathStep = (seed, from, to, ahead = 3, maxNodes = 2500, occ = null, needGo
       const n = { q: cur.q + dq, r: cur.r + dr }, k = key(n);
       if (prev.has(k)) continue;
       const atGoal = n.q === to.q && n.r === to.r;
-      if (!atGoal && (occ?.has(k) || !walkableAt(seed, n.q, n.r) || (() => { try { return isVillageWallAt(seed, n.q, n.r); } catch { return false; } })())) continue;
+      // (2026-12-31, phone: the walk aimed through a village centre the resolver refuses — peer labyrinthBlocks = wall or fortressAt)
+      if (!atGoal && (occ?.has(k) || !walkableAt(seed, n.q, n.r) || (() => { try { return isVillageWallAt(seed, n.q, n.r) || !!fortressAt(seed, n.q, n.r); } catch { return false; } })())) continue;
       prev.set(k, cur);
       const d = hexDistance(n, to);
       if (d < bestD) { best = n; bestD = d; }
@@ -397,7 +398,7 @@ function startAgent(peerId, port, attempt = 0) {
     // is 4 — inside it only a tile Attack moves, and the den buy does that), around every building field on the way
     if (process.env.SWARM_GOTO && a.map?.seed) {   /* the hand lists far dens too — walk until close, then the den buy takes over */
       const [gq, gr] = process.env.SWARM_GOTO.split(',').map(Number), g = { q: gq, r: gr };
-      if (hexDistance({ q: me.tile_q, r: me.tile_r }, g) > 5) {
+      if (hexDistance({ q: me.tile_q, r: me.tile_r }, g) > Number(process.env.SWARM_GOTO_NEAR ?? 5)) {   // NEAR=0: onto the goal hex itself (2026-12-31: step into the GateKeeper)
         const here = `${me.tile_q},${me.tile_r}`;   // my last goto step left me in place: that hex is taken by someone I do not see
         if (a.gotoLast?.from === here) (a.gotoBad ||= new Map()).set(a.gotoLast.to, a.rounds + 12);
         for (const [k, until] of a.gotoBad || []) if (a.rounds > until) a.gotoBad.delete(k);
