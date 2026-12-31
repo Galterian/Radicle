@@ -31,6 +31,7 @@ function peerExit(code = 0) {
   UNIT_HOST.exit(UNIT_KEY, code);
   throw new UNIT_HOST.UnitExit(UNIT_KEY, code);
 }
+import { isWaterAt } from './js/biome.js';   // lakes are impassable (user 2026-12-31)
 import './system-ca.mjs';   // OS trust store (TLS inspection) - before any TLS connection
 import { createLibp2p } from 'libp2p';
 import { tcp } from '@libp2p/tcp';
@@ -6790,7 +6791,7 @@ async function doResolution() {
       const dNow = hexDistance({ tile_q: cur.q, tile_r: cur.r }, { tile_q: to.q, tile_r: to.r });
       if (dNow === 0) break;
       const opts = hexNeighbours(cur.q, cur.r).map(n => ({ ...n, d: hexDistance({ tile_q: n.q, tile_r: n.r }, { tile_q: to.q, tile_r: to.r }) }));
-      const free = n => { const o = occupiedBefore.get(`${n.q},${n.r}`); return (!o || o.every(id => id === actorId)) && !obstacleBlocks(actorId, n.q, n.r) && !labyrinthBlocks(n.q, n.r); };
+      const free = n => { const o = occupiedBefore.get(`${n.q},${n.r}`); return (!o || o.every(id => id === actorId)) && !obstacleBlocks(actorId, n.q, n.r) && !labyrinthBlocks(n.q, n.r) && (flyer || !isWaterAt(MAP_SEED, n.q, n.r)); };
       const straight = opts.slice().sort((a, b) => a.d - b.d)[0];
       const next = opts.find(n => n.d < dNow && free(n)) || straight;
       if (flyer && !free(next)) {
@@ -6805,6 +6806,8 @@ async function doResolution() {
       // 2026-12-24 (user: "the monsters pass through the walls"): an Empty Move of 2+ hexes took the straight fallback
       // INTO a wall and walked on out the other side (only the last hex was checked) — a wall / obstacle hex now ends
       // the walk before it; on the first step it stays the destination, so the wall veto below logs it as before
+      // a lake (user 2026-12-31): the walk stops on its shore; on the first step it stays the destination, vetoed below
+      if (!flyer && isWaterAt(MAP_SEED, next.q, next.r)) { if (i === 0) cur = { q: next.q, r: next.r }; break; }
       if (labyrinthBlocks(next.q, next.r) || obstacleBlocks(actorId, next.q, next.r)) { if (i === 0) cur = { q: next.q, r: next.r }; else log(`[${PEER_LABEL}] walls: ${String(view.get(actorId)?.name || actorId).slice(0, 24)}'s walk stops at (${cur.q},${cur.r}) — a wall at (${next.q},${next.r})`); break; }
       cur = { q: next.q, r: next.r };
     }
@@ -6886,6 +6889,19 @@ async function doResolution() {
     }
     byDest.delete(key);
   }
+  // Lakes (user 2026-12-31: "make unpassable Lakes"): no step enters a water hex — a flyer flies over it
+  for (const [key, list] of [...byDest]) {
+    const [wq, wr] = key.split(',').map(Number);
+    if (!isWaterAt(MAP_SEED, wq, wr)) continue;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const it = list[i];
+      if (flies(it.actor)) continue;
+      list.splice(i, 1);
+      vetoed.set(it.actor, 'a lake blocks the way');
+      journeyResults.set(it.actor, { outcome: 'blocked', q: wq, r: wr, action: it.action });
+    }
+    if (!list.length) byDest.delete(key);
+  }
   // Natural Creation: an enemy whose Matter is below the holder's cannot enter the holder's adjacent hexes (no hp —
   // it falls with the permanent). Judged on the destination against the holders' tiles before this action's moves.
   const creationHolders = [...view.keys()].filter(id => naturalOf(id, 'ward').length).sort()
@@ -6941,6 +6957,20 @@ async function doResolution() {
   }
   for (const [key, list] of byDest) {
     const occupant = (occupiedNow.get(key) || []).find(id => !list.some(x => x.actor === id));   // the first holder that is not one of these movers
+    // A GateKeeper keeps its post on the gate but lets friends pass (user 2026-12-31: "Let friends pass"): one lone mover
+    // it is not hostile to, from the next hex, trades hexes with it while it stands still; a hostile unit stays blocked
+    if (occupant && list.length === 1 && (occupiedNow.get(key) || []).length === 1) {
+      const it = list[0], va = view.get(it.actor), vg = view.get(occupant);
+      if (va && vg && (vg.life ?? 0) > 0 && isGateKeeperSnap(vg) && !moveIntents.some(x => x.actor === occupant) && !nextTiles.has(occupant)
+        && !vetoed.has(occupant) && hexDistance(va, vg) === 1 && !enemyOf(it.actor, occupant) && !enemyOf(occupant, it.actor)) {
+        const from = { q: va.tile_q, r: va.tile_r };
+        nextTiles.set(it.actor, it.dest); nextTiles.set(occupant, from);
+        journeyResults.set(it.actor, { outcome: 'complete', q: it.dest.q, r: it.dest.r, action: it.action });
+        journeyResults.set(occupant, { outcome: 'complete', q: from.q, r: from.r, action: 'gate' });
+        if (!quiet) log(`[${PEER_LABEL}] gate: the GateKeeper ${vg.name || occupant.slice(0, 14)} lets ${va.name || it.actor.slice(0, 14)} pass at (${it.dest.q},${it.dest.r})`);
+        continue;
+      }
+    }
     if (occupant) {
       for (const it of list) {
         vetoed.set(it.actor, `tile occupied by ${occupant}`);
@@ -13075,6 +13105,8 @@ function raidOfVillage(v) {
   const raids = raidsOf(edits, v.id), o = openRaid(raids);
   return { raids, open: o, phase: o ? raidPhase(MAP_SEED, o, edits, hg.turn, cfg, raidAlive) : null, cfg, edits };
 }
+// a snapshot (view) entry that is its village's GateKeeper — the gate post comes from the seeded residents, so every peer agrees
+const isGateKeeperSnap = (p) => { const v = p?.village_id ? villageById(MAP_SEED, p.village_id) : null; return !!v && villageResidents(MAP_SEED, v).find(r => r.post === 'gate')?.label === homeLabel(unitLabelOf(p)); };
 const isGateUnit = (c) => !!c.v && villageResidents(MAP_SEED, c.v).find(r => r.post === 'gate')?.label === homeLabel(unitLabelOf(c.p));
 // the unit that heads the village's raids: its GateKeeper, an outpost's fighter (village-raid.mjs raidHead, 2026-12-25)
 // The open raid this unit marches with (its party, an allied contingent, asked along) → raidOfUnit's record | null

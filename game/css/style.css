@@ -2109,3 +2109,9 @@ html.mobile #hover-card.tap { pointer-events: auto; max-height: min(72vh, calc(1
 .pe-ca-card .pe-ca-id { font-size: 10px; }
 .pe-card.in-archive:has(.pe-ca-card.on) { opacity: 1; border-left-color: #e0b44c; }
 .pe-ca-connect { margin-left: 8px; font: inherit; font-size: 11px; color: #f3d27a; background: #e0b44c18; border: 1px solid #e0b44c88; border-radius: 10px; padding: 1px 10px; cursor: pointer; }
+
+/* the ruler's portrait pin on the Map (user 2026-12-31, strategy-map style): a round face in the team colour on a pointer */
+.lp-map .emp-pin { position: absolute; transform: translate(-50%, -100%); pointer-events: none; display: flex; flex-direction: column; align-items: center; z-index: 2; }
+.lp-map .emp-pin img, .lp-map .emp-pin > span { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 2px solid var(--emp); box-shadow: 0 0 8px var(--emp); background: #1b2330; display: flex; align-items: center; justify-content: center; }
+.lp-map .emp-pin::after { content: ''; order: 1; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 8px solid var(--emp); margin-top: -1px; }
+.lp-map .emp-pin b { order: 2; font: 700 10px/1.1 Georgia, serif; letter-spacing: 0.08em; text-transform: uppercase; color: #f3ead8; text-shadow: 0 1px 2px #000, 0 0 4px #000; margin-top: 1px; white-space: nowrap; }

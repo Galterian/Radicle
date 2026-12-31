@@ -2,6 +2,7 @@
 // the state the peer gossips. All simulation (libp2p mesh, Gun graph,
 // hashgraph envelopes, resolver, radicle lottery) runs in the peer processes.
 
+import { isWaterAt } from './biome.js';   // lakes are impassable (user 2026-12-31)
 import { createRenderer, setSkillUi as setRendererSkillUi, tokenSpritePath } from './renderer.js';
 import { hexDistance as hexDistanceQR, stepToward, findPath } from './hex.js';
 import { hexLine } from './siege.js';   // tower stones hop hex by hex (2026-12-09)
@@ -344,7 +345,7 @@ function blockedTilesExcluding(myPeerId) {
   // (user 2026-12-30: 20+ in THAT library's stat; the nearest field alone rules a hex)
   const statNow = (k) => me ? (Number(me[`stat_${k}`] ?? me.stats?.[k]) || 0) + (statTokenSumOf(me, k) || 0) : LIBRARY_STAT;
   const libBars = (f) => f?.kind === 'library' && Math.max(0, ...(f.stat ? [f.stat] : ['vitality', 'world', 'matter', 'will']).map(statNow)) < LIBRARY_STAT;
-  return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || !!fortressAt(seed, q, r, broken)
+  return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || isWaterAt(seed, q, r) || !!fortressAt(seed, q, r, broken)
     || libBars(fieldsAt(seed, q, r, { gone: broken })[0]);
 }
 // Fortress buildings broken by someone (every peer's world_edits_json `bld:q,r` gone) — a Set of ids.
@@ -2125,7 +2126,7 @@ function renderLogPopup() {
   const W = Math.max(280, Math.min(900, (list.clientWidth || 640) - 24)), H = Math.round(Math.max(220, Math.min(W * 0.72, window.innerHeight * 0.58)));
   const lay = mapLayout(es, here, W, H, document.documentElement.classList.contains('mobile') ? 0.75 : 1);
   if (logSel && !es.some(e => e.key === logSel)) logSel = null;
-  const sig = `${logPopupKind}|${sub}|${W}x${H}|${logSel}|${order.join(',')}|${lay.marks.map(m => `${m.e.key}@${m.x},${m.y}${m.compact ? 'c' : ''}:${m.e.cls}:${m.e.mk?.label}:${m.e.mk?.d}`).join('|')}|${lay.rest.map(e => e.key).join('|')}|${logSel ? es.find(e => e.key === logSel)?.html : ''}`;
+  const sig = `${logPopupKind}|${sub}|${W}x${H}|${logSel}|${(state.ui.empires || []).map(x => `${x.ruler}:${x.members.length}`).join(",")}|${order.join(',')}|${lay.marks.map(m => `${m.e.key}@${m.x},${m.y}${m.compact ? 'c' : ''}:${m.e.cls}:${m.e.mk?.label}:${m.e.mk?.d}`).join('|')}|${lay.rest.map(e => e.key).join('|')}|${logSel ? es.find(e => e.key === logSel)?.html : ''}`;
   if (sig === logPopupSig) return;
   logPopupSig = sig;
   el.querySelector('.lp-card').className = `lp-card lp-${logPopupKind}`;
@@ -2172,6 +2173,30 @@ function renderLogPopup() {
   map.innerHTML = `<svg class="lp-route" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${[0.33, 0.66, 1].map(f => `<ellipse class="ring" cx="${lay.cx}" cy="${lay.cy}" rx="${((W / 2 - 40) * f).toFixed(0)}" ry="${((H / 2 - 22) * f).toFixed(0)}"/>`).join('')}${pinned.length ? `<polyline points="${[[lay.cx, lay.cy], ...pinned.map(m => [m.x, m.y])].map(p => p.join(',')).join(' ')}"/>` : ''}</svg>`
     + '<span class="lp-cardinal n">N</span><span class="lp-cardinal s">S</span><span class="lp-cardinal w">W</span><span class="lp-cardinal e">E</span>'
     + `<div class="lp-me" style="left:${lay.cx}px;top:${lay.cy}px" title="you${here ? ` (${here.q}, ${here.r})` : ''}">✦<small>you</small></div>`;
+  // empire borders on the Map (user 2026-12-31): the Map places marks by bearing, not to scale — each empire's marks get a
+  // soft halo in its ruler's colour, joined by a thin line, and the ruler's name by the first
+  {
+    let svg = '';
+    const pins = [];
+    for (const emp of state.ui.empires || []) {
+      const ms = lay.marks.filter(m => m.e.at && emp.members.some(x => x.q === m.e.at.q && x.r === m.e.at.r));
+      const herePt = here && emp.members.some(x => hexDistance(x, here) <= x.rad) ? [{ x: lay.cx, y: lay.cy }] : [];
+      const pts = [...herePt, ...ms.map(m => ({ x: m.x, y: m.y }))];
+      if (!pts.length) continue;
+      const col = `hsl(${emp.hue},70%,55%)`;
+      if (pts.length > 1) svg += `<polyline points="${pts.map(p => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="${col}" stroke-opacity="0.45" stroke-width="3" stroke-dasharray="6 4"/>`;
+      for (const p of pts) svg += `<ellipse cx="${p.x}" cy="${p.y}" rx="38" ry="26" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-opacity="0.6" stroke-width="1.5"/>`;
+      pins.push({ x: pts[0].x, y: pts[0].y, emp });
+    }
+    if (svg) map.querySelector('svg.lp-route')?.insertAdjacentHTML('afterbegin', svg);
+    for (const p of pins) {   // the ruler's portrait pin (a round face on a pointer) over its capital, as on a strategy map
+      const el = document.createElement('div'), col = `hsl(${p.emp.hue},70%,60%)`;
+      el.className = 'emp-pin'; el.style.left = `${p.x}px`; el.style.top = `${p.y - 24}px`; el.style.setProperty('--emp', col);
+      el.title = `${p.emp.name}${p.emp.team ? ` (${p.emp.team} team)` : ''} rules ${p.emp.capital || 'this realm'}`;
+      el.innerHTML = `${p.emp.portrait ? `<img src="${p.emp.portrait}" alt="">` : '<span>👑</span>'}<b>${escHtml(p.emp.capital || p.emp.name)}</b>`;
+      map.appendChild(el);
+    }
+  }
   for (const m of lay.marks) {
     const e = m.e, n = pinNo(e.key), d = document.createElement('div');
     d.className = `mk ${m.band}${m.compact ? ' compact' : ''} ${e.cls}${n ? ' tracked' : ''}${logSel === e.key ? ' sel' : ''}`;
@@ -2430,8 +2455,12 @@ function updateEmpires() {
         if (x.kind === 'outpost') { const v = villageById(state.map.seed, x.target); if (v) members.push({ q: v.q, r: v.r, rad: 7 }); }
         else { const m = /^den:(-?\d+),(-?\d+)$/.exec(x.target); if (m) members.push({ q: Number(m[1]), r: Number(m[2]), rad: 5 }); }
       }
-      let hsh = 0; for (const ch of h.peer_id) hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
-      out.push({ ruler: h.peer_id, name: h.name || 'a ruler', hue: hsh % 360, members });
+      // the ruler's TEAM colour (user 2026-12-31: "use the color of the ruler team and put his portrait"): the hue of its
+      // profile team's name (its own id without a team), its face (the roster portrait) and its capital (first village)
+      let hsh = 0; for (const ch of String(h.team_name || h.peer_id)) hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
+      const face = resOf(h)?.portrait?.path || null, cap = villageById(state.map.seed, ids[0]);
+      out.push({ ruler: h.peer_id, name: h.name || 'a ruler', team: h.team_name || '', hue: hsh % 360, members,
+        portrait: face ? assetUrl(face) : null, capital: cap?.team || '' });
     }
     state.ui.empires = out;
   } catch (e) { state.ui.empires = []; }

@@ -4,6 +4,7 @@ import { hexToPixel, hexCorners, pixelToHex, HEX_SIZE, H_SQUASH, stepToward, hex
 import { createUnitAnim, resourcesFor, dirIndexFromVector, loadFrames, loadResources, loadTerrain, terrainTile, terrainMeta, onAssetsChanged, effectStrip, drawEffectFrame, teamSource } from './sprites.js';
 import { villageColour, ALLY_GREEN, villageAround, villageWallRing, raceWallSprites, villageLayoutOf } from './villages.js';
 import { hash32 } from './map.js';
+import { biomeFor, ROUGH, RIDGE_FOOTHILL } from './biome.js';
 import { shotPosAt, hexLine } from './siege.js';
 import { loadScatter, scatterAt, scatterImage, onScatterChanged } from './scatter.js';
 
@@ -492,7 +493,22 @@ export function createRenderer(canvas, state) {
   // stack back-to-front correctly.
   // Building power → roof glyph (js/building-bonus.js).
   const BUILDING_GLYPH = { skill: '✦', stance: '⚔', teleport: '⟲', walls: '▦', mend: '✚', explore: '👁', draw: '📜', learn: '🎓', hurt: '☠', fortress: '🛡' };
-  const tileCache = { version: -1, seed: null, epoch: -1, tiles: [], frontier: [], scatter: [], bigfeatures: [], features: [] };
+  const tileCache = { version: -1, seed: null, epoch: -1, tiles: [], frontier: [], scatter: [], bigfeatures: [], features: [], peaks: [] };
+  // Mountains and rocks that rise (user 2026-12-31: "sometimes much bigger Mountains and Rocks with a progression from
+  // smaller to bigger, like a real mountain"): on some massifs (a 7-hex cell in ~45 % of them) every mountain / rock hex
+  // stands up as a peak whose height follows the ridge noise — foothills small, the slopes growing toward a big summit.
+  // Height h ∈ [0, 1]: the ridge above the foothill line, or the elevation above the rough band (Whittaker peaks).
+  function peakAt(seed, q, r, type) {
+    if (type !== 'mountains' && type !== 'rock' && type !== 'rock_cliffs') return null;
+    if (hash32(`${seed}:massif:${Math.floor((q + 7000) / 7)}:${Math.floor((r + 7000) / 7)}`) % 100 >= 45) return null;
+    const B = biomeFor(seed);
+    const hOf = (qq, rr) => Math.min(1, Math.max(0, (B.sampleSub(qq, rr).ridge - RIDGE_FOOTHILL) / (1 - RIDGE_FOOTHILL), (B.sample(qq, rr).elev - ROUGH) / (1 - ROUGH)));
+    const h = hOf(q, r), j = hash32(`${seed}:pk:${q}:${r}`), rock = type !== 'mountains';
+    // a range, not a grid: the summit (a local top of h) always, about one hex in three on the slopes, every other rock hex
+    const top = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].every(([dq, dr]) => hOf(q + dq, r + dr) <= h);
+    if (!top && j % (rock ? 2 : 3) !== 0) return null;
+    return { h: rock ? h * 0.7 : Math.max(0.25, h), rock, j };
+  }
   function tilesFor(map, version) {
     if (tileCache.version !== version || tileCache.seed !== map.seed || tileCache.epoch !== catalogEpoch) {
       tileCache.version = version;
@@ -515,12 +531,15 @@ export function createRenderer(canvas, state) {
       tileCache.scatter = [];
       tileCache.bigfeatures = [];
       tileCache.features = [];
+      tileCache.peaks = [];
       const anchors = new Set();   // multi-hex buildings already listed (by anchor)
       for (const t of tileCache.tiles) {
         const s = scatterAt(map.seed, t.q, t.r);
         if (s) tileCache.scatter.push({ q: t.q, r: t.r, x: t.x, y: t.y, s });
         const b = bigFeatureAt(map.seed, t.q, t.r);
         if (b) tileCache.bigfeatures.push({ q: t.q, r: t.r, x: t.x, y: t.y, b });
+        const pk = peakAt(map.seed, t.q, t.r, t.type);
+        if (pk) tileCache.peaks.push({ q: t.q, r: t.r, x: t.x, y: t.y, ...pk });
         const f = featureAt(map.seed, t.q, t.r);
         // a multi-hex building (js/villages.js layout 4) is listed once, at its anchor — as soon as any hex of it is known
         const a = f?.part || (f?.hexes ? { q: t.q, r: t.r } : null);
@@ -777,7 +796,7 @@ export function createRenderer(canvas, state) {
   // Empire borders (user 2026-12-30, zoomed-out map): each ruler's realm (main.js updateEmpires) as one soft blob in its
   // colour — the union of discs round its villages / vassal outposts / yards — with a thin rim; under the units.
   let _empCanvas = null;
-  function drawEmpires() {
+  function drawEmpires(fillA = 0.13, rimA = 0.55) {
     const emp = state.ui?.empires || [];
     if (!emp.length) return;
     const unit = hexToPixel(1, 0).x - hexToPixel(0, 0).x;   // one hex step in world px
@@ -790,14 +809,80 @@ export function createRenderer(canvas, state) {
       const discs = (k) => { oc.beginPath(); for (const m of e.members) { const P = hexToPixel(m.q, m.r), rx = m.rad * unit * k; oc.moveTo(P.x + rx, P.y); oc.ellipse(P.x, P.y, rx, rx * H_SQUASH, 0, 0, Math.PI * 2); } oc.fill(); };
       oc.setTransform(1, 0, 0, 1, 0, 0); oc.clearRect(0, 0, _empCanvas.width, _empCanvas.height); oc.setTransform(ctx.getTransform());
       oc.globalCompositeOperation = 'source-over'; oc.fillStyle = col; discs(1);   // the union drawn once: no stacked alpha
-      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 0.13; ctx.drawImage(_empCanvas, 0, 0); ctx.restore();
-      oc.globalCompositeOperation = 'destination-out'; discs(Math.max(0.5, 1 - 2.5 / (unit * zoom * 9)));   // the rim: minus a smaller union
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = fillA; ctx.drawImage(_empCanvas, 0, 0); ctx.restore();
+      oc.globalCompositeOperation = 'source-over'; oc.fillStyle = `hsl(${e.hue}, 75%, 78%)`; discs(1);   // the rim in a light tint of it
+      oc.globalCompositeOperation = 'destination-out'; discs(Math.max(0.5, 1 - 2.5 / (unit * zoom * Math.min(...e.members.map(m => m.rad)))));   // the rim: minus a smaller union
       oc.globalCompositeOperation = 'source-over';
-      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 0.55; ctx.drawImage(_empCanvas, 0, 0); ctx.restore();
-      const P0 = hexToPixel(e.members[0].q, e.members[0].r);   // the ruler's name over its first village
-      ctx.save(); ctx.font = `${12 / zoom}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.fillStyle = `hsla(${e.hue}, 80%, 75%, 0.85)`;
-      ctx.fillText(`👑 ${e.name}`, P0.x, P0.y - e.members[0].rad * unit * H_SQUASH - 4 / zoom); ctx.restore();
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = rimA; ctx.drawImage(_empCanvas, 0, 0); ctx.restore();
+      drawEmpirePin(e, hexToPixel(e.members[0].q, e.members[0].r));
     }
+  }
+  // Bigger mountains and rocks from our own art (user 2026-12-31: "use the terrain we already have in our resources, just
+  // make the objects bigger"): a mountain hex's own WBC3 mountain tile drawn again over it, 1× on the foothills up to
+  // ~2.6× at the summit, its hex frame faded out (a soft round mask) so it melts into the hexes around; a rock hex gets a
+  // WBC3 boulder cluster, a few stones on the low ground to a crag up high (snow-covered on snow-rock).
+  const PEAK_ROCKS = ['assets/terrain_bigfeatures/grey_boulder_cluster_fgm6.png', 'assets/terrain_bigfeatures/boulder_cluster_large_frd5.png'];
+  const _peakMasks = new Map();   // tile path → the tile with its frame faded out
+  function maskedTile(img, key) {
+    let m = _peakMasks.get(key);
+    if (m) return m;
+    const w = img.naturalWidth, h = img.naturalHeight, c = document.createElement('canvas'); c.width = w; c.height = h;
+    const o = c.getContext('2d');
+    o.drawImage(img, 0, 0);
+    o.globalCompositeOperation = 'destination-in';
+    o.translate(w / 2, h / 2); o.scale(1, h / w);
+    const g = o.createRadialGradient(0, 0, w * 0.18, 0, 0, w * 0.46);
+    g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    o.fillStyle = g; o.fillRect(-w / 2, -w / 2, w, w);
+    _peakMasks.set(key, c);
+    return c;
+  }
+  function drawPeaks(list, hexW, hexH) {
+    if (!list.length) return;
+    const tm = terrainMeta(), tileScale = ((2 * HEX_SIZE) / (tm?.tile_w || tm?.size || 320)) * 1.10;
+    for (const p of list) {
+      if (!inView(p.x, p.y, HEX_SIZE * 4)) continue;
+      const jx = ((p.j & 0xFF) / 255 - 0.5) * hexW * 0.12;
+      if (p.rock) {
+        const tex = bigFeatureImage(p.snow ? 'assets/terrain_bigfeatures/snow_covered_rock_pile_frp0.png' : PEAK_ROCKS[p.j % PEAK_ROCKS.length]);
+        if (!tex) continue;
+        const sx = tex.img.naturalWidth || 1, sy = tex.img.naturalHeight || 1, sc = (hexW * (1.0 + 1.8 * p.h)) / sx;
+        ctx.drawImage(tex.img, p.x - sx * sc / 2 + jx, p.y - sy * sc + hexH * 0.35, sx * sc, sy * sc);
+        continue;
+      }
+      const t = terrainTile('mountains', p.j);
+      if (!t?.img?.complete || !t.img.naturalWidth) continue;
+      const k = tileScale * (1.0 + 1.6 * p.h), dw = t.img.naturalWidth * k, dh = t.img.naturalHeight * k;
+      // the bigger it is, the more it rises above its hex (its foot stays on the hex)
+      ctx.drawImage(maskedTile(t.img, t.img.src), p.x - dw / 2 + jx, p.y - dh / 2 - (dh - hexH) * 0.3, dw, dh);
+    }
+  }
+  // The ruler's pin (user 2026-12-31, strategy-map style): its portrait in a round frame of the team colour on a pointer
+  // over the capital, the capital's name below — a fixed size on screen whatever the zoom.
+  const _pinImgs = new Map();
+  function pinImage(url) {
+    if (!url) return null;
+    let t = _pinImgs.get(url);
+    if (!t) { t = { img: new Image(), ready: false }; _pinImgs.set(url, t); t.img.onload = () => { t.ready = true; render(); }; t.img.onerror = () => console.warn('[renderer] portrait pin failed to load:', url); t.img.src = url; }
+    return t.ready ? t.img : null;
+  }
+  function drawEmpirePin(e, P) {
+    const s = 1 / zoom, R = 17 * s, tip = P.y - 6 * s, cy = tip - 9 * s - R, col = `hsl(${e.hue}, 70%, 60%)`;
+    ctx.save();
+    ctx.shadowColor = col; ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.moveTo(P.x, tip); ctx.lineTo(P.x - 6 * s, cy + R * 0.8); ctx.lineTo(P.x + 6 * s, cy + R * 0.8); ctx.closePath(); ctx.fillStyle = col; ctx.fill();
+    ctx.beginPath(); ctx.arc(P.x, cy, R + 2 * s, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+    ctx.shadowBlur = 0;
+    const img = pinImage(e.portrait);
+    ctx.save(); ctx.beginPath(); ctx.arc(P.x, cy, R, 0, Math.PI * 2); ctx.clip();
+    if (img) { const k = Math.max((2 * R) / img.naturalWidth, (2 * R) / img.naturalHeight); ctx.drawImage(img, P.x - img.naturalWidth * k / 2, cy - R, img.naturalWidth * k, img.naturalHeight * k); }
+    else { ctx.fillStyle = '#1b2330'; ctx.fill(); ctx.font = `${16 * s}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('👑', P.x, cy); }
+    ctx.restore();
+    const label = String(e.capital || e.name).toUpperCase();
+    ctx.font = `bold ${11 * s}px Georgia, serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.lineWidth = 3 * s; ctx.strokeStyle = 'rgba(0,0,0,0.8)'; ctx.strokeText(label, P.x, P.y + 2 * s);
+    ctx.fillStyle = '#f3ead8'; ctx.fillText(label, P.x, P.y + 2 * s);
+    ctx.restore();
   }
   // Library domes (user 2026-12-30): a shining dome over each library's energy field in the colour of the stat it takes
   // 20+ of, labelled "<Stat> 20+" — over the hex tint, under the units.
@@ -806,11 +891,29 @@ export function createRenderer(canvas, state) {
     const seen = new Map();
     for (const t of tiles) {
       if (!inView(t.x, t.y)) continue;
-      for (const f of fieldsAt(state.map.seed, t.q, t.r)) if (f.kind === 'library' && !seen.has(f.id)) seen.set(f.id, f);
+      for (const f of fieldsAt(state.map.seed, t.q, t.r)) if (!seen.has(f.id)) seen.set(f.id, f);
     }
     if (!seen.size) return;
     const unit = hexToPixel(1, 0).x - hexToPixel(0, 0).x, R = (FIELD_RADIUS + 0.5) * unit;
+    // Keep / Fortress and skill-building fields (user 2026-12-31): a ring on the ground over the field, "Attack mandatory" /
+    // "Move mandatory" — a little less transparent than the hex tint alone
     for (const f of seen.values()) {
+      if (f.kind !== 'fortress' && f.kind !== 'shrine') continue;
+      const P = hexToPixel(f.q, f.r), rgb = f.kind === 'fortress' ? '255,90,70' : '255,215,90', ry = R * H_SQUASH;
+      ctx.save();
+      ctx.beginPath(); ctx.ellipse(P.x, P.y, R, ry, 0, 0, Math.PI * 2);
+      const g = ctx.createRadialGradient(P.x, P.y, R * 0.2, P.x, P.y, R);
+      g.addColorStop(0, `rgba(${rgb},0.12)`); g.addColorStop(1, `rgba(${rgb},0.3)`);
+      ctx.fillStyle = g; ctx.fill();
+      ctx.lineWidth = 2.5 / zoom; ctx.strokeStyle = `rgba(${rgb},0.85)`; ctx.setLineDash([10 / zoom, 6 / zoom]); ctx.stroke(); ctx.setLineDash([]);
+      const label = f.kind === 'fortress' ? '⚔ Attack mandatory' : '👣 Move mandatory', ly = P.y - ry - 4 / zoom;
+      ctx.font = `bold ${13 / Math.max(zoom, 0.6)}px system-ui, sans-serif`; ctx.textAlign = 'center';
+      ctx.lineWidth = 3 / zoom; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.strokeText(label, P.x, ly);
+      ctx.fillStyle = `rgb(${rgb})`; ctx.fillText(label, P.x, ly);
+      ctx.restore();
+    }
+    for (const f of seen.values()) {
+      if (f.kind !== 'library') continue;
       const P = hexToPixel(f.q, f.r), rgb = DOME_RGB[f.stat] || '150,110,255', ry = R * H_SQUASH, top = P.y - ry - R * 0.55;
       ctx.save();
       ctx.beginPath(); ctx.moveTo(P.x - R, P.y);   // the dome: a cap rising over the field's ellipse
@@ -1023,9 +1126,9 @@ export function createRenderer(canvas, state) {
       }
     }
     // Building fields (user 2026-12-29, js/building-fields.js): a faint tint on each hex of one — violet: a library's
-    // energy field (20+ of its stat enters — tinted in that stat's colour), gold: a shrine's (only a Move), red: a keep's / den's (only an Attack-step)
+    // energy field (20+ of its stat enters — tinted in that stat's colour), gold: a shrine's (only a Move), red: a keep's (only an Attack-step; dens / lairs / hives raise none, user 2026-12-31)
     if (zoom >= 0.6) {
-      const FIELD_TINT = { library: 'rgba(150,110,255,0.14)', shrine: 'rgba(255,215,90,0.13)', fortress: 'rgba(255,90,70,0.13)' };
+      const FIELD_TINT = { library: 'rgba(150,110,255,0.14)', shrine: 'rgba(255,215,90,0.2)', fortress: 'rgba(255,90,70,0.2)' };   // a little less transparent (user 2026-12-31)
       // a library's field in the colour of the stat it takes 20+ of (user 2026-12-30; the stat chips' colours, style.css .chip.<stat>)
       const LIB_TINT = { vitality: 'rgba(106,217,159,0.2)', world: 'rgba(106,156,227,0.2)', matter: 'rgba(227,102,102,0.2)', will: 'rgba(208,138,224,0.2)' };
       for (const t of tiles) {
@@ -1036,6 +1139,7 @@ export function createRenderer(canvas, state) {
       }
     }
     drawLibraryDomes(tiles);   // at every tile zoom (the phone plays below 0.6, where the hex tint is off)
+    drawEmpires(0.07, 0.4);   // empire borders on the tile map too (user 2026-12-31), fainter than on the zoomed-out bands
     ctx.save();
     ctx.setLineDash([3, 5]);
     ctx.strokeStyle = '#1c2230';
@@ -1089,6 +1193,7 @@ export function createRenderer(canvas, state) {
       ctx.drawImage(tex.img, it.x - dw / 2 + jx, it.y - dh + hexH * 0.35 + jy, dw, dh);
     }
 
+    drawPeaks(tileCache.peaks || [], hexW, hexH);
     // Village walls: the far half (above the village centre) behind the buildings, the near half in front.
     const wallPieces = tileCache.walls || [];
     const wallVisible = (p) => inView(p.x ?? (p.x0 + p.x1) / 2, p.y ?? p.y1, HEX_SIZE * 2.5);
@@ -1243,7 +1348,8 @@ export function createRenderer(canvas, state) {
       const tex = featureImage(WORLD_ITEM_BUILDING[t.elem]);
       if (!tex?.ready) continue;
       const sy = tex.img.naturalHeight || 1, sx = frameW(tex.img);
-      const scale = Math.min(0.8, Math.max(0.15, (hexH * 0.55) / sy));
+      const big = 0.7 + 0.15 * Math.max(1, Math.min(8, Number(t.value) || 1));   // user 2026-12-31: size follows the bonus (1 → 0.85×, 6 → 1.6×)
+      const scale = Math.min(0.8 * big, Math.max(0.15, (hexH * 0.55 * big) / sy));
       const dw = sx * scale, dh = sy * scale;
       const bx = x + HEX_SIZE * 0.42, by = y + hexH * 0.3;
       ctx.globalAlpha = 0.92;

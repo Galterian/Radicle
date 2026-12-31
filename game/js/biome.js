@@ -229,3 +229,6 @@ export function biomeFor(seedHex) {
   if (!b) { b = createBiome(seedHex); _biomes.set(seedHex, b); }
   return b;
 }
+// Lakes are impassable (user 2026-12-31: "make unpassable Lakes"): a unit's step never enters a water hex (lake or sea)
+// — only a flyer crosses. Mountains / cliffs stay as they were for moves.
+export const isWaterAt = (seedHex, q, r) => biomeFor(seedHex).biomeAt(q, r) === 'water';

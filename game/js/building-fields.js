@@ -1,9 +1,9 @@
 // Building fields (user 2026-12-29, items 11–13): a 4-hex field around three kinds of map building, outside villages.
 //   library  — a building that teaches an effect (a school's `learn` power, a dungeon's Library): no unit enters a
-//              field hex unless one of its four stats is LIBRARY_STAT (20) or more ("an energy field").
+//              field hex unless it has 20+ in THAT library's stat (its building bonus stat, user 2026-12-30; "an energy field").
 //   shrine   — a building that teaches a skill (the `skill` power — every Shrine): only a Move action moves into a field
 //              hex, not an Empty Move.
-//   fortress — a building broken for a permanent bonus (a keep / fortress stat buy, a Den / Lair / Hive): only an
+//   fortress — a building broken for a permanent bonus (a keep / fortress stat buy — NOT a Den / Lair / Hive, user 2026-12-31): only an
 //              Attack action (an Attack aimed at the hex) moves into a field hex, not an Empty Move.
 // A field hex is within FIELD_RADIUS of the building (its own hexes included). No field inside a village or on its road,
 // and a village's own buildings raise none (user: "4 hexes, not in villages"). Every unit is bound (villagers, monsters,
@@ -34,8 +34,10 @@ function centreAt(seed, q, r) {
   let c = null;
   const f = mapFeatureAt(seed, q, r);
   if (f && !f.part && f.kind !== 'wall' && f.kind !== 'bridge' && !inVillage(seed, q, r)) {
+    // a Den / Lair / Hive raises NO field (user 2026-12-31: "should not behave like a Keep / Fortress — it should not
+    // require an Attack"); only the building's own power decides
     const bonus = buildingBonus(seed, q, r, f), den = denAt(seed, q, r);
-    const kind = den || bonus?.power?.kind === 'fortress' ? 'fortress' : bonus?.dungeon || bonus?.power?.kind === 'learn' ? 'library' : bonus?.power?.kind === 'skill' ? 'shrine' : null;
+    const kind = den ? null : bonus?.power?.kind === 'fortress' ? 'fortress' : bonus?.dungeon || bonus?.power?.kind === 'learn' ? 'library' : bonus?.power?.kind === 'skill' ? 'shrine' : null;
     // a library's own stat (user 2026-12-30: "No Will of 20+ to reach the Library") = its building bonus stat (the largest)
     const ls = kind === 'library' ? libraryStatOf(bonus) : null;
     if (kind) c = { kind, id: den ? den.id : kind === 'fortress' ? `bld:${q},${r}` : `${kind}:${q},${r}`, q, r, source: f.label || f.id || kind, ...(den ? { den: 1 } : {}), ...(ls ? { stat: ls } : {}) };
