@@ -25,6 +25,9 @@ const _fields = new Map();   // `${seed}|q,r` → [centre …] — every buildin
 const key = (seed, q, r) => `${seed}|${q},${r}`;
 const inVillage = (seed, q, r) => !!villageAround(seed, q, r) || !!villageRoadAt(seed, q, r);
 
+export const STAT_ORDER = ['vitality', 'world', 'matter', 'will'];
+const libraryStatOf = (bonus) => { let st = null; try { st = bonus?.stat; } catch {} if (!st) return null; const ks = STAT_ORDER.filter(k => Number(st[k]) > 0); return ks.sort((x, y) => Number(st[y]) - Number(st[x]) || STAT_ORDER.indexOf(x) - STAT_ORDER.indexOf(y))[0] || null; };
+export const STAT_LABEL = { vitality: 'Vitality', world: 'World', matter: 'Matter', will: 'Will' };
 function centreAt(seed, q, r) {
   const k = key(seed, q, r);
   if (_centre.has(k)) return _centre.get(k);
@@ -33,7 +36,9 @@ function centreAt(seed, q, r) {
   if (f && !f.part && f.kind !== 'wall' && f.kind !== 'bridge' && !inVillage(seed, q, r)) {
     const bonus = buildingBonus(seed, q, r, f), den = denAt(seed, q, r);
     const kind = den || bonus?.power?.kind === 'fortress' ? 'fortress' : bonus?.dungeon || bonus?.power?.kind === 'learn' ? 'library' : bonus?.power?.kind === 'skill' ? 'shrine' : null;
-    if (kind) c = { kind, id: den ? den.id : kind === 'fortress' ? `bld:${q},${r}` : `${kind}:${q},${r}`, q, r, source: f.label || f.id || kind, ...(den ? { den: 1 } : {}) };
+    // a library's own stat (user 2026-12-30: "No Will of 20+ to reach the Library") = its building bonus stat (the largest)
+    const ls = kind === 'library' ? libraryStatOf(bonus) : null;
+    if (kind) c = { kind, id: den ? den.id : kind === 'fortress' ? `bld:${q},${r}` : `${kind}:${q},${r}`, q, r, source: f.label || f.id || kind, ...(den ? { den: 1 } : {}), ...(ls ? { stat: ls } : {}) };
   }
   if (_centre.size > 80000) _centre.clear();
   _centre.set(k, c);
@@ -63,24 +68,29 @@ export function fieldsAt(seed, q, r, { gone = null, stands = null } = {}) {
 }
 
 // May a unit step onto (q, r) with action `code` ('A' tile Attack | 'M' | 'EM')? `stats` = its four stats now
-// ({ vitality, world, matter, will }). → null (it may) | { kind, field, why } (it may not — the first field that bars it).
+// ({ vitality, world, matter, will }). → null (it may) | { kind, field, why, note } (it may not; `note` = the short
+// vanishing text for the walker's screen, user 2026-12-30).
+// Overlapping fields (user 2026-12-30, phone lair test): the NEAREST building's field alone rules the hex — a lair's keep
+// field over a Shrine's left 18% of lairs with no enterable neighbour when every field barred.
+// A library field (user 2026-12-30) takes 20+ in THAT library's stat (its building bonus stat; was: any one of the four).
 export function fieldBars(seed, q, r, code, stats, opts = {}) {
-  for (const f of fieldsAt(seed, q, r, opts)) {
+  for (const f of fieldsAt(seed, q, r, opts).slice(0, 1)) {
     if (f.kind === 'library') {
-      const best = Math.max(0, ...['vitality', 'world', 'matter', 'will'].map(s => Number(stats?.[s]) || 0));
-      if (best < LIBRARY_STAT) return { kind: f.kind, field: f, why: `the energy field of the ${f.source} — a stat of ${LIBRARY_STAT}+ enters it (yours: ${best} at most)` };
+      const need = f.stat ? [f.stat] : STAT_ORDER, best = Math.max(0, ...need.map(s => Number(stats?.[s]) || 0));
+      if (best < LIBRARY_STAT) return { kind: f.kind, field: f, why: `the energy field of the ${f.source} — ${f.stat ? `${STAT_LABEL[f.stat]}` : 'a stat'} of ${LIBRARY_STAT}+ enters it (yours: ${best})`,
+        note: `No ${f.stat ? STAT_LABEL[f.stat] : 'stat'} of ${LIBRARY_STAT}+ to reach the ${f.source}` };
     } else if (f.kind === 'shrine') {
-      if (code !== 'M') return { kind: f.kind, field: f, why: `the field of the ${f.source} — only a Move enters it, not ${code === 'A' ? 'an Attack' : 'an Empty Move'}` };
+      if (code !== 'M') return { kind: f.kind, field: f, why: `the field of the ${f.source} — only a Move enters it, not ${code === 'A' ? 'an Attack' : 'an Empty Move'}`, note: `No Move to reach the ${f.source}` };
     } else if (f.kind === 'fortress') {
-      if (code !== 'A') return { kind: f.kind, field: f, why: `the field of the ${f.source} — only an Attack aimed at the hex enters it, not ${code === 'M' ? 'a Move' : 'an Empty Move'}` };
+      if (code !== 'A') return { kind: f.kind, field: f, why: `the field of the ${f.source} — only an Attack aimed at the hex enters it, not ${code === 'M' ? 'a Move' : 'an Empty Move'}`, note: `No Attack to reach the ${f.source}` };
     }
   }
   return null;
 }
 // The action a walker should use to step onto (q, r): 'M' into a shrine field, 'A' into a keep field, else `preferred`
-// (a library field takes no action code — it needs the stat). Two fields wanting different codes: the nearest wins.
+// (a library field takes no action code — it needs the stat). Overlapping fields: the nearest alone.
 export function fieldCode(seed, q, r, preferred, opts = {}) {
-  for (const f of fieldsAt(seed, q, r, opts)) {
+  for (const f of fieldsAt(seed, q, r, opts).slice(0, 1)) {   // the nearest field alone (as fieldBars)
     if (f.kind === 'shrine') return 'M';
     if (f.kind === 'fortress') return 'A';
   }

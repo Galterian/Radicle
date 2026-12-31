@@ -106,7 +106,7 @@ import { loadFeatures, featureAt, featureImage, onFeaturesChanged, isVacantHex, 
 import { buildingBonusAt } from './building-bonus.js';
 import { loadBigFeatures, bigFeatureAt, bigFeatureImage, onBigFeaturesChanged } from './bigfeature.js';
 import { denAt } from './dens.js';
-import { fieldsAt } from './building-fields.js';
+import { fieldsAt, FIELD_RADIUS, LIBRARY_STAT, STAT_LABEL } from './building-fields.js';
 
 const ALLIANCE_COLOR = {
   'player':   '#6ad9ff',
@@ -774,6 +774,62 @@ export function createRenderer(canvas, state) {
     if (pending && !bandRaf) bandRaf = requestAnimationFrame(() => { bandRaf = 0; render(); });
   }
   // Units in a band: a dot each in its colour (my hero gold-rimmed), constant on screen; foes out of sight stay hidden.
+  // Empire borders (user 2026-12-30, zoomed-out map): each ruler's realm (main.js updateEmpires) as one soft blob in its
+  // colour — the union of discs round its villages / vassal outposts / yards — with a thin rim; under the units.
+  let _empCanvas = null;
+  function drawEmpires() {
+    const emp = state.ui?.empires || [];
+    if (!emp.length) return;
+    const unit = hexToPixel(1, 0).x - hexToPixel(0, 0).x;   // one hex step in world px
+    _empCanvas ||= document.createElement('canvas');
+    if (_empCanvas.width !== canvas.width || _empCanvas.height !== canvas.height) { _empCanvas.width = canvas.width; _empCanvas.height = canvas.height; }
+    const oc = _empCanvas.getContext('2d');
+    for (const e of emp) {
+      if (!e.members?.length) continue;
+      const col = `hsl(${e.hue}, 70%, 55%)`;
+      const discs = (k) => { oc.beginPath(); for (const m of e.members) { const P = hexToPixel(m.q, m.r), rx = m.rad * unit * k; oc.moveTo(P.x + rx, P.y); oc.ellipse(P.x, P.y, rx, rx * H_SQUASH, 0, 0, Math.PI * 2); } oc.fill(); };
+      oc.setTransform(1, 0, 0, 1, 0, 0); oc.clearRect(0, 0, _empCanvas.width, _empCanvas.height); oc.setTransform(ctx.getTransform());
+      oc.globalCompositeOperation = 'source-over'; oc.fillStyle = col; discs(1);   // the union drawn once: no stacked alpha
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 0.13; ctx.drawImage(_empCanvas, 0, 0); ctx.restore();
+      oc.globalCompositeOperation = 'destination-out'; discs(Math.max(0.5, 1 - 2.5 / (unit * zoom * 9)));   // the rim: minus a smaller union
+      oc.globalCompositeOperation = 'source-over';
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 0.55; ctx.drawImage(_empCanvas, 0, 0); ctx.restore();
+      const P0 = hexToPixel(e.members[0].q, e.members[0].r);   // the ruler's name over its first village
+      ctx.save(); ctx.font = `${12 / zoom}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.fillStyle = `hsla(${e.hue}, 80%, 75%, 0.85)`;
+      ctx.fillText(`👑 ${e.name}`, P0.x, P0.y - e.members[0].rad * unit * H_SQUASH - 4 / zoom); ctx.restore();
+    }
+  }
+  // Library domes (user 2026-12-30): a shining dome over each library's energy field in the colour of the stat it takes
+  // 20+ of, labelled "<Stat> 20+" — over the hex tint, under the units.
+  const DOME_RGB = { vitality: '106,217,159', world: '106,156,227', matter: '227,102,102', will: '208,138,224' };
+  function drawLibraryDomes(tiles) {
+    const seen = new Map();
+    for (const t of tiles) {
+      if (!inView(t.x, t.y)) continue;
+      for (const f of fieldsAt(state.map.seed, t.q, t.r)) if (f.kind === 'library' && !seen.has(f.id)) seen.set(f.id, f);
+    }
+    if (!seen.size) return;
+    const unit = hexToPixel(1, 0).x - hexToPixel(0, 0).x, R = (FIELD_RADIUS + 0.5) * unit;
+    for (const f of seen.values()) {
+      const P = hexToPixel(f.q, f.r), rgb = DOME_RGB[f.stat] || '150,110,255', ry = R * H_SQUASH, top = P.y - ry - R * 0.55;
+      ctx.save();
+      ctx.beginPath(); ctx.moveTo(P.x - R, P.y);   // the dome: a cap rising over the field's ellipse
+      ctx.bezierCurveTo(P.x - R, top - R * 0.15, P.x + R, top - R * 0.15, P.x + R, P.y);
+      ctx.ellipse(P.x, P.y, R, ry, 0, 0, Math.PI); ctx.closePath();
+      let g = ctx.createLinearGradient(P.x, top, P.x, P.y + ry);
+      g.addColorStop(0, `rgba(${rgb},0.34)`); g.addColorStop(0.55, `rgba(${rgb},0.12)`); g.addColorStop(1, `rgba(${rgb},0.24)`);
+      ctx.fillStyle = g; ctx.fill();
+      ctx.lineWidth = 1.5 / zoom; ctx.strokeStyle = `rgba(${rgb},0.8)`; ctx.stroke();
+      g = ctx.createRadialGradient(P.x - R * 0.35, top + R * 0.25, 1, P.x - R * 0.35, top + R * 0.25, R * 0.5);   // the shine
+      g.addColorStop(0, 'rgba(255,255,255,0.45)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g; ctx.fill();
+      const label = `${STAT_LABEL[f.stat] || 'A stat'} ${LIBRARY_STAT}+`, apex = P.y + 0.75 * (top - R * 0.15 - P.y);   // its need, just over the dome
+      ctx.font = `bold ${14 / Math.max(zoom, 0.6)}px system-ui, sans-serif`; ctx.textAlign = 'center';
+      ctx.lineWidth = 3 / zoom; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.strokeText(label, P.x, apex - 4 / zoom);
+      ctx.fillStyle = `rgb(${rgb})`; ctx.fillText(label, P.x, apex - 4 / zoom);
+      ctx.restore();
+    }
+  }
   function drawBandUnits(positions, sightSet, alpha = 1) {
     if (alpha <= 0.01) return;
     const mySide = sideOf(state.entities.find(x => x.isSelf)?.alliance || 'player');
@@ -917,6 +973,7 @@ export function createRenderer(canvas, state) {
       const pa = zoom >= SKETCH_LO + BAND_FADE.painted ? 0 : zoom <= SKETCH_LO ? 1 : (SKETCH_LO + BAND_FADE.painted - zoom) / BAND_FADE.painted;
       if (pa < 1) drawBand('sketch', 1);
       drawBand('painted', pa);
+      drawEmpires();
       drawBandUnits(positions, sightSet0);
       return;
     }
@@ -966,16 +1023,19 @@ export function createRenderer(canvas, state) {
       }
     }
     // Building fields (user 2026-12-29, js/building-fields.js): a faint tint on each hex of one — violet: a library's
-    // energy field (a stat of 20+ enters), gold: a shrine's (only a Move), red: a keep's / den's (only an Attack-step)
+    // energy field (20+ of its stat enters — tinted in that stat's colour), gold: a shrine's (only a Move), red: a keep's / den's (only an Attack-step)
     if (zoom >= 0.6) {
       const FIELD_TINT = { library: 'rgba(150,110,255,0.14)', shrine: 'rgba(255,215,90,0.13)', fortress: 'rgba(255,90,70,0.13)' };
+      // a library's field in the colour of the stat it takes 20+ of (user 2026-12-30; the stat chips' colours, style.css .chip.<stat>)
+      const LIB_TINT = { vitality: 'rgba(106,217,159,0.2)', world: 'rgba(106,156,227,0.2)', matter: 'rgba(227,102,102,0.2)', will: 'rgba(208,138,224,0.2)' };
       for (const t of tiles) {
         if (!inView(t.x, t.y)) continue;
         const f = fieldsAt(state.map.seed, t.q, t.r)[0];
         if (!f) continue;
-        hexPath(t.x, t.y); ctx.fillStyle = FIELD_TINT[f.kind]; ctx.fill();
+        hexPath(t.x, t.y); ctx.fillStyle = f.kind === 'library' && LIB_TINT[f.stat] ? LIB_TINT[f.stat] : FIELD_TINT[f.kind]; ctx.fill();
       }
     }
+    drawLibraryDomes(tiles);   // at every tile zoom (the phone plays below 0.6, where the hex tint is off)
     ctx.save();
     ctx.setLineDash([3, 5]);
     ctx.strokeStyle = '#1c2230';

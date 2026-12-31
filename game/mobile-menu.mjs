@@ -240,6 +240,11 @@ export async function planOf(body, file, deps = {}) {
     // test_near 'inside' (same day, API only): the hero starts by the centre of the spawn village (mobile-entry)
     if (body?.test_near === 'inside' || body?.test_near === 'outpost') rep.TEST_START_VILLAGE = body.test_near;
   if (body?.test_raid === 'village') Object.assign(rep, { TEST_RAID_TARGET: 'village', RAID_WAIT_TURNS: '6', RAID_COOLDOWN_TURNS: '10' });   // 2026-12-25: a village-target raid soon
+    // test_ruler (2026-12-30, API only): the hero claims a village at once (peer TEST_RULER) — 'near': one of its
+    // nearest, 'far': the nearest one > 20 hexes off (the village it stands by stays unruled → its leader offers pacts)
+    if (body?.test_ruler === 'near' || body?.test_ruler === 'far') Object.assign(rep, { TEST_RULER: '1', ...(body.test_ruler === 'far' ? { TEST_RULER_FAR: '1' } : {}) });
+    // test_life (2026-12-30, API only): the hero starts with that much life (peer TEST_LIFE) — the lair guardians test
+    if (/^\d{1,3}$/.test(String(body?.test_life ?? '')) && Number(body.test_life) > 0) rep.TEST_LIFE = String(Math.min(200, Number(body.test_life)));
     return { private: true, dimName, dimId: jp.privateDimId(dimName), env: { ...jp.PRIVATE_TEST_ENV, TEST_MODE: mode, ...rep } };
   };
   // proposals: "with other teams' proposals" (profile-ui.js; mobile-entry compiles them into the game's catalog)

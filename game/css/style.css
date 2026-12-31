@@ -1260,8 +1260,21 @@ html.mobile #deck-row { max-width: 100%; }
 #object-card .oc-break.armed { border-color: #6ad99f; color: #b8f5d2; background: #10261b; }
 #object-card .oc-talk-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; width: 100%; }
 /* the grouped option table (2026-12-29, item 8) */
-#object-card .oc-talk-table { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; margin-top: 6px; width: 100%; }
-#object-card .oc-talk-group { display: flex; flex-direction: column; gap: 3px; padding: 4px; border: 1px solid #2a3a52; border-radius: 6px; background: #0d1520; min-width: 0; }
+/* 2026-12-30: packed columns, not grid rows — a short group no longer stretches to its row's tallest one (the holes);
+   groups are see-through, only the buttons have a fill */
+#object-card .oc-talk-table { column-width: 230px; column-gap: 5px; margin-top: 4px; width: 100%; }
+#object-card .oc-talk-group { display: flex; flex-direction: column; gap: 2px; padding: 3px; border: 1px solid #2a3a52; border-radius: 6px; background: transparent; min-width: 0;
+  break-inside: avoid; page-break-inside: avoid; margin: 0 0 5px; }
+/* the whole talk card is see-through: no card fill, only translucent grey tiles; text keeps a shadow over the map */
+#object-card:has(.oc-talk-table) { background: transparent; box-shadow: none; border-color: #8a8a8a66; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+#object-card:has(.oc-talk-table) img { background: transparent; border-color: #8a8a8a66; }
+#object-card:has(.oc-talk-table) .oc-pill { background: #5a5a5a59; }
+#object-card .oc-talk-group, #object-card .oc-talk-group.g-realm, #object-card .oc-talk-group.g-politics { border-color: #9a9a9a55; }
+#object-card .oc-talk-head { border-bottom-color: #9a9a9a44 !important; }
+#object-card .oc-talk-table .oc-talk, #object-card .oc-talk-bye .oc-talk { background: #6e6e6e59; border-color: #b4b4b480; color: #f2f2f2; }
+#object-card .oc-talk-table .oc-talk:hover:not([disabled]) { background: #8c8c8c73; }
+#object-card .oc-talk-table .oc-talk.ready { border-color: #ffd66e; color: #ffe9a8; }
+#object-card .oc-talk-table .oc-talk.armed { border-color: #6ad99f; color: #b8f5d2; background: #4a7a5e59; }
 #object-card .oc-talk-head { font-size: 11px; font-weight: 600; color: #9fb6d4; letter-spacing: .02em; padding: 0 2px 2px; border-bottom: 1px solid #22314a; margin-bottom: 1px; }
 #object-card .oc-talk-group .oc-talk { font-size: 12px; padding: 3px 6px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
 #object-card .oc-talk-group.g-realm { border-color: #6b5a24; } #object-card .oc-talk-group.g-realm .oc-talk-head { color: #e6c766; }

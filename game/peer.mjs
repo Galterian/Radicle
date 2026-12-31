@@ -1112,6 +1112,12 @@ if (CHARACTER_ID) {
   };
 }
 entity.lifeMaxBase = entity.lifeMax;   // before token / tile bonuses (general_ux_hitpoints_calculations)
+// TEST_LIFE=n (2026-12-30, test games only — the phone lair test: a 4-life hero fell to the guardians before it stood
+// beside the lair): a player hero starts with n life (others read it from my snapshot as always)
+if (/^\d{1,3}$/.test(String(ENV.TEST_LIFE || '')) && entity.kind === 'character' && !IS_COMPANION && Number(ENV.TEST_LIFE) > 0) {
+  entity.lifeMax = entity.lifeMaxBase = entity.life = Number(ENV.TEST_LIFE);
+  console.log(`[${PEER_LABEL}] test: I start with ${entity.life} life (TEST_LIFE)`);
+}
 // Phantom ∀ (user 2026-12-06, flags.everyStartPerm): a companion may enter holding a permanent of its owner's cast —
 // no card (temporary: nothing goes to a discard pile when it falls). Env START_PERMS = csv of effect ids.
 for (const id of String(ENV.START_PERMS || '').split(',').filter(Boolean)) if (IS_COMPANION && EFFECT_RULES[id]?.permanent) { entity.permanents.add(id); console.log(`[${PEER_LABEL}] I enter holding ${id} (no card)`); }
@@ -6393,7 +6399,9 @@ async function doResolution() {
     tileOf: (id) => { const v = view.get(id); return v && Number.isInteger(v.tile_q) ? { q: v.tile_q, r: v.tile_r } : null; },
     // a unit stands on a tile only when it acts this action (the doResolution occupancy rule, shared state only: a ghost
     // whose life-0 word some nodes missed must not block a banish / teleport tile on those — private run 2026-11-30 T7.R3)
-    isFree: (q, r) => dimMap.has(q, r) && !obstacleAt(q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && ![...view.values()].some(v => v && v.life > 0 && v.tile_q === q && v.tile_r === r && (TEST_OCC_ANY_SNAPSHOT || effActorsNow.has(v.peer_id))),
+    // terrain from the seed only (2026-12-30, swarm-0658: dimMap.has = the hexes this peer has explored — a Teleportation
+    // landed on different tiles on different peers)
+    isFree: (q, r) => hexWalkableAt(MAP_SEED, q, r) && !obstacleAt(q, r) && !isLabyrinthWallAt(MAP_SEED, q, r) && ![...view.values()].some(v => v && v.life > 0 && v.tile_q === q && v.tile_r === r && (TEST_OCC_ANY_SNAPSHOT || effActorsNow.has(v.peer_id))),
     // Known free tiles within d hexes of (q,r), sorted — the same list on every peer.
     freeTilesWithin: (q, r, d) => {
       const seen = new Set([`${q},${r}`]); let ring = [{ q, r }]; const out = [];
@@ -6964,7 +6972,9 @@ async function doResolution() {
   if (!quiet && vetoed.has(PEER_ID_STRING)) {
     const it = moveIntents.find(x => x.actor === PEER_ID_STRING), why = vetoed.get(PEER_ID_STRING);
     log(`[${PEER_LABEL}] my step${it ? ` to (${it.dest.q},${it.dest.r})` : ''} T${hg.turn}.R${hg.round + 1} is refused — ${why}`);
-    if (IS_HUMAN) broadcastUI(handMsg({ notice: `🚧 Your step${it ? ` to (${it.dest.q},${it.dest.r})` : ''} is blocked — ${why}. Your journey goes around it.` }));
+    // a building field (user 2026-12-30): a short vanishing text too — "No Attack to reach the Keep", "No Will of 20+ …"
+    const fieldNote = fieldRefused.get(PEER_ID_STRING)?.note;
+    if (IS_HUMAN) broadcastUI(handMsg({ notice: `🚧 Your step${it ? ` to (${it.dest.q},${it.dest.r})` : ''} is blocked — ${why}. Your journey goes around it.`, ...(fieldNote ? { field_note: fieldNote } : {}) }));
   }
   if (TEST_MOVE_LOG && hg.action <= TEST_MOVE_LOG) for (const it of moveIntents) log(`[${PEER_LABEL}] move log T${hg.turn}.R${hg.round + 1}: ${it.actor} ${it.action} → (${it.dest.q},${it.dest.r}) ${vetoed.get(it.actor) || 'ok'}; holders there ${JSON.stringify(occupiedNow.get(`${it.dest.q},${it.dest.r}`) || [])}; acting ${actingNow.size}; obstacle ${!!obstacleAt(it.dest.q, it.dest.r)}`);
 
@@ -15842,7 +15852,11 @@ function convTarget(c) {
   if (!c.v || c.follower || c.mine || !IS_HUMAN || IS_COMPANION || SHADOW_OF || !isOutpostT(villageTemplate(c.v))) return null;
   const A = convertLordFor(c.v.q, c.v.r, true);
   if (!A || A.id === c.v.id || realmNow().vassals.some(x => x.target === c.v.id && x.v === A.id && x.status === 'vassal')) return null;
-  const res = villageResidents(MAP_SEED, c.v), alive = res.filter(r => (peersPublic.get(`peer:${r.label}`)?.life ?? 0) > 0).length;
+  // down = seen dead, or fallen (`vgone:`) and not back yet — a resident never spawned is NOT down (2026-12-30, phone
+  // 0.217.0: VILLAGE_MAX_MOBILE leaves some unspawned → "3/6 stand" and Oozeheap yielded without a fight)
+  const gone = villageGoneMap(ledgerEdits(villageLedgerWithMine()));
+  const down = (r) => { const p = peersPublic.get(`peer:${r.label}`); if (p && (p.life ?? 0) <= 0) return true; const t = gone.get(r.label); if (!Number.isFinite(t)) return false; const d = GAMEMODELS?.npcs?.[r.npc] ? respawnDelay(GAMEMODELS.npcs[r.npc]) : null; return !Number.isFinite(d) || hg.turn - t < d; };
+  const res = villageResidents(MAP_SEED, c.v), alive = res.filter(r => !down(r)).length;
   const far = convertPenalty(_hd(A, c.v));
   return { A, beaten: res.length > 0 && alive * 2 <= res.length, alive, all: res.length, far, rep: (c.rep ?? 0) - far };   // rep: my relationship less the distance penalty
 }
@@ -18303,6 +18317,7 @@ function fortressesNearForUI(radius = 12) {
     if (!fz) { const df = denFortress(MAP_SEED, q0 + dq, r0 + dr); if (df && statBuyTargetStands(df.id, gone)) fz = df; }   // a Den / Lair / Hive (2026-12-10)
     if (!fz || seen.has(fz.id)) continue;   // a multi-hex building answers on each of its hexes: once
     seen.add(fz.id);
+    if (fz.den) { let st = null; try { st = realmNow().vassalOf(`den:${fz.q},${fz.r}`); } catch {} if (st && st.lord === PEER_ID_STRING) continue; }   // my own vassal yard: nothing to buy (2026-12-30, swarm-1601 re-bought one 12×)
     const dist = fortressDistance(fz, q0, r0);
     const tw = gone.get(`made:${fz.q},${fz.r}`)?.made?.bonus?.tower;   // 2026-11-30: a player tower — its element, whose
     out.push({ building: `${fz.q},${fz.r}`, q: fz.q, r: fz.r, stat: fz.stat, value: fz.value, dist, ...(fz.den ? { den: 1 } : {}), near: dist <= FORTRESS.near, bank: entity.fortressBank?.id === fz.id ? entity.fortressBank.bank : 0,
@@ -18313,7 +18328,8 @@ function fortressesNearForUI(radius = 12) {
     const w = wallTargetAt(MAP_SEED, t.q, t.r, bw);
     if (w) out.push({ building: `${w.q},${w.r}`, q: w.q, r: w.r, stat: w.stat, value: w.value, dist: 1, near: true, wall: 1, label: w.source, ...(w.village ? { village: 1 } : {}), bank: entity.fortressBank?.id === w.id ? entity.fortressBank.bank : 0 });
   }
-  return out.sort((a, b) => a.dist - b.dist || a.q - b.q || a.r - b.r).slice(0, 12);
+  const sorted = out.sort((a, b) => a.dist - b.dist || a.q - b.q || a.r - b.r);
+  return [...sorted.slice(0, 12), ...sorted.slice(12).filter(f => f.den)];   // + lairs past the 12 (2026-12-30: a village's keeps filled them)
 }
 
 // -------- team gate (user ruling 2026-11-13) --------

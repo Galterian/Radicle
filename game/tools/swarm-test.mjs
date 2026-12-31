@@ -25,7 +25,8 @@ import { legalPick, safePick } from '../charges.mjs';   // 2026-11-30: card pick
 import { seedMathRandom } from '../seeded-random.mjs';
 import { raidHead } from '../village-raid.mjs';   // the realm walk (2026-12-29): a village's leader = its raid head
 import { villageById, villagesNear, isVillageWallAt, setVillageCatalog, gameModelsCatalogTries, testCatalogOverrides } from '../js/villages.js';
-if (process.env.SWARM_REALM_WALK === '1') {   // the peers' catalog + their test overrides, or raidHead knows no village
+import { fieldsAt, fieldCode } from '../js/building-fields.js';   // SWARM_GOTO (2026-12-30): the walk keeps out of library / shrine / keep fields
+if (process.env.SWARM_REALM_WALK === '1' || process.env.BOT_FORTRESS === '1') {   // (+ BOT_FORTRESS 2026-12-30: village keeps block the path)  the peers' catalog + their test overrides, or raidHead knows no village
   const hit = gameModelsCatalogTries([path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'gamemodels', 'catalog.json'), path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'gamemodels', 'catalog.json')]).find(f => fs.existsSync(f));
   if (hit) setVillageCatalog(testCatalogOverrides(JSON.parse(fs.readFileSync(hit, 'utf8')), process.env));
   console.log(`[swarm] realm walk: GameModels ${hit || 'NOT FOUND'}`);
@@ -87,7 +88,7 @@ const isWallsBuilding = (seed, q, r) => {
   if (!_wallsMemo.has(k)) { let w = false; try { const b = buildingBonusAt(seed, q, r); w = b?.kind === 'building' && b.bonus?.power?.kind === 'walls'; } catch {} _wallsMemo.set(k, w); }
   return _wallsMemo.get(k);
 };
-const wallsNear = (seed, c, R) => hexesWithin(c, R).filter(h => isWallsBuilding(seed, h.q, h.r)).map(h => ({ ...h, d: hexDistance(c, h) })).sort((x, y) => x.d - y.d || x.q - y.q || x.r - y.r)[0] || null;
+const wallsNear = (seed, c, R) => hexesWithin(c, R).filter(h => isWallsBuilding(seed, h.q, h.r) && buildingKind(seed, h.q, h.r) !== 'f')   /* not a keep: nobody stands on it (2026-12-30, swarm-12301231) */.map(h => ({ ...h, d: hexDistance(c, h) })).sort((x, y) => x.d - y.d || x.q - y.q || x.r - y.r)[0] || null;
 // Buildings within R of c, nearest first (fortress: only with withFortress).
 const buildingsNear = (seed, c, R, withFortress = false) => hexesWithin(c, R).filter(h => { const b = buildingKind(seed, h.q, h.r); return b === 'b' || (withFortress && b === 'f'); })
   .map(h => ({ ...h, d: hexDistance(c, h) })).sort((x, y) => x.d - y.d || x.q - y.q || x.r - y.r);
@@ -95,7 +96,7 @@ const walkableAt = (seed, q, r) => { try { return biomeFor(seed).isWalkable(q, r
 // The hex `ahead` steps along a breadth-first path from `from` toward `to` (walkable, no village wall; at most `maxNodes`
 // visited — the visited hex nearest `to` is the goal when `to` is farther), or null (2026-12-30: labyrinths, walls).
 const PATH_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
-const pathStep = (seed, from, to, ahead = 3, maxNodes = 2500) => {
+const pathStep = (seed, from, to, ahead = 3, maxNodes = 2500, occ = null, needGoal = false) => {   // occ: Set of 'q,r' units stand on
   const key = (t) => `${t.q},${t.r}`, prev = new Map([[key(from), null]]), queue = [from];
   let best = from, bestD = hexDistance(from, to), head = 0;
   while (head < queue.length && prev.size < maxNodes) {
@@ -104,7 +105,7 @@ const pathStep = (seed, from, to, ahead = 3, maxNodes = 2500) => {
       const n = { q: cur.q + dq, r: cur.r + dr }, k = key(n);
       if (prev.has(k)) continue;
       const atGoal = n.q === to.q && n.r === to.r;
-      if (!atGoal && (!walkableAt(seed, n.q, n.r) || (() => { try { return isVillageWallAt(seed, n.q, n.r); } catch { return false; } })())) continue;
+      if (!atGoal && (occ?.has(k) || !walkableAt(seed, n.q, n.r) || (() => { try { return isVillageWallAt(seed, n.q, n.r); } catch { return false; } })())) continue;
       prev.set(k, cur);
       const d = hexDistance(n, to);
       if (d < bestD) { best = n; bestD = d; }
@@ -112,7 +113,7 @@ const pathStep = (seed, from, to, ahead = 3, maxNodes = 2500) => {
       queue.push(n);
     }
   }
-  if (best === from) return null;
+  if (best === from || (needGoal && bestD > 0)) return null;   /* needGoal: no way to the goal itself = null, not the nearest dead end */
   const path = [best];
   while (prev.get(key(path[0])) && key(prev.get(key(path[0]))) !== key(from)) path.unshift(prev.get(key(path[0])));
   return path[Math.min(ahead, path.length) - 1];
@@ -171,7 +172,34 @@ function startAgent(peerId, port, attempt = 0) {
     if (a.banAvoided <= 3 || a.banAvoided % 20 === 0) console.log(`[swarm] ${peerId.slice(0, 14)} charge ban: ${code} forbidden (${String(bn[code]).slice(0, 60)}) → ${alt} (${a.banAvoided})`);
     return { kind: 'queue', slots: [alt === 'EM' || alt === 'EP' ? 'EMPTY' : idx(alt)], skills: [] };
   };
-  const send = o => { try { ws.send(JSON.stringify(chargeSafe(o))); } catch {} };
+  // Unstick (2026-12-30, swarms 1105 / 1203: the ruler stepped into a village keep 36–49 actions running — the peer walks
+  // straight at the target): a move target sent while my last move left me where I was goes to the next hex of a
+  // breadth-first path instead, whichever plan branch chose it.
+  const unstick = (o) => {
+    if (o?.kind === 'queue') { const s0 = o.slots?.[0]; a._qmove = s0 === 'EMPTY' || ['M', 'A'].includes(typeof s0 === 'number' ? a.hand[s0]?.code : s0); return o; }
+    if (o?.kind !== 'target' || !a._qmove || !o.target || !a.map?.seed) return o;
+    const me = a.peers.get(peerId);
+    if (!me || !Number.isInteger(me.tile_q)) return o;
+    const tp = typeof o.target === 'string' ? a.peers.get(o.target) : null;
+    const t = tp ? (Number.isInteger(tp.tile_q) ? { q: tp.tile_q, r: tp.tile_r } : null) : o.target;
+    if (!t || !Number.isInteger(t.q)) return o;
+    const here = { q: me.tile_q, r: me.tile_r }, was = a._moveFrom;
+    a._moveFrom = here;
+    if (process.env.SWARM_MOVE_TRACE && new RegExp(process.env.SWARM_MOVE_TRACE).test(peerId) && was && was.q === here.q && was.r === here.r) {   // which plan branch sends a stuck move (2026-12-30)
+      const at = (new Error().stack || '').split('\n').filter(l => /swarm-test\.mjs:\d+/.test(l)).slice(2, 3).map(l => (/swarm-test\.mjs:(\d+)/.exec(l) || [])[1]).join('');
+      console.log(`[swarm] ${peerId.slice(0, 14)} move trace: line ${at} → ${tp ? `peer ${String(o.target).slice(0, 18)}` : ''}(${t.q},${t.r}) from (${here.q},${here.r})`);
+    }
+    const blockedNext = hexDistance(here, t) === 1 && !walkableAt(a.map.seed, t.q, t.r);   // an adjacent keep / wall: the peer refuses it every time
+    if (!was || was.q !== here.q || was.r !== here.r || (hexDistance(here, t) <= 1 && !blockedNext)) return o;
+    if (blockedNext) { a.unstuck = (a.unstuck || 0) + 1; return { ...o, target: null }; }
+    const st = pathStep(a.map.seed, here, t, 1, 2500, occNow());
+    if (!st) return o;
+    a.unstuck = (a.unstuck || 0) + 1;
+    if (a.unstuck % 10 === 1) console.log(`[swarm] ${peerId.slice(0, 14)} unstick: (${here.q},${here.r}) → (${st.q},${st.r}) on the way to (${t.q},${t.r}) (#${a.unstuck})`);
+    return { ...o, target: { q: st.q, r: st.r } };
+  };
+  const send = o => { try { ws.send(JSON.stringify(chargeSafe(unstick(o)))); } catch {} };
+  function occNow() { return new Set([...a.peers.values()].filter(p => p.peer_id !== peerId && (p.life ?? 0) > 0 && Number.isInteger(p.tile_q)).map(p => `${p.tile_q},${p.tile_r}`)); }
   ws.addEventListener('open', () => send({ kind: 'bot_driver' }));   // Phase C: no player watches this hero (its talks stay templates)
   ws.onclose = () => { if (!a.me && attempt < 10) setTimeout(() => startAgent(peerId, port, attempt + 1), 2000); };
   const isAction = c => !!c && c.kind === 'action';
@@ -284,20 +312,33 @@ function startAgent(peerId, port, attempt = 0) {
     const fz = (a.fortresses || []).filter(f => process.env.BOT_FORTRESS_DEN !== '1' || f.den)[0];   // BOT_FORTRESS_DEN=1: lairs only (not a village's own wall)
     if (!fz) return false;
     const keen = process.env.BOT_FORTRESS === '1';
-    if (fz.near && (!near || dist(near) > 1) && Math.random() < (keen ? 0.95 : 0.4)) {
+    // BOT_FORTRESS_DEN=1 (2026-12-30): only the test ruler (TEST_RULER_WHO) goes for lairs — its stat buy converts — and
+    // it keeps buying with the guardians beside it (they always are, next to their lair)
+    const denMode = process.env.BOT_FORTRESS_DEN === '1';
+    if (denMode && !(() => { try { return new RegExp(process.env.TEST_RULER_WHO || '^$').test(peerId.replace(/^peer:/, '')); } catch { return false; } })()) return false;
+    if (denMode && a.rounds % 8 === 0) console.log(`[swarm] ${peerId.slice(0, 14)} lair: ${(a.fortresses || []).length} fortresses, dens ${(a.fortresses || []).filter(f => f.den).map(f => `(${f.q},${f.r})@${f.dist}${f.near ? ' near' : ''}`).join(' ') || 'none'}; me (${me.tile_q},${me.tile_r}); enemy ${near ? dist(near) : '-'}`);
+    if (fz.near && (!near || dist(near) > 1 || denMode) && Math.random() < (keen ? 0.95 : 0.4)) {
       send({ kind: 'destroy', stat: fz.stat, building: fz.building }); send({ kind: 'lock' });
       a.fortressBuys = (a.fortressBuys || 0) + 1;
       return true;
     }
-    if (keen && !fz.near && (!near || dist(near) > 3)) {
+    if (keen && !fz.near && (!near || dist(near) > 3 || denMode)) {
       // The fortress hex itself blocks: walk to its neighbour nearest to me.
       const step = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]].map(([dq, dr]) => ({ q: fz.q + dq, r: fz.r + dr }))
         .sort((x, y) => hexDistance({ q: me.tile_q, r: me.tile_r }, x) - hexDistance({ q: me.tile_q, r: me.tile_r }, y))[0];
       // a keep / den raises a 4-hex field where only an Attack moves (item 13, 2026-12-29): step in with a tile Attack
       const atk = a.hand.findIndex(c => isAction(c) && c.code === 'A');
-      const via = fz.dist <= 5 ? step : (a.map?.seed && pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, step, 3)) || step;
-      if (fz.dist <= 5 && atk >= 0) { queue(atk, skillsFor('A')); a.fieldAttacks = (a.fieldAttacks || 0) + 1; }
+      const lib = (k) => { const [q, r] = k.split(',').map(Number); try { return fieldsAt(a.map.seed, q, r).some(f => f.kind === 'library'); } catch { return false; } };   // a library field: 20+ in a stat (the bots never have it)
+      const units = occNow(), occ = { has: (k) => units.has(k) || lib(k) }, libOnly = { has: lib };
+      const via = (a.map?.seed && (pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, step, 1, 2500, occ) || pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, step, 1, 2500, libOnly))) || step;   // units on every way out: wait at the exit, never straight into a keep   // the next hex of my path: the peer steps straight (swarm-0628: a Hatchery in the way, 41 refusals)
+      // the step's field picks the card (2026-12-30, phone lair test: a Magic Pool's shrine field round the lair bars EM and A)
+      const code = a.map?.seed ? (() => { try { return fieldCode(a.map.seed, via.q, via.r, fz.dist <= 5 ? 'A' : 'EM'); } catch (e) { if (!a._fcErr) { a._fcErr = 1; console.log('[swarm] fieldCode:', e.message); } return 'EM'; } })() : 'EM';
+      const mv = a.hand.findIndex(c => isAction(c) && c.code === 'M');
+      if (code === 'A' && atk >= 0) { queue(atk, skillsFor('A')); a.fieldAttacks = (a.fieldAttacks || 0) + 1; }
+      else if (code === 'M' && mv >= 0) queue(mv, skillsFor('M'));
       else queue('EMPTY', skillsFor('M', 'P'));
+      if (process.env.SWARM_MOVE_TRACE) console.log(`[swarm] den step: code ${code} atk ${atk} mv ${mv} hand ${a.hand.map(c => c?.code || c?.kind?.[0]).join('')}`);
+      if ((code === 'M' && mv < 0) || (code === 'A' && atk < 0)) send({ kind: 'discard', slots: a.hand.map((c, i) => c && !(isAction(c) && (c.code === 'M' || c.code === 'A')) ? i : -1).filter(i => i >= 0) });   // cycle the hand for the card the field needs
       send({ kind: 'target', target: via }); send({ kind: 'lock' });
       a.moves++;
       return true;
@@ -327,6 +368,7 @@ function startAgent(peerId, port, attempt = 0) {
       .flatMap(p => { try { return JSON.parse(p.traps_json || '[]'); } catch { return []; } }).filter(t => Number.isInteger(t.q) && Number.isInteger(t.r))
       .map(t => ({ ...t, d: hexDistance({ q: me.tile_q, r: me.tile_r }, { q: t.q, r: t.r }) })).sort((x, y) => x.d - y.d) : [];
     enemies.sort((x, y) => dist(x) - dist(y));
+    if (a.unreach?.size) { const k = enemies.filter(e => !a.unreach.has(`${e.tile_q},${e.tile_r}`)); enemies.length = 0; enemies.push(...k); }   // behind sealed keeps (2026-12-30)
     const near = enemies[0];
     // the realm (2026-12-29, SWARM_REALM_WALK=1): visit another village's people one by one (60 hexes, 30 rounds each) —
     // its leader (GateKeeper / an outpost's fighter) answers pacts and "bow to us" when I rule a village
@@ -351,6 +393,28 @@ function startAgent(peerId, port, attempt = 0) {
         if (lead && dist(lead) <= 3 && !a.gateWith) { a.villSeen.add(g.vid); a.realmGoal = null; a.gateWith = lead.peer_id; send({ kind: 'talk', npc: lead.peer_id }); console.log(`[swarm] ${peerId.slice(0, 14)} realm: talks to the leader of ${g.name}, ${String(lead.name || lead.npc_id).slice(0, 24)}`); }
       }
     }
+    // SWARM_GOTO=q,r (2026-12-30, phone lair test): walk there along the path until within 5 hexes (a lair's keep field
+    // is 4 — inside it only a tile Attack moves, and the den buy does that), around every building field on the way
+    if (process.env.SWARM_GOTO && a.map?.seed) {   /* the hand lists far dens too — walk until close, then the den buy takes over */
+      const [gq, gr] = process.env.SWARM_GOTO.split(',').map(Number), g = { q: gq, r: gr };
+      if (hexDistance({ q: me.tile_q, r: me.tile_r }, g) > 5) {
+        const here = `${me.tile_q},${me.tile_r}`;   // my last goto step left me in place: that hex is taken by someone I do not see
+        if (a.gotoLast?.from === here) (a.gotoBad ||= new Map()).set(a.gotoLast.to, a.rounds + 12);
+        for (const [k, until] of a.gotoBad || []) if (a.rounds > until) a.gotoBad.delete(k);
+        const seed = a.map.seed, units = new Set([...occNow(), ...(a.gotoBad?.keys() || [])]);
+        const field = (k) => { const [q, r] = k.split(',').map(Number); try { const fs = fieldsAt(seed, q, r); return fs.some(f => f.kind === 'library') || (hexDistance({ q, r }, g) > 5 && fs.length > 0); } catch { return false; } };   /* a library field never (no bot has a 20 stat) */
+        const occ = { has: (k) => units.has(k) || field(k) }, fieldsOnly = { has: field };
+        const st = pathStep(seed, { q: me.tile_q, r: me.tile_r }, g, 1, 40000, occ, true) || pathStep(seed, { q: me.tile_q, r: me.tile_r }, g, 1, 40000, fieldsOnly) || pathStep(seed, { q: me.tile_q, r: me.tile_r }, g, 1, 40000, { has: (k) => { const [q, r] = k.split(',').map(Number); try { return fieldsAt(seed, q, r)[0]?.kind === 'library'; } catch { return false; } } }) || g;   /* through a shrine / keep field with its card */   /* someone in the only gate: wait there; the whole way (a 2,500-node search ends in dead ends) */
+        a.gotoLast = { from: here, to: `${st.q},${st.r}` };
+        const code = (() => { try { return fieldCode(seed, st.q, st.r, 'EM'); } catch { return 'EM'; } })(), card = a.hand.findIndex(c => isAction(c) && c.code === code);
+        if (code !== 'EM' && card >= 0) queue(card, skillsFor(code)); else queue('EMPTY', skillsFor('M', 'P'));   // a shrine field: Move, a keep field: Attack
+        if (code !== 'EM' && card < 0) send({ kind: 'discard', slots: a.hand.map((c, i) => c && !(isAction(c) && (c.code === 'M' || c.code === 'A')) ? i : -1).filter(i => i >= 0) });   // no such card: cycle the hand at the turn's end
+        send({ kind: 'target', target: { q: st.q, r: st.r } }); send({ kind: 'lock' });
+        a.moves++; a.gotoSteps = (a.gotoSteps || 0) + 1;
+        if (a.gotoSteps % 10 === 1) console.log(`[swarm] ${peerId.slice(0, 14)} goto (${gq},${gr}): ${hexDistance({ q: me.tile_q, r: me.tile_r }, g)} hexes`);
+        return;
+      }
+    }
     // the test ruler goes first (2026-12-30): walk to the leader unless an enemy is adjacent — the talk itself is free
     if (process.env.SWARM_REALM_WALK === '1' && a.realmGoal && a.realmAt && Number.isInteger(a.realmAt.tile_q) && !(process.env.BOT_FORTRESS === '1' && a.rounds < 60 && (a.fortresses || []).some(f => f.den))   // a lair near first (BOT_FORTRESS)
         && dist(a.realmAt) > 2 && !(near && dist(near) <= 1)
@@ -364,7 +428,7 @@ function startAgent(peerId, port, attempt = 0) {
       }
       if (a.rushDetour && a.rounds > a.rushDetour.until) a.rushDetour = null;
       const goal = { q: a.realmAt.tile_q, r: a.realmAt.tile_r };
-      const to = a.rushDetour || pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, goal, a.rushStuck ? 1 : 3) || goal;
+      const to = a.rushDetour || pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, goal, 1, 2500, occNow()) || pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, goal, 1) || goal;
       queue('EMPTY', skillsFor('M', 'P')); send({ kind: 'target', target: { q: to.q, r: to.r } }); send({ kind: 'lock' });
       a.moves++; a.realmRush = (a.realmRush || 0) + 1; return;
     }
@@ -743,12 +807,24 @@ function startAgent(peerId, port, attempt = 0) {
     const mv = slotOf('M');
     if (mv >= 0 && Math.random() < 0.3) queue(mv, skillsFor('M'));
     else queue('EMPTY', skillsFor('M', 'P'));   // Move/Posture skills ride on Empty too
-    send({ kind: 'target', target: { q: a.dest.q, r: a.dest.r } });
+    // stuck (2026-12-30: a keep / labyrinth wall in the straight line — the peer refuses the same step every action):
+    // my last move left me where I was → this one goes to the next hex of a breadth-first path
+    const stuck = a.lastMoveFrom && a.lastMoveFrom.q === me.tile_q && a.lastMoveFrom.r === me.tile_r && hexDistance({ q: me.tile_q, r: me.tile_r }, a.dest) > 1;
+    let to = (stuck && a.map?.seed && pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, a.dest, 1, 2500, occNow())) || a.dest;
+    if (stuck && to === a.dest) {   // no walking path: a sealed courtyard — remember it, walk somewhere else
+      (a.unreach ||= new Set()).add(`${a.dest.q},${a.dest.r}`);
+      const cands = [...a.map.tiles()].filter(t => { const d = hexDistance({ q: me.tile_q, r: me.tile_r }, t); return d >= 3 && d <= 9 && !a.unreach.has(`${t.q},${t.r}`); });
+      if (cands.length) { a.dest = cands[Math.floor(Math.random() * cands.length)]; to = pathStep(a.map.seed, { q: me.tile_q, r: me.tile_r }, a.dest, 1, 2500, occNow()) || a.dest; }
+    }
+    if (stuck) a.unstuck = (a.unstuck || 0) + 1;
+    a.lastMoveFrom = { q: me.tile_q, r: me.tile_r };
+    send({ kind: 'target', target: { q: to.q, r: to.r } });
     send({ kind: 'lock' });
     a.moves++;
   };
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
+    if (m.kind === 'hello' && peerId === 'peer:attach' && m.peer_id) { a.peerId = peerId = m.peer_id; log(`attach: I am ${peerId}`); }
     if (m.kind === 'hello') { a.me = m.peer_id; a.hand = m.hand || []; if (m.map) { a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); } for (const p of m.peers || []) a.peers.set(p.peer_id, p); log(`  ${peerId} hello: map ${a.map.size()} hexes / ${a.map.blockCount()} blocks`); }
     if (m.kind === 'map') { if (m.map.seed !== a.map.seed) a.map = createKnownMap(m.map.seed, [initialBlock()]); a.map.addBlocks(m.map.blocks); }
     if (m.kind === 'hand' && Array.isArray(m.quest_log)) a.questLog = m.quest_log;   // quest abandon (2026-12-22)
@@ -791,7 +867,7 @@ function startAgent(peerId, port, attempt = 0) {
     }
     if (m.kind === 'talk' && m.npc === a.gateWith && !m.who) {
       a.gateWith = null;
-      { const np = (m.topics || []).filter(t => !t.disabled && /^(npact:|nconv)/.test(t.id)); if (np.length && (process.env.SWARM_REALM_WALK === '1' || Math.random() < 0.5)) { const t = np[Math.floor(Math.random() * np.length)]; send({ kind: 'talk', npc: m.npc, topic: t.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} pact → ${String(m.name || m.npc).slice(0, 24)}: ${t.id}`); } }   // a leader signs for its village / an outpost is asked to bow (2026-12-29)
+      { const np = (m.topics || []).filter(t => !t.disabled && new RegExp(process.env.SWARM_REALM_TOPIC || "^(npact:|nconv)").test(t.id)); /* SWARM_REALM_TOPIC (2026-12-30): e.g. ^nconv */ if (np.length && (process.env.SWARM_REALM_WALK === '1' || Math.random() < 0.5)) { const t = np[Math.floor(Math.random() * np.length)]; send({ kind: 'talk', npc: m.npc, topic: t.id, bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} pact → ${String(m.name || m.npc).slice(0, 24)}: ${t.id}`); } }   // a leader signs for its village / an outpost is asked to bow (2026-12-29)
       if ((m.topics || []).some(t => t.id === 'raid_how' && /How goes/.test(t.ask || ''))) { a.raidJoined = true; a.gk = null; }
       const j = (m.topics || []).find(t => t.id === 'raid_join' && !t.disabled);
       if (j) { a.raidJoined = true; a.gk = null; a.raidJoins = (a.raidJoins || 0) + 1; send({ kind: 'talk', npc: m.npc, topic: 'raid_join', bot: true }); console.log(`[swarm] ${peerId.slice(0, 14)} raid join → ${String(m.name || m.npc).slice(0, 24)}`); }
@@ -863,7 +939,7 @@ function startAgent(peerId, port, attempt = 0) {
       send({ kind: 'favour_pick', mode: 'reward', qid: o.qid, id: o.ids[0] }); console.log(`[swarm] ${peerId.slice(0, 14)} reward pick ${o.tier} ${o.ids[0]}`);
     }
     if (m.kind === 'talk' && m.npc === a.talkNpc) a.talkTopics = (m.topics || []).filter(t => !t.disabled && t.id !== 'hire' && t.id !== 'bye' && !String(t.id).startsWith('build:')).map(t => t.id);
-    if (m.kind === 'peers') for (const p of m.peers || []) a.peers.set(p.peer_id, { ...(a.peers.get(p.peer_id) || {}), ...p });
+    if (m.kind === 'peers') { for (const p of m.peers || []) a.peers.set(p.peer_id, { ...(a.peers.get(p.peer_id) || {}), ...p }); if (a.selfTile && a.peers.get(a.me)) Object.assign(a.peers.get(a.me), { tile_q: a.selfTile.q, tile_r: a.selfTile.r }); }   /* attach: /status wins over the lagging list */
     if (m.kind === 'phase' && m.name === 'planning') { a.rounds++; a.queuedClass = false;setTimeout(() => plan(m.turn, m.round), 300 + Math.random() * 1500); }
   };
   ws.onerror = () => {};
@@ -882,6 +958,20 @@ const VISIT_NPC = process.env.SWARM_VISIT_NPC || '';
 const SWARM_PARLEY_P = Number(process.env.SWARM_PARLEY_P ?? 0.08);
 const SWARM_PARLEY_EVERY = Math.max(1, Number(process.env.SWARM_PARLEY_EVERY ?? 12));
 const rounds0 = (a) => a.rounds - (a.parleyAt ?? -99) >= SWARM_PARLEY_EVERY;
+if (process.env.SWARM_ATTACH) {   // drive one existing peer (2026-12-30: the phone hero over adb forward), then stop
+  log(`attach: driving the peer on :${process.env.SWARM_ATTACH} for ${minutes} min`);
+  startAgent('peer:attach', Number(process.env.SWARM_ATTACH));
+  // the phone's `peers` messages lag my own position by several hexes (the hero walked back and forth): read it from /status
+  const at = agents[agents.length - 1];
+  setInterval(async () => {
+    try {
+      const s = await (await fetch(`http://127.0.0.1:${process.env.SWARM_ATTACH}/status`)).json(), t = s?.entity?.tile, me = at.me && at.peers.get(at.me);
+      if (Number.isInteger(t?.q)) { at.selfTile = { q: t.q, r: t.r }; if (me) { me.tile_q = t.q; me.tile_r = t.r; } }
+    } catch {}
+  }, 1500);
+  await sleep(minutes * 60_000);
+  log('attach: done'); process.exit(0);
+}
 if (!process.argv[4] && !PRIVATE_RUN) {
   // Published already (another clone's swarm, or a box whose logs were cleaned)? Its stale Doors would seed the joiners.
   const published = new Set(((await api('/api/dimensions').catch(() => null))?.items || []).map(x => x.dimension_name));

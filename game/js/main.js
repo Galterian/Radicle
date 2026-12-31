@@ -341,10 +341,11 @@ function blockedTilesExcluding(myPeerId) {
   for (const [k, until] of state.ui.stepRefused || []) { if (until > Date.now()) occ.add(k); else state.ui.stepRefused.delete(k); }
   // an energy field (a library's, user 2026-12-29) I may not enter: no stat of 20+ — the walk goes around it
   const me = state.entities.find(p => p.peer_id === myPeerId);
-  const best = me ? Math.max(0, ...['vitality', 'world', 'matter', 'will'].map(k => (Number(me[`stat_${k}`] ?? me.stats?.[k]) || 0) + (statTokenSumOf(me, k) || 0))) : LIBRARY_STAT;
-  const barLib = best < LIBRARY_STAT;
+  // (user 2026-12-30: 20+ in THAT library's stat; the nearest field alone rules a hex)
+  const statNow = (k) => me ? (Number(me[`stat_${k}`] ?? me.stats?.[k]) || 0) + (statTokenSumOf(me, k) || 0) : LIBRARY_STAT;
+  const libBars = (f) => f?.kind === 'library' && Math.max(0, ...(f.stat ? [f.stat] : ['vitality', 'world', 'matter', 'will']).map(statNow)) < LIBRARY_STAT;
   return (q, r) => occ.has(`${q},${r}`) || isLabyrinthWallAt(seed, q, r) || !!fortressAt(seed, q, r, broken)
-    || (barLib && fieldsAt(seed, q, r, { gone: broken }).some(f => f.kind === 'library'));
+    || libBars(fieldsAt(seed, q, r, { gone: broken })[0]);
 }
 // Fortress buildings broken by someone (every peer's world_edits_json `bld:q,r` gone) — a Set of ids.
 setDenClock(() => (Number.isInteger(state.turn) ? state.turn : null));
@@ -456,6 +457,17 @@ function onEffectResults(m) {
 }
 // A short line that rises over my hero and fades (renderer effectToasts; `glyph` instead of ✔ / ✖); the full text
 // goes to the log, and the phone also shows it as a toast.
+// A building field barred my step (user 2026-12-30): a short vanishing text over me — "No Attack to reach the Keep",
+// "No Move to reach the Shrine", "No Will of 20+ to reach the Library" (the long reason is in the log already).
+function fieldNoteOverMe(text) {
+  if (!text || (state.ui.fieldNoteAt && state.ui.fieldNoteText === text && performance.now() - state.ui.fieldNoteAt < 2500)) return;
+  state.ui.fieldNoteAt = performance.now(); state.ui.fieldNoteText = text;
+  const me = state.entities.find(p => p.peer_id === state.myPeerId);
+  if (IS_MOBILE_UI) mobileToast(`🚧 ${text}`, 'hurt');
+  if (!me || !Number.isInteger(me.tile_q)) return;
+  (state.ui.effectToasts ||= []).push({ effect_id: null, text, glyph: '🚧', ok: false, q: me.tile_q, r: me.tile_r, dy: 0, startAt: performance.now(), duration: 3600 });
+  rendererRef?.render?.();
+}
 function floatOverMe(text, ok, glyph = '', full = '') {
   const me = state.entities.find(p => p.peer_id === state.myPeerId);
   logUI(`${glyph ? `${glyph} ` : ''}${full || text}`, 'phase');
@@ -651,7 +663,7 @@ function resumeJourney() {
       const i = state.hand.findIndex(c => c && c.code === want && !state.willDiscard.has(c.card_id));
       const f = fieldsAt(state.map.seed, step.q, step.r, { gone: brokenBuildings() })[0];
       if (i >= 0) { state.queued = [i]; armed = `${want === 'M' ? 'Move' : 'Attack-step'} (the ${FIELD_NAME[f?.kind] || 'field'} of the ${f?.source || 'building'})`; }
-      else if (!state.ui.fieldWarned || state.ui.fieldWarned !== `${step.q},${step.r}`) { state.ui.fieldWarned = `${step.q},${step.r}`; logUI(`⛔ the ${FIELD_NAME[f?.kind] || 'field'} of the ${f?.source || 'building'} at (${step.q},${step.r}): only ${want === 'M' ? 'a Move' : 'an Attack aimed at the hex'} enters it — none in your hand`, 'phase'); }
+      else if (!state.ui.fieldWarned || state.ui.fieldWarned !== `${step.q},${step.r}`) { state.ui.fieldWarned = `${step.q},${step.r}`; fieldNoteOverMe(`No ${want === 'M' ? 'Move' : 'Attack'} to reach the ${f?.source || 'building'}`); logUI(`⛔ the ${FIELD_NAME[f?.kind] || 'field'} of the ${f?.source || 'building'} at (${step.q},${step.r}): only ${want === 'M' ? 'a Move' : 'an Attack aimed at the hex'} enters it — none in your hand`, 'phase'); }
     }
   }
   state.queuedIsAuto = true;
@@ -2401,6 +2413,30 @@ function updateVillagePill() {
   el.textContent = d <= (v.clear_radius ?? 9) ? `🏘 ${v.team} (${v.race_name}) — here` : `🏘 ${v.team} (${v.race_name}) — ${compass({ q: me.tile_q, r: me.tile_r }, v)}, ${d} hexes`;
 }
 setInterval(updateVillagePill, 1000);
+// Empire borders on the zoomed-out map (user 2026-12-30): each ruler's realm — the villages it rules, their vassal outposts
+// and yards — for the renderer (state.ui.empires), in the ruler's own colour. Recomputed every 2 s from the ledger.
+function updateEmpires() {
+  if (!state.map?.seed) return;
+  try {
+    const units = ledgerUnits(state.entities || []), realm = realmOf(state.map.seed, units), out = [];
+    const heroes = (state.entities || []).filter(e => e.character_id && !e.owner_peer_id && !e.npc_id && !e.shadow_of);
+    for (const h of heroes) {
+      const ids = realm.rules?.(h.peer_id) || [];
+      if (!ids.length) continue;
+      const members = [];
+      for (const id of ids) { const v = villageById(state.map.seed, id); if (v) members.push({ q: v.q, r: v.r, rad: 9 }); }
+      for (const x of realm.vassals || []) {
+        if (x.status !== 'vassal' || !ids.includes(x.v)) continue;
+        if (x.kind === 'outpost') { const v = villageById(state.map.seed, x.target); if (v) members.push({ q: v.q, r: v.r, rad: 7 }); }
+        else { const m = /^den:(-?\d+),(-?\d+)$/.exec(x.target); if (m) members.push({ q: Number(m[1]), r: Number(m[2]), rad: 5 }); }
+      }
+      let hsh = 0; for (const ch of h.peer_id) hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
+      out.push({ ruler: h.peer_id, name: h.name || 'a ruler', hue: hsh % 360, members });
+    }
+    state.ui.empires = out;
+  } catch (e) { state.ui.empires = []; }
+}
+setInterval(updateEmpires, 2000);
 // Guidance (user 2026-12-05): up to 4 villages / outposts — the nearest always (the pill above), others within
 // GUIDE_NEAR hexes, and a village I visited when it is the nearest one in its compass direction — and one 📜 pill per
 // quest in my log (peer quest_log, ≤ 10): "📜 Goldbridge (Empire) quest: Bring me Turn Life — south-west, 38 hexes".
@@ -3467,10 +3503,11 @@ setInterval(() => { try { gmProposalTick(); } catch { /* not in a game yet */ } 
 // The options as a grouped table (user 2026-12-29, item 8: "a grouped table of options instead of one long vertical
 // dialog list"): each group a cell with its header, the cells side by side (two or three columns as the card allows);
 // a topic's group is the one the peer named (`group`) or the first whose pattern its id matches. Farewell closes it.
+// The order is the display order (2026-12-30: Politics under Quests & agendas, the CSS columns pack them).
 const TALK_GROUPS = [
   ['realm', '👑 Realm', /^(r(cmd|raid|dip|trib|conv)(?![a-z])|npact:|p_pact:|y_)/],
-  ['politics', '🎭 Politics', /^(pol$|pol_|pol:|det:)/],
   ['quests', '📜 Quests & agendas', /^(quest:|agenda|ag[dp]?:|guild|raid_|p_raid)/],
+  ['politics', '🎭 Politics', /^(pol$|pol_|pol:|det:)/],
   ['trade', '⚖ Hire & trade', /^(hire|build:|chg:|charges|stash_|escort:|spy:|mission|seek|amb|wares|fav|p_trade|homeward)/],
   ['news', '📢 News & legends', /^(inform|inf:|intel:|quiz|qz:|rumours|p_search|news$)/],
   ['orders', '🫡 Orders', /^(cmd:|tt:|role:)/],
@@ -4456,6 +4493,7 @@ function connect() {
         if (typeof m.deck_min === 'number') state.deckMin = m.deck_min;
         if (typeof m.circulating === 'number') state.circulating = m.circulating;
         if (m.notice) logUI(m.notice, 'phase');
+        if (typeof m.field_note === 'string') fieldNoteOverMe(m.field_note);
         if (typeof m.loot_notice === 'string') floatOverMe(cleanSayUI(m.loot_short || m.loot_notice, 120), m.loot_ok !== false, '', cleanSayUI(m.loot_notice, 160));   // 2026-12-05 loot
         // Profile moments (card won / lost on a kill, a teammate's gate) also get a banner over the map.
         // Hidden building / dungeon traps too: they hurt without a killer, so the banner is the only clue.
