@@ -11199,7 +11199,8 @@ function smithSkillCard() {
 // you": the place is shared — taking its charges (or finding it empty) writes `lt:<feature>` { turn } into my world
 // edits; it is empty for everyone until LOOT_REFILL_TURNS later, then holds a fresh roll (seeded by that turn). Charges I
 // leave behind (not more than mine) stay — anyone stepping on it again finds them, me too. Searched on stepping onto it.
-const LOOT_REFILL_TURNS = 200;
+// TEST_LOOT_REFILL (test / swarm dimensions only, 2026-12-31): a shorter refill to see one inside a run
+const LOOT_REFILL_TURNS = (DIM_PRIVATE || /^Swarm-/.test(ENV.DIM_NAME || '')) && Number(ENV.TEST_LOOT_REFILL) > 0 ? Number(ENV.TEST_LOOT_REFILL) : 200;
 let lootLastHex = '';
 function lootTick() {
   if (!GAMEMODELS || !IS_HUMAN || IS_COMPANION || SHADOW_OF || entity.life <= 0 || !entity.tile) return;
@@ -11677,6 +11678,9 @@ const favour = (c) => Number.isFinite(c?.rep) && c.rep >= REP_FAVOUR;
 // test knob (Swarm dimensions and, 2026-12-23, private test games — the phone's launch test_rep): my standing with every
 // village at least TEST_FAVOUR_REP — the bots (or a tester) reach the favours
 const TEST_FAVOUR_REP = (DIM_PRIVATE || /^Swarm-/.test(ENV.DIM_NAME || '')) ? Math.min(100, Number(ENV.TEST_FAVOUR_REP) || 0) : 0;
+// test games only (2026-12-31, phone): the relationship an outpost leader judges a "bow to us" by — exact, not a floor
+// (TEST_FAVOUR_REP above only raises it), so the price / warning / attack answers can be reached
+const TEST_CONV_REP = (DIM_PRIVATE || /^Swarm-/.test(ENV.DIM_NAME || '')) && /^\d{1,3}$/.test(String(ENV.TEST_CONV_REP ?? '')) ? Math.min(100, Number(ENV.TEST_CONV_REP)) : null;
 const myCompanion = (pid, pred = () => true) => companions.find(x => x.peer_id === pid && pred(x)) || null;
 const isAmbushMine = (c) => !!c?.mine && (c.def.role === 'ambusher' || !!myCompanion(c.p.peer_id, x => x.ambush));
 const isThiefMine = (c) => !!c?.mine && npcHasRole(c.def, 'trap_seeker') && favour(c);
@@ -12843,7 +12847,11 @@ function villageTick() {
     const engines = siegeWanted(war, attack);
     const can = units.filter(u => (livePeer(u.label) || known(u.q, u.r)) && (u.post !== 'siege' || engines || livePeer(u.label)));
     const sieges = can.filter(u => u.post === 'siege').length;
-    const pick = activeUnits(can, VILLAGE_ACTIVE + sieges);
+    // its leader first (2026-12-31, phone: Tuskgulch Outpost's fighter — its raid head, the one a ruler asks to bow — was
+    // never spawned under VILLAGE_MAX_MOBILE, so the outpost could not be asked at all): the raid head (GateKeeper /
+    // fighter / quest giver) walks out before the others, taking the last slot if the pick left it out
+    const pick0 = activeUnits(can, VILLAGE_ACTIVE + sieges), headL = raidHead(MAP_SEED, v)?.label, headU = can.find(u => u.label === headL);
+    const pick = !headU ? pick0 : [headU, ...pick0.filter(u => u !== headU)].slice(0, Math.max(pick0.length, 1));
     if (war !== villageAtWar.get(v.id)) { villageAtWar.set(v.id, war); if (war) console.log(`[${PEER_LABEL}] village: ${v.team} is at war — its war party (siege engines) walks out`); }
     if (engines !== !!villageSiegeOut.get(v.id)) { villageSiegeOut.set(v.id, engines); if (units.some(u => u.post === 'siege')) console.log(`[${PEER_LABEL}] village: ${v.team} siege engines ${engines ? `roll out (${war ? 'war party' : `attacked: ${attack.why}`})` : 'stand down'}`); }
     const raidParty = new Set(openRaid(raidsOf(edits, v.id))?.rec?.party || []);   // R6: mustered outside the gate by raidRun
@@ -15894,7 +15902,7 @@ function convTarget(c) {
   const down = (r) => { const p = peersPublic.get(`peer:${r.label}`); if (p && (p.life ?? 0) <= 0) return true; const t = gone.get(r.label); if (!Number.isFinite(t)) return false; const d = GAMEMODELS?.npcs?.[r.npc] ? respawnDelay(GAMEMODELS.npcs[r.npc]) : null; return !Number.isFinite(d) || hg.turn - t < d; };
   const res = villageResidents(MAP_SEED, c.v), alive = res.filter(r => !down(r)).length;
   const far = convertPenalty(_hd(A, c.v));
-  return { A, beaten: res.length > 0 && alive * 2 <= res.length, alive, all: res.length, far, rep: (c.rep ?? 0) - far };   // rep: my relationship less the distance penalty
+  return { A, beaten: res.length > 0 && alive * 2 <= res.length, alive, all: res.length, far, rep: (TEST_CONV_REP ?? c.rep ?? 0) - far };   // rep: my relationship less the distance penalty
 }
 function convertTopics(c) {
   const x = convTarget(c);
@@ -15928,7 +15936,7 @@ function convertAnswer(c, topic) {
     return { text: `A fair gift. We bow. 🏰`, done: topic };
   }
   if (rep >= CONV_WARN) {
-    console.log(`[${PEER_LABEL}] vassal: ${c.p.name || label} of ${c.v.team} warns me off (${rep}%)`);
+    console.log(`[${PEER_LABEL}] vassal: ${c.p.name || `${label} of ${c.v.team}`} warns me off (${rep}%)`);   // the name already ends "of <village>"
     broadcastUI(handMsg({ notice: `⚠ ${c.v.team} warns you: ask that again and it means war (${rep}% — ${CONV_AGREE}% to agree)` }));
     return { text: `Watch your tongue. Ask that again and we take up arms. (${rep}%)` };
   }

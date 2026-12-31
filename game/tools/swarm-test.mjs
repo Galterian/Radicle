@@ -1037,7 +1037,8 @@ for (const j of PRIVATE_RUN ? [] : joins) {
     }
     log(base === launcherC ? `launcher C sees ${DIM} — joining ${j.label} through it` : `launcher C never saw ${DIM}; joining ${j.label} through A`);
   }
-  const out = await api('/api/launch', { mode: 'join', dimensionName: DIM, doorId: null, placement: j.side === 'player' ? 'nearby' : 'random', ...j, entityName: j.label }, base);
+  const out = await api('/api/launch', { mode: 'join', dimensionName: DIM, doorId: null, placement: j.side === 'player' ? 'nearby' : 'random', ...j, entityName: j.label }, base)
+    .catch(e => ({ ok: false, error: `${e.message} (${e.cause?.code || 'no code'})` }));   // a busy launcher's headers timeout must not kill the driver
   if (!out.ok) { console.error('join failed', j.label, out.error); continue; }
   ports.set(`peer:${j.label}`, out.peerPort);
   log(`joined ${j.label} (${j.side}) at (${out.startTile.q},${out.startTile.r}) on :${out.peerPort}${base === launcherC ? ' via launcher C' : ''}`);

@@ -245,6 +245,8 @@ export async function planOf(body, file, deps = {}) {
     if (body?.test_ruler === 'near' || body?.test_ruler === 'far') Object.assign(rep, { TEST_RULER: '1', ...(body.test_ruler === 'far' ? { TEST_RULER_FAR: '1' } : {}) });
     // test_life (2026-12-30, API only): the hero starts with that much life (peer TEST_LIFE) — the lair guardians test
     if (/^\d{1,3}$/.test(String(body?.test_life ?? '')) && Number(body.test_life) > 0) rep.TEST_LIFE = String(Math.min(200, Number(body.test_life)));
+    // test_conv_rep (2026-12-31, API only): the exact relationship an outpost leader judges "bow to us" by (peer TEST_CONV_REP)
+    if (/^\d{1,3}$/.test(String(body?.test_conv_rep ?? ''))) rep.TEST_CONV_REP = String(Math.min(100, Number(body.test_conv_rep)));
     return { private: true, dimName, dimId: jp.privateDimId(dimName), env: { ...jp.PRIVATE_TEST_ENV, TEST_MODE: mode, ...rep } };
   };
   // proposals: "with other teams' proposals" (profile-ui.js; mobile-entry compiles them into the game's catalog)
